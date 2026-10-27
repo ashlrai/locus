@@ -16,6 +16,10 @@
 
 - [ ] Fails closed: invalid seals, scope mismatches, and unknown providers deny instead of allowing
 - [ ] No raw tokens in bindings (CredentialRefs only), and nothing new printed to `locus-mcp` stdout
-- [ ] Docs updated if a CLI flag, adapter, or MCP tool changed
+- [ ] Docs/README updated if a CLI flag, adapter, MCP tool, or other behavior changed
+
+## Notes for reviewers
+
+<!-- Anything risky, breaking, or worth a closer look -->
 
 <!-- Security vulnerabilities: do not open a PR or issue. See SECURITY.md. -->

@@ -11,6 +11,7 @@ name: CI
 on:
   pull_request:
     branches: [main, master]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   schedule:
     # 6 AM and 6 PM ET (EDT, UTC-4).
