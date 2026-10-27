@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 // Single source of truth for the public site origin.
 // Canonical URLs, sitemap.xml, robots.txt, and OG tags are stamped from here.
 // Override for a staging host: LOCUS_SITE_ORIGIN=https://preview.example.com npm run build
@@ -13,5 +15,5 @@ export const REPO_BLOB = `${REPO_URL}/blob/main/`;
 export const REPO_TREE = `${REPO_URL}/tree/main/`;
 
 // Repo root relative to apps/web (for resolving cited paths on disk).
-export const REPO_ROOT = new URL("../../", import.meta.url).pathname;
-export const WEB_ROOT = new URL("./", import.meta.url).pathname;
+export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+export const WEB_ROOT = fileURLToPath(new URL("./", import.meta.url));

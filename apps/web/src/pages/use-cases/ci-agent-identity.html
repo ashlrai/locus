@@ -32,7 +32,7 @@ crumb: CI agent identity
           <div class="srcs"><a class="src" href="https://github.com/ashlrai/locus/blob/main/docs/mcp.md#http-transport-ci--remote-agents">docs/mcp.md · HTTP transport</a></div>
         </li>
         <li data-claim>
-          <p><strong>Fail-closed pre-auth limits.</strong> Declared Content-Length above 8 MB → 413; request line + headers above 32 KB or more than 128 header fields → 431; unparseable JSON-RPC → 400 with <code>-32700</code>. Checks run before any body allocation.</p>
+          <p><strong>Fail-closed pre-auth limits.</strong> Declared Content-Length above 8 MB → 413; request line + headers above 32 KB or more than 128 header fields → 431; unparseable JSON-RPC → 400 with <code>-32700</code>. The size checks run before any body allocation; the JSON-RPC check runs after the capped body is read.</p>
           <div class="srcs"><a class="src" href="https://github.com/ashlrai/locus/blob/main/docs/mcp.md#http-transport-ci--remote-agents">docs/mcp.md · HTTP transport</a></div>
         </li>
         <li data-claim>

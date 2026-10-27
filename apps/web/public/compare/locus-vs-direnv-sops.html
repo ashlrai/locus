@@ -143,7 +143,7 @@
     <section class="prose">
       <div class="sec-label">Takeaway</div>
       <div data-claim>
-        <p>If the job is "put variables in this shell," direnv and sops are the right tools and the latency table shows they are faster at it. If the job is "this agent acts only as this tenant, and nothing ambient may leak into its children," that is what Locus seals, scrubs, and freezes.</p>
+        <p>If the job is "put variables in this shell," direnv and sops are the right tools and the latency table shows they are faster at it. If the job is "this agent acts only as this tenant, and nothing ambient may leak into its children's environment," that is what Locus seals, scrubs, and freezes. Locus scrubs environment variables and rewrites <code>HOME</code>; it does not stop a child from reading files by absolute path where OS permissions allow.</p>
         <div class="srcs"><a class="src" href="https://github.com/ashlrai/locus/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a><a class="src" href="https://github.com/ashlrai/locus/blob/main/DESIGN.md">DESIGN.md</a></div>
       </div>
     </section>
