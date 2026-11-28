@@ -217,7 +217,13 @@ binary change: three more `--json` commands now carry a `schema` id.
   `.github/copilot-instructions.md`) and an optional "Agent used" PR template
   field were added, and `AGENTS.md` carries the Ashlr Fleet rules
   ([#1084](https://github.com/ashlrai/locus/pull/1084),
-  [#1120](https://github.com/ashlrai/locus/pull/1120)).
+  [#1120](https://github.com/ashlrai/locus/pull/1120)). The README's "Part of
+  the Ashlr ecosystem" section is shortened to describe Locus as the identity
+  layer, links the AshlrAI ecosystem page instead of the old lineup list, and
+  keeps the warning not to put ambient-credential provider MCP servers next to
+  Locus ([#1149](https://github.com/ashlrai/locus/pull/1149)). CONTRIBUTING
+  gained its upkeep notes in
+  [#1147](https://github.com/ashlrai/locus/pull/1147).
 - Tests only, no behavior change: `fleet-outcomes` unit tests, `--json` error
   envelope, isolation, session-budget, `inherit_env` and gateway base URL
   coverage, README command-list checks, and temp-directory, cleanup and
@@ -225,7 +231,13 @@ binary change: three more `--json` commands now carry a `schema` id.
   ([#1066](https://github.com/ashlrai/locus/pull/1066),
   [#1079](https://github.com/ashlrai/locus/pull/1079),
   [#1098](https://github.com/ashlrai/locus/pull/1098) to
-  [#1146](https://github.com/ashlrai/locus/pull/1146)).
+  [#1146](https://github.com/ashlrai/locus/pull/1146)). The `locus-mcp` HTTP
+  peers test now waits for the server's own "HTTP listening" line and retries
+  on a fresh port when a parallel test wins the bind race
+  ([#1150](https://github.com/ashlrai/locus/pull/1150)), and the `serve`
+  health check in `scripts/e2e.sh` asks the kernel for a free port and waits
+  longer, which stops a port collision from failing the daily CI run
+  ([#1148](https://github.com/ashlrai/locus/pull/1148)).
 
 ### Fixed
 
