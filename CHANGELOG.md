@@ -223,7 +223,10 @@ binary change: three more `--json` commands now carry a `schema` id.
   keeps the warning not to put ambient-credential provider MCP servers next to
   Locus ([#1149](https://github.com/ashlrai/locus/pull/1149)). CONTRIBUTING
   gained its upkeep notes in
-  [#1147](https://github.com/ashlrai/locus/pull/1147).
+  [#1147](https://github.com/ashlrai/locus/pull/1147). A later upkeep pass
+  re-checked README, docs and this file against `locus --help`, the flag
+  names in the docs and every relative link, and found no further drift
+  ([#1151](https://github.com/ashlrai/locus/pull/1151)).
 - Tests only, no behavior change: `fleet-outcomes` unit tests, `--json` error
   envelope, isolation, session-budget, `inherit_env` and gateway base URL
   coverage, README command-list checks, and temp-directory, cleanup and
