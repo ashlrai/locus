@@ -44,6 +44,15 @@ fn respawn_self(test: &str) -> Command {
     cmd
 }
 
+/// Publish the marker atomically. `fs::write` creates the file before writing
+/// it, so a driver polling `exists()` could read it empty and fail to parse
+/// the pid. Rename makes it appear fully written or not at all.
+fn write_marker(marker: &Path, contents: &str) {
+    let tmp = marker.with_extension("tmp");
+    std::fs::write(&tmp, contents).unwrap();
+    std::fs::rename(&tmp, marker).unwrap();
+}
+
 /// Wait for the marker file a marker-mode helper writes once its server is
 /// up, then return the recorded server pid.
 fn wait_for_server_pid(marker: &Path, helper: &mut Child) -> u32 {
@@ -162,7 +171,7 @@ fn native_server_exits_after_client_is_killed_ten_times() {
         let mut reply = String::new();
         stdout.read_line(&mut reply).unwrap();
         assert!(reply.contains("serverInfo"));
-        std::fs::write(marker, server.0.id().to_string()).unwrap();
+        write_marker(Path::new(&marker), &server.0.id().to_string());
         loop {
             std::thread::park();
         }
@@ -228,15 +237,14 @@ fn parent_marker_mode() -> ! {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::fs::write(
-        marker,
-        format!(
+    write_marker(
+        Path::new(&marker),
+        &format!(
             "{}|{}",
             server.0.id(),
             if armed { "armed" } else { "unarmed" }
         ),
-    )
-    .unwrap();
+    );
     loop {
         std::thread::park();
     }
