@@ -22,7 +22,9 @@ const {
   unlinkSync,
   writeFileSync,
 } = require("fs");
-const { dirname, join } = require("path");
+const os = require("os");
+const path = require("path");
+const { dirname, join } = path;
 const https = require("https");
 const crypto = require("crypto");
 
@@ -35,11 +37,18 @@ const CARGO_PACKAGE = "locus-cli";
 const MIN_RUST_VERSION = "1.89";
 // `cargo install` takes the crate as a positional argument; it has no --package flag.
 const INSTALL_FROM_SOURCE = `cargo install --git https://github.com/${REPO} ${CARGO_PACKAGE} --locked`;
-const CACHE_DIR = join(
-  process.env.HOME || process.env.USERPROFILE || "/tmp",
-  ".locus",
-  "bin"
-);
+
+function userHome() {
+  const fromEnv = [process.env.HOME, process.env.USERPROFILE].find((value) => value && value.trim());
+  if (fromEnv) return fromEnv;
+  try {
+    return os.homedir() || os.tmpdir();
+  } catch {
+    return os.tmpdir();
+  }
+}
+
+const CACHE_DIR = join(userHome(), ".locus", "bin");
 
 const SUPPORTED_TARGETS = Object.freeze({
   "darwin-arm64": "aarch64-apple-darwin",
@@ -87,12 +96,29 @@ function getPlatformTarget(runtime = process) {
   return target;
 }
 
-function getBinaryFilename() {
-  return process.platform === "win32" ? `${BINARY_NAME}.exe` : BINARY_NAME;
+function binaryFileName(baseName, runtime = process) {
+  return runtime.platform === "win32" ? `${baseName}.exe` : baseName;
+}
+
+function releaseAssetName(target, runtime = process) {
+  const ext = runtime.platform === "win32" ? "zip" : "tar.gz";
+  return `locus-${target}.${ext}`;
+}
+
+function getBinaryFilename(runtime = process) {
+  return binaryFileName(BINARY_NAME, runtime);
+}
+
+function cacheBinaryPath(home, filename, pathApi = path) {
+  return pathApi.join(home, ".locus", "bin", filename);
+}
+
+function cargoBinaryPath(home, filename, pathApi = path) {
+  return pathApi.join(home, ".cargo", "bin", filename);
 }
 
 function getBinaryPath() {
-  return join(CACHE_DIR, getBinaryFilename());
+  return cacheBinaryPath(userHome(), getBinaryFilename());
 }
 
 function getVersionSidecarPath(binaryPath) {
@@ -326,9 +352,7 @@ function removeIfExists(path) {
 }
 
 function cargoBinPath() {
-  const home = process.env.HOME || process.env.USERPROFILE || "/tmp";
-  const name = getBinaryFilename();
-  return join(home, ".cargo", "bin", name);
+  return cargoBinaryPath(userHome(), getBinaryFilename());
 }
 
 function isNodeShim(path) {
@@ -404,10 +428,7 @@ function installViaCargo(binaryPath, options) {
 async function downloadReleaseBinary(binaryPath, options) {
   assertCanReplace(binaryPath, options);
   const target = getPlatformTarget();
-  const isWindows = process.platform === "win32";
-  const archiveExt = isWindows ? "zip" : "tar.gz";
-  // Matches .github/workflows/release.yml: locus-<target>.tar.gz
-  const archiveName = `locus-${target}.${archiveExt}`;
+  const archiveName = releaseAssetName(target);
   const url = `https://github.com/${REPO}/releases/download/v${VERSION}/${archiveName}`;
   const sha256Url = `${url}.sha256`;
 
@@ -597,7 +618,11 @@ if (require.main === module) {
 }
 
 module.exports = {
+  userHome,
+  cacheBinaryPath,
+  cargoBinaryPath,
   getBinaryPath,
+  readBinaryVersion,
   isCachedBinaryStale,
   compareVersions,
   assertCanReplace,
@@ -606,6 +631,8 @@ module.exports = {
   linkNativeBin,
   reachableByOthers,
   INSTALL_FROM_SOURCE,
+  binaryFileName,
+  releaseAssetName,
   PREBUILT_TARGETS,
   SUPPORTED_TARGETS,
   cargoFallbackMessage,

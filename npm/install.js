@@ -13,6 +13,8 @@ const { join } = require("path");
 async function run() {
   const wrapper = require("./bin/locus.js");
   const wrapperPath = join(__dirname, "bin", "locus.js");
+  // No Windows archive is published yet. Stay lazy (including under
+  // LOCUS_NPM_NO_LINK) and let the first run build with cargo.
   if (process.platform === "win32" || process.env.LOCUS_NPM_NO_LINK) {
     console.log("locus will download (or cargo-install) on first use.");
     return;
