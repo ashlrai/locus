@@ -1,7 +1,7 @@
 // Run: node --test scripts/e2e-workspace-success-cleanup.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,62 @@ function functionSource(name) {
   const match = source.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'));
   assert.ok(match, `missing ${name} function`);
   return match[0];
+}
+
+for (const [outcome, status] of [['success', 0], ['command failure', 73]]) {
+  test(`offline main workspace is removed on ${outcome}`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'locus-ws-exit-test-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const scratch = join(root, 'scratch  with spaces');
+    const record = join(root, 'workspace-used');
+    const sibling = join(scratch, 'locus-ws.unrelated');
+    mkdirSync(sibling, { recursive: true });
+    writeFileSync(join(sibling, 'keep'), 'unrelated');
+
+    // Keep the real startup wiring and workspace block. Stub the CLI calls
+    // so the probe needs neither release binaries nor a provider connection.
+    const startup = source.indexOf('\ncreate_locus_home() {');
+    const startupEnd = source.indexOf('\n# A supplied TMPDIR is the containment boundary', startup);
+    const workspace = source.indexOf('\nlog "4. workspace allowlist');
+    const workspaceEnd = source.indexOf('\n# leave force-pin;', workspace);
+    assert.ok(startup >= 0 && startupEnd > startup, 'missing cleanup setup');
+    assert.ok(workspace >= 0 && workspaceEnd > workspace, 'missing main workspace block');
+
+    const result = spawnSync('/bin/bash', ['-c', `set -euo pipefail
+log() { :; }
+ok() { :; }
+die() { printf '%s\\n' "$*" >&2; exit 1; }
+locus() {
+  case "$*" in
+    'workspace --default acme --allow acme,acme-ro --require-pin --force')
+      [[ -d "$WS_DIR" && "$PWD" -ef "$WS_DIR" ]] || return 74
+      printf 'fixture\\n' > .locus.toml || return 74
+      printf '%s' "$WS_DIR" > "$WORKSPACE_RECORD" || return 74
+      return "$WORKSPACE_STATUS" ;;
+    'pin personal') printf 'not allowed\\n' >&2; return 1 ;;
+    'pin personal --force') return 0 ;;
+    *) return 75 ;;
+  esac
+}
+${source.slice(startup, startupEnd)}
+${functionSource('create_workspace')}
+${source.slice(workspace, workspaceEnd)}
+`], {
+      env: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch,
+        WORKSPACE_RECORD: record, WORKSPACE_STATUS: String(status) },
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, status, result.stderr);
+    const used = readFileSync(record, 'utf8');
+    assert.equal(dirname(used), scratch);
+    assert.throws(() => lstatSync(used), { code: 'ENOENT' }, 'workspace survived shell exit');
+    assert.deepEqual(readdirSync(scratch), ['locus-ws.unrelated']);
+    assert.equal(readFileSync(join(sibling, 'keep'), 'utf8'), 'unrelated');
+  });
 }
 
 test('offline workspace rehearsal preserves command arguments under a spaced TMPDIR and cleans up', (t) => {
