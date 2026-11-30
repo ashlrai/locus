@@ -194,22 +194,24 @@ test('security workspace creation failure removes the allocated security home', 
   const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-ws-failure-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const scratch = join(dir, 'scratch with spaces');
-  const mainHome = join(dir, 'main-home');
+  const inheritedWorkspace = join(dir, 'inherited workspace');
   const seen = join(dir, 'seen');
   const attempts = join(dir, 'attempts');
   const probe = join(dir, 'probe');
   const stub = join(dir, 'locus-stub');
   mkdirSync(scratch);
-  mkdirSync(mainHome);
+  mkdirSync(inheritedWorkspace);
+  writeFileSync(join(inheritedWorkspace, 'keep'), 'inherited');
   writeFileSync(join(scratch, 'keep'), 'unrelated');
   writeFileSync(stub, '#!/usr/bin/env bash\ntouch "$PROBE"\n');
   chmodSync(stub, 0o755);
+  // Run the suite's actual setup through trap installation, then jump to
+  // section 24 so the failure runs without a build or provider calls.
   const script = `set -euo pipefail
-${piece(/^e2e_cleanup\(\) \{[\s\S]*?^\}/m, 'e2e_cleanup')}
 mktemp() {
-  printf '%s\\n' "\${2:-}" >> "$ATTEMPTS"
-  if [[ "\${2:-}" == */locus-security-ws.XXXXXX ]]; then
-    [[ -d "$SECURITY_HOME" ]] || exit 74
+  printf '%s\\n' "$2" >> "$ATTEMPTS"
+  if [[ "$2" == "$TMPDIR/locus-security-ws.XXXXXX" ]]; then
+    [[ -d "$SECURITY_HOME" && -d "$LOCUS_HOME" && -z "$SECURITY_WS" ]] || return 74
     touch "$SECURITY_HOME/cleanup-sentinel"
     printf '%s' "$SECURITY_HOME" > "$SEEN"
     return 73
@@ -222,13 +224,11 @@ log() { :; }
 ok() { :; }
 die() { exit 1; }
 LOCUS_BIN="$STUB"
-LOCUS_HOME="$MAIN_HOME"
-WS_DIR="" GRAPH_HOME="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
-${piece(/^  trap 'e2e_cleanup' EXIT$/m, 'the EXIT cleanup trap')}
+${piece(/^create_locus_home\(\) \{[\s\S]*?^ok "isolated home ready"$/m, 'isolated home setup')}
 ${section24Head()}
 `;
   const result = spawnSync('bash', ['-c', script], {
-    env: { ...process.env, TMPDIR: scratch, MAIN_HOME: mainHome, STUB: stub,
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: scratch, SECURITY_WS: inheritedWorkspace, STUB: stub,
       ATTEMPTS: attempts, SEEN: seen, PROBE: probe },
     encoding: 'utf8', timeout: 30_000,
   });
@@ -236,14 +236,16 @@ ${section24Head()}
   assert.equal(result.signal, null);
   assert.equal(result.status, 73, 'workspace allocation failure must fail the suite');
   assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'), [
+    join(scratch, 'locus-e2e.XXXXXX'),
     join(scratch, 'locus-security-e2e.XXXXXX'),
     join(scratch, 'locus-security-ws.XXXXXX'),
   ]);
   const home = readFileSync(seen, 'utf8');
   assert.equal(dirname(home), scratch);
   assert.match(home, /\/locus-security-e2e\.[^/]+$/);
-  assert.ok(!existsSync(home), 'the allocated SECURITY_HOME must be removed on failure');
+  assert.throws(() => lstatSync(home), { code: 'ENOENT' },
+    'the allocated SECURITY_HOME must be removed on failure');
   assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated files');
+  assert.equal(readFileSync(join(inheritedWorkspace, 'keep'), 'utf8'), 'inherited');
   assert.ok(!existsSync(probe), 'security checks must not run after allocation failure');
-  assert.ok(!existsSync(mainHome), 'the exit trap must also remove the main home');
 });

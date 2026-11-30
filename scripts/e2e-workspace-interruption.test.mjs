@@ -45,7 +45,8 @@ ${extract('e2e_install_traps')}
 e2e_install_traps
 create_workspace
 touch "$WS_DIR/fixture"
-printf '%s' "$WS_DIR" > "$RECORD"
+printf '%s' "$WS_DIR" > "$RECORD.tmp"
+mv "$RECORD.tmp" "$RECORD"
 read -r ignored
 `], { env: { ...process.env, TMPDIR: scratch, RECORD: record }, stdio: ['pipe', 'ignore', 'ignore'] });
       t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
