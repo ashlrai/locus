@@ -8,16 +8,16 @@
 // success path for a populated file and for one that never captured output.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'hub-smoke.sh');
 
-// Stubs every external command so only the error-file lifecycle is exercised.
+// Stub Locus, Cargo, and jq. Use the real mktemp and rm for the file lifecycle.
 // The mktemp shim records the allocated SMOKE_ERR path; the locus shim logs a
-// violation whenever the file is missing during the run, reports its size at
+// violation whenever the file is missing during the run, captures its contents at
 // the final external call (`mcp list`, last in the script's grant block), and
 // — where DIAG=1 — writes synthetic init/pin diagnostics to stderr so the
 // script's own `2>"$SMOKE_ERR"` redirections populate the file.
@@ -39,11 +39,11 @@ locus() {
       [[ "\${DIAG:-}" == 1 ]] && printf 'synthetic init diagnostic\\n' >&2 ;;
     'pin personal')
       [[ -f "$SMOKE_ERR" && ! -s "$SMOKE_ERR" \\
-        && "$SMOKE_ERR" == "$TMPDIR"/locus-hub-smoke-err.* ]] || return 91
+        && "$SMOKE_ERR" == "$(cat "$ERR_PATH")" ]] || return 91
       [[ "\${DIAG:-}" == 1 ]] && printf 'synthetic pin diagnostic\\n' >&2 ;;
     'status --oneline') printf '%s\\n' personal:tenant; return 0 ;;
     'mcp list')
-      if [[ -s "$SMOKE_ERR" ]]; then printf 'nonempty\\n'; else printf 'empty\\n'; fi >> "$SIZE_LOG" ;;
+      cat "$SMOKE_ERR" > "$CAPTURED_STDERR" ;;
   esac
   printf '%s\\n' '{}'
 }
@@ -55,15 +55,15 @@ function runSmoke(t, { diag, tmpdirName }) {
   const scratch = join(root, tmpdirName);
   const errPath = join(root, 'err-path');
   const violations = join(root, 'violations');
-  const sizeLog = join(root, 'size-log');
+  const capturedStderr = join(root, 'captured-stderr');
   mkdirSync(scratch);
   writeFileSync(join(scratch, 'keep'), 'unrelated');
   writeFileSync(join(scratch, 'locus-hub-smoke-err.decoy'), 'sentinel');
   writeFileSync(join(root, 'hook.sh'), hook);
 
-  const result = spawnSync('bash', [script], {
-    env: { ...process.env, TMPDIR: scratch, BASH_ENV: join(root, 'hook.sh'),
-      ERR_PATH: errPath, VIOLATIONS: violations, SIZE_LOG: sizeLog, DIAG: diag },
+  const result = spawnSync('/bin/bash', [script], {
+    env: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch, BASH_ENV: join(root, 'hook.sh'),
+      ERR_PATH: errPath, VIOLATIONS: violations, CAPTURED_STDERR: capturedStderr, DIAG: diag },
     encoding: 'utf8',
     timeout: 15_000,
   });
@@ -78,22 +78,23 @@ function runSmoke(t, { diag, tmpdirName }) {
   assert.ok(basename(errFile).startsWith('locus-hub-smoke-err.'));
   const missing = existsSync(violations) ? readFileSync(violations, 'utf8') : '';
   assert.equal(missing, '', 'error file must stay live for the whole run');
-  assert.equal(existsSync(errFile), false, 'temporary error file must be removed on successful exit');
+  assert.throws(() => lstatSync(errFile), { code: 'ENOENT' },
+    'temporary error file must be removed on successful exit');
   assert.deepEqual(readdirSync(scratch).sort(), ['keep', 'locus-hub-smoke-err.decoy'],
     'only the run-owned error file may be removed');
   assert.equal(readFileSync(join(scratch, 'locus-hub-smoke-err.decoy'), 'utf8'), 'sentinel');
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
-  return { sizeLog };
+  return readFileSync(capturedStderr, 'utf8');
 }
 
 test('successful exit removes the populated error file after the last command', (t) => {
-  const { sizeLog } = runSmoke(t, { diag: '1', tmpdirName: 'captured diagnostics' });
+  const stderr = runSmoke(t, { diag: '1', tmpdirName: 'captured diagnostics' });
   // The final `mcp list` call saw the file still holding pin's stderr; the
   // EXIT trap — not an intermediate step — is what removes it.
-  assert.equal(readFileSync(sizeLog, 'utf8').trimEnd().split('\n').at(-1), 'nonempty');
+  assert.equal(stderr, 'synthetic pin diagnostic\n');
 });
 
 test('successful exit removes the error file that never captured diagnostics', (t) => {
-  const { sizeLog } = runSmoke(t, { diag: '', tmpdirName: 'silent run' });
-  assert.equal(readFileSync(sizeLog, 'utf8').trimEnd().split('\n').at(-1), 'empty');
+  const stderr = runSmoke(t, { diag: '', tmpdirName: 'silent run' });
+  assert.equal(stderr, '');
 });
