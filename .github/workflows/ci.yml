@@ -131,6 +131,7 @@ jobs:
           node --test scripts/dogfood-syntax.test.mjs
           bash scripts/tests/dogfood-tmpdir.sh
           node --test scripts/e2e-syntax.test.mjs
+          node --test scripts/e2e-home-failure.test.mjs
           node --test scripts/e2e-security-cleanup.test.mjs
           node --test scripts/hub-integration-syntax.test.mjs
           node --test scripts/ci/os-ci.test.mjs
@@ -241,6 +242,7 @@ jobs:
           node --test scripts/hub-smoke-syntax.test.mjs
           node --test scripts/dogfood-syntax.test.mjs
           node --test scripts/e2e-syntax.test.mjs
+          node --test scripts/e2e-home-failure.test.mjs
           node --test scripts/hub-integration-syntax.test.mjs
           node scripts/check-crypto.mjs
           ruby -c integrations/homebrew/Formula/locus.rb
