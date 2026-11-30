@@ -3,7 +3,8 @@
 // it still holds the throwaway LOCUS_HOME state. The mktemp shim records
 // each allocation, the locus stub populates LOCUS_HOME at init, and the
 // rm shim verifies the home is still populated at removal time before
-// forwarding the arguments to the real rm.
+// forwarding the arguments to the real rm. The locus stub also records the
+// project and its MCP registration during the smoke checks.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,6 +29,8 @@ cargo() { return 0; }
 sleep() { :; }
 locus() {
   if [[ "\${1:-} \${2:-}" == 'status --oneline' ]]; then
+    printf '%s\\n' "$PWD" > "$PROJECT_RECORD" || return
+    cat .mcp.json > "$PROJECT_REGISTRATION" || return
     printf '%s\\n' personal:tenant
     return 0
   fi
@@ -88,6 +91,8 @@ function fixture(t) {
   const files = {
     allocations: join(root, 'allocations'),
     homeRecord: join(root, 'home'),
+    projectRecord: join(root, 'project'),
+    projectRegistration: join(root, 'project-registration'),
     observed: join(root, 'observed'),
     rmCalls: join(root, 'rm-calls'),
     pinAttempts: join(root, 'pin-attempts'),
@@ -96,6 +101,7 @@ function fixture(t) {
   const env = {
     HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch, BASH_ENV: hook,
     ALLOCATIONS: files.allocations, HOME_RECORD: files.homeRecord,
+    PROJECT_RECORD: files.projectRecord, PROJECT_REGISTRATION: files.projectRegistration,
     HOME_OBSERVED: files.observed, RM_CALLS: files.rmCalls,
     PIN_ATTEMPTS: files.pinAttempts, PIN_FAILED: files.pinFailed,
   };
@@ -123,7 +129,7 @@ function readAllocations(files) {
   return allocations;
 }
 
-test('successful exit removes the populated SMOKE_HOME in one rm -rf call', (t) => {
+test('successful exit removes the populated SMOKE_HOME and SMOKE_PROJ in one rm -rf call', (t) => {
   const { scratch, files, env } = fixture(t);
   const result = spawnSync('/bin/bash', [script], { env, encoding: 'utf8', timeout: 15_000 });
 
@@ -135,6 +141,11 @@ test('successful exit removes the populated SMOKE_HOME in one rm -rf call', (t) 
     'the removed directory must be the exported LOCUS_HOME');
   const allocations = readAllocations(files);
   assert.equal(allocations[0][1], home, 'init must use the directory mktemp created');
+  const project = readFileSync(files.projectRecord, 'utf8').trimEnd();
+  assert.equal(project, allocations[1][1], 'smoke checks must run in the allocated SMOKE_PROJ');
+  assert.deepEqual(JSON.parse(readFileSync(files.projectRegistration, 'utf8')), {
+    mcpServers: { locus: { command: 'locus-mcp', args: [] } },
+  }, 'SMOKE_PROJ must contain the MCP registration during the smoke checks');
   for (const [, path] of allocations) {
     assert.throws(() => lstatSync(path), { code: 'ENOENT' }, `${basename(path)} must be removed`);
   }
