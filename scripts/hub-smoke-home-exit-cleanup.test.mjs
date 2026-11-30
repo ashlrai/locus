@@ -1,23 +1,21 @@
 // Run: node --test scripts/hub-smoke-home-exit-cleanup.test.mjs
 // On a successful exit the script's EXIT trap must delete SMOKE_HOME while
-// it still holds the throwaway LOCUS_HOME state. These fixtures stub every
-// external command: the mktemp shim records each allocation, the locus
-// stub populates LOCUS_HOME at init, and the rm shim verifies the home is
-// still populated at removal time — so a cleanup that emptied, skipped, or
-// mistargeted the directory would be caught. Removal itself uses the
-// script's own rm -rf; the shim only observes.
+// it still holds the throwaway LOCUS_HOME state. The mktemp shim records
+// each allocation, the locus stub populates LOCUS_HOME at init, and the
+// rm shim verifies the home is still populated at removal time before
+// forwarding the arguments to the real rm.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'hub-smoke.sh');
 
-// Every command the script invokes is stubbed so the run reaches the
-// success banner without a build or broker. The pin stub fails once when
-// PIN_FAIL_ONCE is set, driving the retry path to the same successful exit.
+// Stub Locus, Cargo and jq so the script can complete without a build,
+// broker or credentials. With PIN_FAIL_ONCE set, pin fails once and the
+// retry path reaches the same successful exit.
 const shims = `mktemp() {
   local path kind
   path="$(command mktemp "$@")" || return
@@ -80,7 +78,6 @@ rm() {
 `;
 
 function fixture(t) {
-  // Keep the path short enough for the authority broker's Unix socket.
   const root = mkdtempSync('/tmp/lhs-exit-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scratch = join(root, 'scratch');
@@ -97,7 +94,7 @@ function fixture(t) {
     pinFailed: join(root, 'pin-failed'),
   };
   const env = {
-    ...process.env, TMPDIR: scratch, BASH_ENV: hook,
+    HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch, BASH_ENV: hook,
     ALLOCATIONS: files.allocations, HOME_RECORD: files.homeRecord,
     HOME_OBSERVED: files.observed, RM_CALLS: files.rmCalls,
     PIN_ATTEMPTS: files.pinAttempts, PIN_FAILED: files.pinFailed,
@@ -128,7 +125,7 @@ function readAllocations(files) {
 
 test('successful exit removes the populated SMOKE_HOME in one rm -rf call', (t) => {
   const { scratch, files, env } = fixture(t);
-  const result = spawnSync('bash', [script], { env, encoding: 'utf8', timeout: 15_000 });
+  const result = spawnSync('/bin/bash', [script], { env, encoding: 'utf8', timeout: 15_000 });
 
   assertSuccess(result);
   const home = readFileSync(files.homeRecord, 'utf8');
@@ -138,21 +135,21 @@ test('successful exit removes the populated SMOKE_HOME in one rm -rf call', (t) 
     'the removed directory must be the exported LOCUS_HOME');
   const allocations = readAllocations(files);
   assert.equal(allocations[0][1], home, 'init must use the directory mktemp created');
+  for (const [, path] of allocations) {
+    assert.throws(() => lstatSync(path), { code: 'ENOENT' }, `${basename(path)} must be removed`);
+  }
   assert.equal(readFileSync(files.observed, 'utf8'), 'populated',
     'cleanup must remove the home while its LOCUS_HOME state is still inside');
   const rmCalls = readFileSync(files.rmCalls, 'utf8').trim().split('\n');
   assert.deepEqual(rmCalls, [`-rf -- ${home} ${allocations[1][1]} ${allocations[2][1]}`],
     'cleanup must be the only rm invocation: one rm -rf -- over all three resources');
-  for (const [, path] of allocations) {
-    assert.equal(existsSync(path), false, `${path} must be removed`);
-  }
   assert.deepEqual(readdirSync(scratch), ['keep']);
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'sentinel');
 });
 
 test('successful exit after a pin retry still removes the populated SMOKE_HOME', (t) => {
   const { scratch, files, env } = fixture(t);
-  const result = spawnSync('bash', [script], {
+  const result = spawnSync('/bin/bash', [script], {
     env: { ...env, PIN_FAIL_ONCE: '1' }, encoding: 'utf8', timeout: 15_000,
   });
 
@@ -170,7 +167,7 @@ test('successful exit after a pin retry still removes the populated SMOKE_HOME',
   assert.deepEqual(readFileSync(files.rmCalls, 'utf8').trim().split('\n'),
     [`-rf -- ${home} ${allocations[1][1]} ${allocations[2][1]}`]);
   for (const [, path] of allocations) {
-    assert.equal(existsSync(path), false, `${path} must be removed`);
+    assert.throws(() => lstatSync(path), { code: 'ENOENT' }, `${basename(path)} must be removed`);
   }
   assert.deepEqual(readdirSync(scratch), ['keep']);
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'sentinel');

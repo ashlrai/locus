@@ -127,7 +127,7 @@ jobs:
           node --test scripts/check-crypto.test.mjs
           node --test scripts/install-checksum.test.mjs
           node --test scripts/install-download.test.mjs
-          node --test scripts/hub-smoke-syntax.test.mjs
+          node --test scripts/hub-smoke-syntax.test.mjs scripts/hub-smoke-home-exit-cleanup.test.mjs
           node --test scripts/dogfood-syntax.test.mjs
           bash scripts/tests/dogfood-tmpdir.sh
           node --test scripts/e2e-syntax.test.mjs
@@ -241,7 +241,7 @@ jobs:
           node --test scripts/check-crypto.test.mjs
           node --test scripts/install-checksum.test.mjs
           node --test scripts/install-download.test.mjs
-          node --test scripts/hub-smoke-syntax.test.mjs
+          node --test scripts/hub-smoke-syntax.test.mjs scripts/hub-smoke-home-exit-cleanup.test.mjs
           node --test scripts/dogfood-syntax.test.mjs
           node --test scripts/e2e-syntax.test.mjs
           node --test scripts/e2e-home-failure.test.mjs
