@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Run: bash scripts/tests/dogfood-tmpdir.sh
-# Exercise the real dogfood home selection beneath an explicit TMPDIR: the
-# allocated home must be created directly inside the supplied root, reported
-# as the isolated LOCUS_HOME, and removed on exit without disturbing
-# unrelated content in that root.
+# Exercise dogfood home and multi-tenant probe allocation and cleanup beneath
+# an explicit TMPDIR without running Locus or contacting a provider.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -112,3 +110,39 @@ expected_listing="$(printf '%s\n%s\n' "${home##*/}" sentinel | sort)"
   || fail "cleanup disturbed unrelated content in TMPDIR"
 
 printf 'PASS: dogfood home was created beneath the supplied TMPDIR and cleaned up\n'
+
+# Stub only the probe's external operations. Let the real mktemp and EXIT
+# trap handle a partially initialized probe home.
+env -i PATH="$PATH" HOME="$TEST_ROOT/home" TMPDIR="$SCRATCH" \
+    bash -s -- "$ROOT/scripts/dogfood.sh" "$TEST_ROOT/mt-probe" <<'EOF'
+source "$1"
+marker="$2"
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+unexpected() {
+  touch "$marker.unexpected"
+  return 91
+}
+MCP_BIN=unexpected
+curl() { unexpected; }
+locus() {
+  [[ "$#" == 1 && "$1" == init ]] || { unexpected; return 91; }
+  [[ "$PWD" == "$TMPDIR"/locus-mt-dogfood.* && "${PWD%/*}" == "$TMPDIR" &&
+     -d "$PWD" && ! -L "$PWD" && "$LOCUS_HOME" == "$PWD/home" ]] || return 92
+  mkdir -p "$LOCUS_HOME" && touch "$LOCUS_HOME/partial" || return 93
+  printf '%s\n' "$PWD" > "$marker" || return 94
+  return 42
+}
+
+# The production OR-list disables errexit inside the probe.
+status=0
+mt_grant_probe || status=$?
+[[ "$status" == 1 ]] || fail "multi-tenant probe did not report initialization failure"
+[[ -s "$marker" ]] || fail "initialization did not populate the allocated probe directory"
+[[ ! -e "$marker.unexpected" ]] || fail "multi-tenant probe continued after initialization failed"
+probe_root="$(cat "$marker")"
+[[ ! -e "$probe_root" && ! -L "$probe_root" ]] || fail "multi-tenant probe directory survived the failure"
+[[ "$(ls -A "$TMPDIR")" == sentinel && "$(cat "$TMPDIR/sentinel")" == keep ]] \
+  || fail "multi-tenant cleanup changed the surrounding temporary directory"
+printf 'PASS: multi-tenant probe removes its temporary directory after initialization fails\n'
+EOF
