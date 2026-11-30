@@ -132,6 +132,7 @@ jobs:
           bash scripts/tests/dogfood-tmpdir.sh
           node --test scripts/e2e-syntax.test.mjs
           node --test scripts/e2e-home-failure.test.mjs
+          node --test scripts/e2e-workspace-success-cleanup.test.mjs
           node --test scripts/e2e-security-cleanup.test.mjs
           node --test scripts/hub-integration-syntax.test.mjs
           bash scripts/tests/hub-integration-first-mktemp.sh
