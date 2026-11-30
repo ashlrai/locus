@@ -62,10 +62,11 @@ and others), and a human's PR passes the same gate. This path works for both:
    # macOS and Linux can also run: bash scripts/fast-check.sh
    ```
 
-   It runs `cargo fmt --check`, then clippy `-D warnings` and `cargo test` for
-   the crates your change touches relative to `origin/main` (the whole
-   workspace when `Cargo.toml`, `Cargo.lock`, `.cargo/` or the toolchain
-   changes). It maps only paths under `crates/`, so a change confined to
+   It runs `cargo fmt --check`, then clippy `-D warnings` for the crates your
+   change touches relative to `origin/main` (the whole workspace when
+   `Cargo.toml`, `Cargo.lock`, `.cargo/` or the toolchain changes). The shell
+   script skips `cargo test` unless you set `LOCUS_FAST_CHECK_TESTS=1`; the
+   Node script runs it. Hosted CI runs the affected `cargo test` on Ubuntu. It maps only paths under `crates/`, so a change confined to
    `tests/integration/` (a `locus-cli` test target) reports no changed
    crates; run `cargo test -p locus-cli --test phantom_locus` for it. On a
    fork, keep your `origin/main` in sync with upstream first. CI runs clippy
@@ -96,10 +97,11 @@ tests, release-version agreement, discoverability `--check`, public-site
 `node --test apps/web`, installer download/checksum/extract tests, crypto
 policy and the Homebrew formula syntax); the sandbox tests (run only when
 `locus-core`, `.cargo/`, Cargo files, the toolchain or `ci.yml` change); and
-two diff secret scans (Gitleaks and secret-shape). The full test suite,
-doctests, release build, end-to-end gate, Phantom contract, recipes and MSRV
-check run on the daily schedule and on manual dispatch, not per PR, so run
-`cargo test` locally for the crates you touch.
+two diff secret scans (Gitleaks and secret-shape). The fast job also runs
+`cargo test` for the affected crates on Ubuntu (macOS keeps check and build).
+The full test suite, doctests, release build, end-to-end gate, Phantom
+contract, recipes and MSRV check run on the daily schedule and on manual
+dispatch, not per PR, so run `cargo test` locally for the crates you touch.
 
 Three more checks report beside CI Gate and are not part of its `needs`:
 **Gate (linux)**, **Gate (windows)** and **Gate (macos)**. The Windows and
