@@ -100,7 +100,8 @@ locus() {
     *" --ttl 1s "*) echo EXPIRED ;;
     *" init "*)
       [[ -d "$SMOKE_HOME" && -d "$SMOKE_PROJ" && "$LOCUS_HOME" == "$SMOKE_HOME" ]] || return 74
-      echo seeded > "$LOCUS_HOME/store.txt"
+      mkdir -p "$LOCUS_HOME/nested directory" || return 75
+      echo seeded > "$LOCUS_HOME/nested directory/store.txt" || return 75
       echo seeded > "$SMOKE_PROJ/fixture.txt"
       printf '%s\\n' "$SMOKE_HOME" "$SMOKE_PROJ" > "$RECORD"
       # Model a scan listing left behind by an interrupted scan; the EXIT trap
@@ -115,6 +116,18 @@ export -f node jq cargo locus-mcp sleep locus
 exec bash "$1"
 `;
 
+function runStubbedSmoke(scratch, tmp, record, scanRecord) {
+  const home = join(scratch, 'user-home');
+  mkdirSync(home);
+  return spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
+    cwd: scratch,
+    env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record, SCAN_RECORD: scanRecord },
+    encoding: 'utf8',
+    timeout: 15_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+}
+
 test('stubbed successful run removes both temporary directories', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-stub-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -123,11 +136,9 @@ test('stubbed successful run removes both temporary directories', (t) => {
   const tmp = join(scratch, 'tmp');
   mkdirSync(tmp);
 
-  const result = spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
-    env: { ...process.env, TMPDIR: tmp, RECORD: record, SCAN_RECORD: scanRecord }, encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
-  });
+  const result = runStubbedSmoke(scratch, tmp, record, scanRecord);
 
+  assert.ifError(result.error);
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
   assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
   const paths = readFileSync(record, 'utf8').trim().split('\n');
@@ -144,6 +155,25 @@ test('stubbed successful run removes both temporary directories', (t) => {
   assert.deepEqual(readdirSync(tmp), [], 'no temporary file or directory may remain');
 });
 
+test('successful run removes SMOKE_HOME under a relative TMPDIR after changing directories', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-relative-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const tmpName = 'relative tmp';
+  const tmp = join(scratch, tmpName);
+  const record = join(scratch, 'home.record');
+  mkdirSync(tmp);
+
+  const result = runStubbedSmoke(scratch, tmpName, record, join(scratch, 'scan.record'));
+
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
+  const [home] = readFileSync(record, 'utf8').trim().split('\n');
+  assert.equal(realpathSync(dirname(home)), realpathSync(tmp));
+  assert.equal(existsSync(home), false, 'SMOKE_HOME must be removed after the successful run');
+  assert.deepEqual(readdirSync(tmp), [], 'no temporary file or directory may remain');
+});
+
 test('spaced TMPDIR contains both temporary directories and preserves a sibling on cleanup', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-spaced-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -154,11 +184,9 @@ test('spaced TMPDIR contains both temporary directories and preserves a sibling 
   const sibling = join(tmp, 'existing sibling.txt');
   writeFileSync(sibling, 'keep this file\n');
 
-  const result = spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
-    env: { ...process.env, TMPDIR: tmp, RECORD: record, SCAN_RECORD: scanRecord }, encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
-  });
+  const result = runStubbedSmoke(scratch, tmp, record, scanRecord);
 
+  assert.ifError(result.error);
   assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
   assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
   const paths = readFileSync(record, 'utf8').trim().split('\n');
