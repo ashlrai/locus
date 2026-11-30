@@ -13,11 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Changes since 0.7.2 are mostly docs, tests and release plumbing. The one
-binary change: three more `--json` commands now carry a `schema` id.
+Changes since 0.7.2 are mostly docs, tests and release plumbing. Binary
+changes: three more `--json` commands now carry a `schema` id, and `locus
+doctor` warns when `$LOCUS_HOME/config.toml` exists but cannot be read or
+parsed.
 
 ### Added
 
+- `locus doctor` now reports `config_unreadable` (WARN) when
+  `$LOCUS_HOME/config.toml` exists but cannot be read or parsed. Previously the
+  error was swallowed and locus silently ran on defaults, ignoring the
+  operator's autopin and client settings. The finding's fix line names the file
+  and the one command to re-check: `locus doctor`. Doctor also no longer
+  performs a redundant extra `config.toml` read per run.
 - `locus adapter trust list`, `locus binding show` and `locus setup` now print a
   `schema` id with `--json`, and `setup --print --json` uses it too
   ([#974](https://github.com/ashlrai/locus/pull/974)).
