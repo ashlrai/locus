@@ -23,7 +23,7 @@ printf 'keep' > "$SCRATCH/sentinel"
 # stub binaries — runs the real mainline without building or invoking Locus.
 # The recording mktemp proves the template the script selects; the locus stub
 # asserts containment while the home exists, then stops the run at a
-# controlled quickstart failure so no probe ever runs.
+# controlled quickstart or sandbox attestation failure.
 FIXTURE="$TEST_ROOT/fixture"
 mkdir -p "$FIXTURE/scripts" "$FIXTURE/target/debug" "$TEST_ROOT/home"
 cp "$ROOT/scripts/dogfood.sh" "$FIXTURE/scripts/dogfood.sh"
@@ -50,6 +50,16 @@ cat > "$FIXTURE/target/debug/locus" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   init)
+    if [[ "$LOCUS_HOME" == "$TMPDIR"/locus-sandbox-dogfood.*/home ]]; then
+      [[ -n "${SANDBOX_PROBE_FILE:-}" ]] || exit 75
+      sandbox_root="${LOCUS_HOME%/home}"
+      main_home="$(cat "$PROBE_FILE")"
+      [[ "${sandbox_root%/*}" == "$TMPDIR" && "$PWD" == "$sandbox_root/project" &&
+         -d "$main_home/project" ]] || exit 76
+      mkdir -p "$LOCUS_HOME" && touch "$LOCUS_HOME/partial" || exit 77
+      printf '%s\n' "$sandbox_root" > "$SANDBOX_PROBE_FILE"
+      exit 0
+    fi
     # Containment must be physical: the allocated home is a real directory
     # entry inside the controlled root, not a link, and the run already cds
     # into the project beneath it.
@@ -62,7 +72,7 @@ case "$1" in
     ;;
   binding) ;;
   --version) ;;
-  quickstart) exit 42 ;;
+  quickstart) [[ -n "${SANDBOX_PROBE_FILE:-}" ]] || exit 42 ;;
   *) exit 92 ;;
 esac
 EOF
@@ -110,6 +120,30 @@ expected_listing="$(printf '%s\n%s\n' "${home##*/}" sentinel | sort)"
   || fail "cleanup disturbed unrelated content in TMPDIR"
 
 printf 'PASS: dogfood home was created beneath the supplied TMPDIR and cleaned up\n'
+
+# Let quickstart succeed. The sandbox fixture leaves its binding file absent
+# so attestation fails after creating state in both temporary directories.
+status=0
+env -i PATH="$PATH" HOME="$TEST_ROOT/home" TMPDIR="$SCRATCH" \
+    PROBE_FILE="$TEST_ROOT/attestation-home" \
+    SANDBOX_PROBE_FILE="$TEST_ROOT/attestation-probe" \
+    ROOT_LISTING="$TEST_ROOT/attestation-listing" \
+    MKTEMP_TEMPLATES="$TEST_ROOT/attestation-templates" \
+    bash "$FIXTURE/scripts/dogfood.sh" >"$TEST_ROOT/attestation-out" 2>"$TEST_ROOT/attestation-error" || status=$?
+
+[[ "$status" -eq 1 && -s "$TEST_ROOT/attestation-home" && -s "$TEST_ROOT/attestation-probe" ]] \
+  || fail "run did not reach sandbox attestation with both directories present (status=$status)"
+grep -Fq 'sandbox probe binding missing' "$TEST_ROOT/attestation-error" \
+  || fail "sandbox probe did not reach the injected missing binding"
+grep -Fq 'upstream sandbox attestation failed' "$TEST_ROOT/attestation-error" \
+  || fail "dogfood did not report the sandbox failure"
+home="$(cat "$TEST_ROOT/attestation-home")"
+sandbox_root="$(cat "$TEST_ROOT/attestation-probe")"
+[[ ! -e "$home" && ! -L "$home" ]] || fail "dogfood home survived sandbox failure"
+[[ ! -e "$sandbox_root" && ! -L "$sandbox_root" ]] || fail "sandbox root survived sandbox failure"
+[[ "$(ls -A "$SCRATCH")" == sentinel && "$(cat "$SCRATCH/sentinel")" == keep ]] \
+  || fail "sandbox failure cleanup disturbed unrelated content in TMPDIR"
+printf 'PASS: sandbox attestation failure removes both temporary directories\n'
 
 # Stub only the probe's external operations. Let the real mktemp and EXIT
 # trap handle a partially initialized probe home.
