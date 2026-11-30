@@ -6,7 +6,7 @@ import test from "node:test";
 import { firstFailure } from "./fail-report.mjs";
 import { parseSha256Sidecar, releaseFromApiBody, releaseShipsArchive, sha256File, verifyBeforeExecute } from "./install-smoke.mjs";
 import { gateProblems } from "./os-gate.mjs";
-import { selectPackages } from "./os-cargo.mjs";
+import { cargoVerbs, selectPackages } from "./os-cargo.mjs";
 import { isInstallerPath, isPlatformPath, plan } from "./os-path-gate.mjs";
 
 test("docs-only diffs skip windows and macos", () => {
@@ -101,6 +101,13 @@ test("a release that lists no archive for this host skips only the archive check
   assert.equal(releaseShipsArchive(v070, "locus-x86_64-unknown-linux-gnu.tar.gz"), true);
   assert.equal(releaseShipsArchive(releaseFromApiBody({ tag_name: "v0.7.2", assets: [{ name: `${win}.sha256` }] }), win), true);
   assert.equal(releaseShipsArchive(releaseFromApiBody({ tag_name: "v0.7.2" }), win), true);
+});
+
+test("macOS skips cargo test and ubuntu runs only test", () => {
+  assert.deepEqual(cargoVerbs("check,build"), ["check", "build"]);
+  assert.deepEqual(cargoVerbs("test"), ["test"]);
+  assert.deepEqual(cargoVerbs(""), ["check", "build", "test"]);
+  assert.throws(() => cargoVerbs("bench"), /unknown cargo verb/);
 });
 
 test("affected crates follow the diff and include dependents", () => {
