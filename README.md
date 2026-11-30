@@ -109,7 +109,7 @@ locus version --json
 locus topic agent-contract --json
 ```
 
-`locus doctor --json` can exit 0 while `verdict` is `WARN` and `ok` is false. Exit 0 means the findings are setup advice, not that setup is finished.
+`locus doctor --json` can exit 0 while `verdict` is `WARN` and `ok` is false. Exit 0 means the findings are setup advice, not that setup is finished. A `config_unreadable` WARN means `$LOCUS_HOME/config.toml` exists but cannot be read or parsed: locus runs on defaults until the file is repaired or deleted, and the finding's fix line names that one step.
 
 For fleet polling, `locus fleet-feed` reports pin health, `locus fleet-denials`
 reports refusals, and `locus fleet-outcomes` reports recent command results.
@@ -286,29 +286,51 @@ missing or unparseable sidecar and could fall back to Cargo on a mismatch.
 Checksums detect corruption, not publisher authenticity. See the
 [CLI wrapper notes](./npm/README.md) and [MCP wrapper notes](./npm-mcp/README.md).
 
-```bash
-# Homebrew (tap live). Installs both binaries
-brew install ashlrai/tap/locus
+One command on each system. npm 11 skips install scripts unless the packages are named, so the npm lines below include `--allow-scripts`. On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs those scripts. A platform with no release archive, including Windows, builds from source with Cargo on first use. That missing archive does not abort `npm install`.
 
-# npm (release binary, or cargo if this platform has no asset)
-npm install -g locus-cli @ashlrai/locus-mcp
-npx locus-cli --help
-npx @ashlrai/locus-mcp   # MCP server for Claude Code / Cursor
+### macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.sh | bash
 ```
 
-npm 11 skips dependency install scripts unless the package is named. These wrappers use `postinstall` to download the release binary and link it before the first command. On npm 11, install with:
+```bash
+brew install ashlrai/tap/locus
+```
+
+```bash
+npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
+npx locus-cli --help
+npx @ashlrai/locus-mcp
+```
+
+To allow those scripts for later global installs: `npm config set allow-scripts=@ashlrai/locus-mcp,locus-cli --location=user`.
+
+### Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.sh | bash
+```
 
 ```bash
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
 
-To allow those scripts for later global installs:
+The shell installer supports Linux x86_64. On Linux arm64, use npm or Cargo.
 
-```bash
-npm config set allow-scripts=@ashlrai/locus-mcp,locus-cli --location=user
+### Windows
+
+No Windows release archive is published yet. The wrapper looks for `locus-x86_64-pc-windows-msvc.zip` (x64) or `locus-aarch64-pc-windows-msvc.zip` (arm64). When that zip is absent, the first run builds from source with Cargo.
+
+```powershell
+irm https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.ps1 | iex
 ```
 
-On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs the scripts.
+The same npm command is what that script runs:
+
+```powershell
+npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
+```
 
 ### Proposed shell installer
 
@@ -531,7 +553,7 @@ For a local preview of the landing page, see the [website source and setup instr
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
-git fetch origin && bash scripts/fast-check.sh  # local merge gate: fmt, then clippy and tests for changed crates
+git fetch origin && node scripts/fast-check.mjs  # local merge gate: fmt, then clippy and tests for changed crates
 cargo test --workspace
 cargo build --release
 ./target/release/locus --help
@@ -575,7 +597,7 @@ Locus is the identity layer in the [AshlrAI open-source ecosystem](https://githu
 
 ### How agents work on this repo
 
-Agents also change Locus itself. They follow [AGENTS.md](./AGENTS.md) and [CLAUDE.md](./CLAUDE.md), and each change lands as a pull request that passes the same required check as any other, CI Gate ([ci.yml](./.github/workflows/ci.yml)): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the wrapper, site and crypto-policy checks, path-selected sandbox tests and diff secret scans. The full test suite and release build run on the daily schedule, so contributors run `bash scripts/fast-check.sh` and `cargo test` for the crates they touch before pushing. The product rules apply to them too: they cannot pin, and they never commit secrets.
+Agents also change Locus itself. They follow [AGENTS.md](./AGENTS.md) and [CLAUDE.md](./CLAUDE.md), and each change lands as a pull request that passes the same required check as any other, CI Gate ([ci.yml](./.github/workflows/ci.yml)): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the wrapper, site and crypto-policy checks, path-selected sandbox tests and diff secret scans. The full test suite and release build run on the daily schedule, so contributors run `node scripts/fast-check.mjs` (or `bash scripts/fast-check.sh`) and `cargo test` for the crates they touch before pushing. The product rules apply to them too: they cannot pin, and they never commit secrets.
 
 ## Join the mission
 

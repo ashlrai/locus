@@ -69,7 +69,7 @@ Early design docs ([DESIGN.md](./DESIGN.md), [PLAN.md](./PLAN.md)) use the coden
 
 ## Build / test / lint
 
-One-command setup on Linux or macOS (safe to run again, no prompts): `bash scripts/setup.sh`. It installs Rust and Node 20 when they are missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Details: [CONTRIBUTING.md](./CONTRIBUTING.md#start-here).
+One-command setup (safe to run again, no prompts): `node scripts/setup.mjs`. On macOS and Linux, `bash scripts/setup.sh` installs Node 20 first when it is missing. On Windows, `powershell -File scripts/setup.ps1` does the same. The setup installs Rust when it is missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Before pushing, `node scripts/fast-check.mjs` is the cross-platform merge gate (`bash scripts/fast-check.sh` on macOS and Linux). Details: [CONTRIBUTING.md](./CONTRIBUTING.md#start-here).
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -91,7 +91,8 @@ Local install from this checkout (`locus-cli` installs both binaries):
 cargo install --locked --path crates/locus-cli
 ```
 
-Before pushing, run the local merge gate: `git fetch origin && bash scripts/fast-check.sh`
+Before pushing, run the local merge gate: `git fetch origin && node scripts/fast-check.mjs`
+(`bash scripts/fast-check.sh` is the same gate on macOS and Linux).
 (fmt, then clippy `-D warnings` and tests for the crates changed relative to `origin/main`).
 The required PR check, CI Gate (`.github/workflows/ci.yml`), runs fmt, clippy, wrapper,
 discoverability and crypto checks, path-selected sandbox tests and diff secret scans;
@@ -138,7 +139,7 @@ locus exec -- env | grep LOCUS_
 | `npm/`, `npm-mcp/` | npm wrappers `locus-cli` and `@ashlrai/locus-mcp` |
 | `apps/web/` | Static landing page and the discoverability generator (`llms.txt`, `apps/web/public/*`) |
 | `apps/dashboard/` | Local identity dashboard UI, embedded in the binary (`locus dashboard`) |
-| `scripts/` | `fast-check.sh`, docs and link checks, e2e and release helpers |
+| `scripts/` | `setup.mjs`, `setup.ps1`, `install.ps1`, `fast-check.mjs`, plus the bash twins and e2e helpers |
 | `DESIGN.md` | Full architecture + threat model |
 | `PLAN.md` | Original phased plan (historical; live status is in `GOALS.md`) |
 | `SECURITY.md` | Reporting + threat summary |

@@ -6,13 +6,25 @@ Thanks for helping make wrong-account action mechanically impossible.
 
 Talk with other contributors in [The Dev Shack](https://discord.gg/jBQrSU6XeD) on Discord. Conduct reports go to the contact in [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md). Security reports stay private: see [SECURITY.md](./SECURITY.md).
 
-One command prepares a Linux or macOS checkout. It is safe to run again. It installs Rust and Node 20 when they are missing, builds the CLI, and runs `locus --version` in a temporary home:
+One command prepares a checkout. It is safe to run again. It installs Rust and Node 20 when they are missing, builds the CLI, and runs `locus --version` in a temporary home.
+
+### macOS and Linux
 
 ```bash
 bash scripts/setup.sh
 ```
 
-Run the tests from the repository root:
+`node scripts/setup.mjs` is the same setup when Node is already installed.
+
+### Windows
+
+```powershell
+powershell -File scripts/setup.ps1
+```
+
+When Node is already installed: `node scripts/setup.mjs`.
+
+Run the tests from the repository root. On Windows, `node scripts/fast-check.mjs` is the merge gate. On macOS and Linux, `bash scripts/fast-check.sh` is the same gate.
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -46,7 +58,8 @@ and others), and a human's PR passes the same gate. This path works for both:
 4. Before pushing, run the local merge gate:
 
    ```bash
-   git fetch origin && bash scripts/fast-check.sh
+   git fetch origin && node scripts/fast-check.mjs
+   # macOS and Linux can also run: bash scripts/fast-check.sh
    ```
 
    It runs `cargo fmt --check`, then clippy `-D warnings` and `cargo test` for
@@ -283,7 +296,7 @@ cargo fmt --all
 | `npm/`, `npm-mcp/` | npm wrappers `locus-cli` and `@ashlrai/locus-mcp` (fetch the release binary, or cargo-install) |
 | `apps/web/` | Static landing page and the discoverability generator (`llms.txt`, `apps/web/public/*`) |
 | `apps/dashboard/` | Local identity dashboard UI, embedded in the binary and opened by `locus dashboard` |
-| `scripts/` | `setup.sh`, `fast-check.sh`, docs and link checks, e2e and release helpers |
+| `scripts/` | `setup.mjs`, `setup.ps1`, `install.ps1`, `fast-check.mjs`, plus the bash twins and e2e helpers |
 | `DESIGN.md` | Architecture, threat model, adapter model |
 | `PLAN.md` | Original phased plan (historical; live status is in `GOALS.md`) |
 | `docs/` | Contributor-facing how-tos (index: [docs/README.md](./docs/README.md)) |
@@ -316,7 +329,7 @@ Short checklist:
 
 1. Branch from `main`.
 2. Keep PRs focused (one adapter, one CLI surface, one isolation fix).
-3. Ensure `fmt`, `clippy -D warnings`, and `cargo test` pass; `scripts/fast-check.sh` runs the cheap gates (see [Contribute with an agent](#contribute-with-an-agent)).
+3. Ensure `fmt`, `clippy -D warnings`, and `cargo test` pass; `node scripts/fast-check.mjs` runs the cheap gates (`bash scripts/fast-check.sh` on macOS and Linux; see [Contribute with an agent](#contribute-with-an-agent)).
 4. Describe **what isolation property** changes (or does not).
 5. Link related `DESIGN.md` sections when changing security-sensitive code.
 6. Conflict in a high-churn path? `CHANGELOG.md` unions itself via `.gitattributes`; `node scripts/resolve-merge-conflicts.mjs --continue` deterministically resolves `CLAUDE.md`/`README.md` and regenerates `Cargo.lock`/`bun.lock`/`package-lock.json`. Never hand-merge lockfiles. See [docs/conflict-drivers.md](./docs/conflict-drivers.md).
