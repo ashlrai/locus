@@ -1,13 +1,48 @@
 // Run offline: node --test scripts/e2e-home-failure.test.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const script = fileURLToPath(new URL('./e2e.sh', import.meta.url));
+
+test('early failure removes the initial home under a spaced TMPDIR', (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-early-exit-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const home = join(fixture, 'home');
+  const scratch = join(fixture, 'tmp with spaces');
+  const bin = join(fixture, 'bin');
+  const observed = join(fixture, 'observed');
+  for (const dir of [home, scratch, bin]) mkdirSync(dir);
+  writeFileSync(join(scratch, 'keep'), 'untouched');
+  writeFileSync(join(bin, 'cargo'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+  for (const name of ['locus', 'locus-mcp']) {
+    writeFileSync(join(bin, name), '#!/bin/bash\nexit 99\n', { mode: 0o755 });
+  }
+  // Fail at the first operation after the real script has installed its trap.
+  // Record only after checking that the initial home exists and is in TMPDIR.
+  writeFileSync(join(bin, 'mkdir'), `#!/bin/bash
+[[ -d "$LOCUS_HOME" && "\${LOCUS_HOME%/*}" == "$TMPDIR" && "\${LOCUS_HOME##*/}" == locus-e2e.* ]] || exit 98
+printf '%s' "$LOCUS_HOME" > "$OBSERVED"
+exit 73
+`, { mode: 0o755 });
+  const result = spawnSync('/bin/bash', [script], {
+    env: { HOME: home, TMPDIR: scratch, PATH: `${bin}:/usr/bin:/bin`, OBSERVED: observed,
+      LOCUS_BIN: join(bin, 'locus'), MCP_BIN: join(bin, 'locus-mcp') },
+    encoding: 'utf8', timeout: 5_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 73, 'the injected early failure must propagate');
+  assert.ok(existsSync(observed), 'the initial home existed before the failure');
+  const allocated = readFileSync(observed, 'utf8');
+  assert.equal(existsSync(allocated), false, 'the exit trap must remove the initial home');
+  assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated entries');
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'untouched');
+});
 
 test('e2e.sh stops before running the suite when LOCUS_HOME creation fails', (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-home-failure-'));
