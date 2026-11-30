@@ -4,16 +4,9 @@
 // (or is cargo-installed) lazily on first run via bin/locus-mcp.js.
 
 const { existsSync } = require("fs");
-const { join } = require("path");
+const wrapper = require("./bin/locus-mcp.js");
 
-const CACHE_DIR = join(
-  process.env.HOME || process.env.USERPROFILE || "/tmp",
-  ".locus",
-  "bin"
-);
-
-const binaryExt = process.platform === "win32" ? ".exe" : "";
-const binaryPath = join(CACHE_DIR, `locus-mcp${binaryExt}`);
+const binaryPath = wrapper.getBinaryPath();
 
 if (existsSync(binaryPath)) {
   console.log("locus-mcp binary already installed.");
