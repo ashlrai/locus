@@ -293,6 +293,50 @@ function section24Selection() {
   return source.slice(start, end + endMarker.length);
 }
 
+// Exercise the real selection and first security command with a silent
+// allocator failure, including the fallback path where containment is skipped.
+for (const mode of ['failure', 'empty']) {
+  for (const configured of [true, false]) {
+    test(`section 24 stops on ${mode} security home allocation with TMPDIR ${configured ? 'set' : 'unset'}`, (t) => {
+      const dir = fixture(t);
+      const mainHome = join(dir, 'main-home');
+      const calls = join(dir, 'calls');
+      mkdirSync(mainHome);
+      const { cleanup, createHome, createWs } = securityParts();
+      const source = readFileSync(script, 'utf8');
+      const init = source.match(/^LOCUS_HOME="\$SECURITY_HOME" "\$LOCUS_BIN" init >\/dev\/null$/m)?.[0];
+      assert.ok(init, 'section 24 must initialize the security home');
+      const env = { ...process.env, HOME: dir, TEST_HOME: mainHome, CALLS: calls, LOCUS_BIN: join(dir, 'locus') };
+      if (configured) env.TMPDIR = dir;
+      else delete env.TMPDIR;
+      writeFileSync(env.LOCUS_BIN, '#!/bin/bash\nprintf "security command\\n" >> "$CALLS"\n', { mode: 0o755 });
+      const result = spawnSync('bash', ['-c', `set -euo pipefail
+${cleanup}
+${createHome}
+${createWs}
+mktemp() {
+  printf 'allocation\n' >> "$CALLS"
+  ${mode === 'failure' ? 'return 1' : 'return 0'}
+}
+log() { :; }
+ok() { :; }
+die() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
+LOCUS_HOME="$TEST_HOME"
+WS_DIR="" GRAPH_HOME="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
+trap 'e2e_cleanup' EXIT
+${section24Selection()}
+${init}
+`], { env, encoding: 'utf8' });
+      assert.equal(result.signal, null);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /FAIL failed to create security home/);
+      assert.equal(readFileSync(calls, 'utf8'), 'allocation\n',
+        'neither workspace allocation nor the security command may run');
+      assert.throws(() => lstatSync(mainHome), { code: 'ENOENT' }, 'exit cleanup still runs');
+    });
+  }
+}
+
 test('a security home created outside the controlled TMPDIR stops section 24', (t) => {
   const dir = fixture(t);
   const scratch = join(dir, 'controlled tmp');

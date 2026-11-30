@@ -157,7 +157,7 @@ ${piece(/^create_security_home\(\) \{[\s\S]*?^\}/m, 'create_security_home')}
 ${piece(/^create_security_workspace\(\) \{[\s\S]*?^\}/m, 'create_security_workspace')}
 log() { :; }
 ok() { :; }
-die() { exit 1; }
+die() { printf 'FAIL %s\\n' "$*" >&2; exit 1; }
 LOCUS_BIN="$STUB"
 WS_DIR="" GRAPH_HOME="" GRAPH_HOMES="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
 create_locus_home
@@ -172,7 +172,8 @@ ${section24Head()}
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
-  assert.equal(result.status, 73, 'the allocation failure must fail the suite');
+  assert.equal(result.status, 1, 'the allocation failure must fail the suite');
+  assert.match(result.stderr, /FAIL failed to create security home/);
   const prefixes = ['locus-e2e.', 'locus-ws.', 'locus-graph-imp.'];
   assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'),
     [...prefixes, 'locus-security-e2e.'].map((prefix) => join(scratch, `${prefix}XXXXXX`)),
