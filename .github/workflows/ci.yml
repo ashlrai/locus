@@ -130,6 +130,7 @@ jobs:
           node --test scripts/hub-smoke-syntax.test.mjs
           node --test scripts/dogfood-syntax.test.mjs
           node --test scripts/e2e-syntax.test.mjs
+          node --test scripts/hub-integration-syntax.test.mjs
           node --test scripts/ci/os-ci.test.mjs
           node scripts/check-crypto.mjs
           ruby -c integrations/homebrew/Formula/locus.rb
@@ -238,6 +239,7 @@ jobs:
           node --test scripts/hub-smoke-syntax.test.mjs
           node --test scripts/dogfood-syntax.test.mjs
           node --test scripts/e2e-syntax.test.mjs
+          node --test scripts/hub-integration-syntax.test.mjs
           node scripts/check-crypto.mjs
           ruby -c integrations/homebrew/Formula/locus.rb
 
