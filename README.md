@@ -24,6 +24,9 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [![npm: locus-cli](https://img.shields.io/npm/v/locus-cli?style=for-the-badge&logo=npm&label=locus-cli&labelColor=0b0b14)](https://www.npmjs.com/package/locus-cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge&labelColor=0b0b14)](./LICENSE)
 [![Rust ≥1.89](https://img.shields.io/badge/rust-%E2%89%A51.89-CE412B?style=for-the-badge&logo=rust&labelColor=0b0b14)](./docs/MSRV.md)
+[![GitHub stars](https://img.shields.io/github/stars/ashlrai/locus?style=for-the-badge&labelColor=0b0b14&logo=github)](https://github.com/ashlrai/locus/stargazers)
+[![npm downloads](https://img.shields.io/npm/dm/locus-cli?style=for-the-badge&labelColor=0b0b14&logo=npm&label=npm%20downloads)](https://www.npmjs.com/package/locus-cli)
+[![Discord: The Dev Shack](https://img.shields.io/badge/discord-The%20Dev%20Shack-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=0b0b14)](https://discord.gg/jBQrSU6XeD)
 
 <!-- fresh:begin release -->
 Latest release: [v0.7.0](https://github.com/ashlrai/locus/releases/tag/v0.7.0) (2026-11-06).
@@ -54,6 +57,8 @@ locus exec --expect personal --no-resolve -- echo ok
 # 5. Confirm a different account is refused.
 locus exec --expect acme -- echo ok     # refused: exit 1, the child never starts
 ```
+
+npm 11 skips install scripts unless you allow them. The wrappers use `postinstall` to fetch the release binary during install. On npm 11, use the command in [Install options](#install-options). The `npm install -g` line above is enough on npm 10 and earlier.
 
 What you should see:
 
@@ -89,6 +94,8 @@ Install the CLI and MCP packages:
 ```bash
 npm install -g locus-cli @ashlrai/locus-mcp
 ```
+
+On npm 11, allow the install scripts or the release binary is not linked until a later run. The exact command is in [Install options](#install-options).
 
 Homebrew and Cargo are in [Install options](#install-options). npm tracks the latest release. The Homebrew tap can lag behind it, so check `locus --version` after `brew install`.
 
@@ -288,6 +295,20 @@ npm install -g locus-cli @ashlrai/locus-mcp
 npx locus-cli --help
 npx @ashlrai/locus-mcp   # MCP server for Claude Code / Cursor
 ```
+
+npm 11 skips dependency install scripts unless the package is named. These wrappers use `postinstall` to download the release binary and link it before the first command. On npm 11, install with:
+
+```bash
+npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
+```
+
+To allow those scripts for later global installs:
+
+```bash
+npm config set allow-scripts=@ashlrai/locus-mcp,locus-cli --location=user
+```
+
+On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs the scripts.
 
 ### Proposed shell installer
 
@@ -504,7 +525,7 @@ Details: [SECURITY.md](./SECURITY.md). Threat model: [DESIGN.md](./DESIGN.md).
 | [SECURITY.md](./SECURITY.md) | Reporting |
 | [SUPPORT.md](./SUPPORT.md) | Where to get help |
 
-Site: [locus.dev](https://locus.dev/) (same indexes at [/llms.txt](https://locus.dev/llms.txt) and [/llms-full.txt](https://locus.dev/llms-full.txt)).
+For a local preview of the landing page, see the [website source and setup instructions](./apps/web/README.md).
 
 ## Development
 
@@ -528,6 +549,8 @@ Launch timing for [issue #170](https://github.com/ashlrai/locus/issues/170) is i
 
 Landing page: [apps/web](./apps/web). Local dashboard: `locus dashboard` on `http://127.0.0.1:8750`.
 
+## Roadmap
+
 Goals and live status: [GOALS.md](./GOALS.md). Design: [DESIGN.md](./DESIGN.md). Original phased plan (historical): [PLAN.md](./PLAN.md).
 
 | Phase | Status |
@@ -546,22 +569,38 @@ Agency kit: [examples/agency-starter](./examples/agency-starter/) and [docs/agen
 
 ## Part of the Ashlr ecosystem
 
-Locus is one of the open-source tools from [Ashlr](https://ashlr.ai). Together they aim to be a fully autonomous, code-first, agent-native software factory: agents do the work, and the human acts as a passive board member. The stated goal is chasing open-source RSI (recursive self-improvement): agents improving the tools they run on. That is a direction, not a finished capability. Each tool installs and runs on its own.
+Locus is the identity layer in the [AshlrAI open-source ecosystem](https://github.com/ashlrai#the-open-source-ecosystem). A person pins a binding, and supported CLI and MCP tools operate within that account and tenant. Agents can ask for a different binding; they cannot switch it themselves. Locus works on its own or alongside [Phantom](https://phm.dev), which coordinates work across agents and worker machines.
 
-- **[Phantom](https://phm.dev)** (`phm`): the agent workbench. Source: [ashlrai/phantom](https://github.com/ashlrai/phantom).
-- **[Phantom Secrets](https://phm.dev/secrets)** (`phantom`): keeps real API keys out of agent context with `phm_` placeholders. Source: [ashlrai/phantom-secrets](https://github.com/ashlrai/phantom-secrets).
-- **[Lexicon](https://lexicon.ashlr.ai)** (`lexicon`): fixes the words dictation gets wrong.
-- **[Ashlr MD](https://md.ashlr.ai)**: a Markdown app with an MCP server.
-- **[Ashlr Stack](https://stack.ashlr.ai)** (`stack`): provisions services and stores their keys in Phantom Secrets.
-- **[ashlr-plugin](https://plugin.ashlr.ai/)** (`ashlr-plugin`): token-efficiency tools for Claude Code and Codex.
-
-Phantom answers "can this secret enter the model?" Locus answers "as whom, against which tenant, right now?" Wire both. Do not put raw Supabase, Vercel, or GitHub MCP servers with ambient tokens next to Locus. They bypass the pin. Contract: [docs/hub-integration.md](./docs/hub-integration.md).
-
-In that factory, Locus is the identity gate. Agents act without a person approving each command, so the account they act as is fixed by a person ahead of time, not chosen in the prompt. A person pins once. Agents work inside that pin and can only ask for a different one.
+[Phantom Secrets](https://phm.dev/secrets) is a separate tool: it keeps raw provider keys out of supported agent workflows, while Locus constrains which identity those tools use. Do not configure direct provider MCP servers with ambient credentials next to Locus; they do not inherit the pin. See the [integration contract](./docs/hub-integration.md).
 
 ### How agents work on this repo
 
 Agents also change Locus itself. They follow [AGENTS.md](./AGENTS.md) and [CLAUDE.md](./CLAUDE.md), and each change lands as a pull request that passes the same required check as any other, CI Gate ([ci.yml](./.github/workflows/ci.yml)): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the wrapper, site and crypto-policy checks, path-selected sandbox tests and diff secret scans. The full test suite and release build run on the daily schedule, so contributors run `bash scripts/fast-check.sh` and `cargo test` for the crates they touch before pushing. The product rules apply to them too: they cannot pin, and they never commit secrets.
+
+## Join the mission
+
+AshlrAI is an engineering firm. We build tools like Locus to make our own work faster and more AI-native, then open-source them so every engineer can do the same. If you build with coding agents, build this with us.
+
+- **Start here:** read [CONTRIBUTING.md](CONTRIBUTING.md). Your coding agent can follow [AGENTS.md](AGENTS.md) and [llms.txt](llms.txt).
+- **Pick an issue:** [`good first issue`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [`help wanted`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+- **See the whole lineup:** [AshlrAI open-source ecosystem](https://github.com/ashlrai#the-open-source-ecosystem).
+- **Talk with us:** [The Dev Shack](https://discord.gg/jBQrSU6XeD) on Discord.
+
+### Star history
+
+<a href="https://star-history.com/#ashlrai/locus&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ashlrai/locus&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ashlrai/locus&type=Date" />
+    <img alt="Locus star history" src="https://api.star-history.com/svg?repos=ashlrai/locus&type=Date" width="600" />
+  </picture>
+</a>
+
+### Contributors
+
+<a href="https://github.com/ashlrai/locus/graphs/contributors">
+  <img alt="Locus contributors" src="https://contrib.rocks/image?repo=ashlrai/locus" />
+</a>
 
 ## Contributing
 

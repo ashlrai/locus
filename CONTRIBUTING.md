@@ -2,6 +2,35 @@
 
 Thanks for helping make wrong-account action mechanically impossible.
 
+## Start here
+
+Talk with other contributors in [The Dev Shack](https://discord.gg/jBQrSU6XeD) on Discord. Conduct reports go to the contact in [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md). Security reports stay private: see [SECURITY.md](./SECURITY.md).
+
+One command prepares a Linux or macOS checkout. It is safe to run again. It installs Rust and Node 20 when they are missing, builds the CLI, and runs `locus --version` in a temporary home:
+
+```bash
+bash scripts/setup.sh
+```
+
+Run the tests from the repository root:
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+cargo test --workspace
+```
+
+Docs checks, wrapper checks, and the local merge gate are in [Test](#test).
+
+Pick a small task from the open [`good first issue`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) list, or from [`help wanted`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Read the issue, then follow the pull request flow below.
+
+### Pull request flow
+
+1. Fork the repository and clone your fork.
+2. Branch from `main`.
+3. Open a pull request into `main`. Use the [template](./.github/PULL_REQUEST_TEMPLATE.md) and say which isolation property changes, or "none".
+4. Wait until the required check, CI Gate, is green. What that check runs is under [Contribute with an agent](#contribute-with-an-agent).
+5. Maintainers merge through the merge queue. The queue reruns CI Gate on the merged tree. A maintainer queues a reviewed pull request. Collaborators with write access can arm that with `gh pr merge --auto`.
+
 ## Contribute with an agent
 
 Most changes to Locus are written by coding agents (Claude Code, Codex, Cursor
@@ -58,6 +87,17 @@ two diff secret scans (Gitleaks and secret-shape). The full test suite,
 doctests, release build, end-to-end gate, Phantom contract, recipes and MSRV
 check run on the daily schedule and on manual dispatch, not per PR, so run
 `cargo test` locally for the crates you touch.
+
+Three more checks report beside CI Gate and are not part of its `needs`:
+**Gate (linux)**, **Gate (windows)** and **Gate (macos)**. The Windows and
+macOS legs run their fast checks and an install smoke only when a PR touches
+platform paths (crates, Cargo and package manifests, scripts, the npm and
+Homebrew wrappers, `ci.yml`); docs-only diffs skip them. Each install smoke
+verifies a checksum before it executes a download or build, and falls back to
+the source install when the latest release ships no archive for that OS. The
+path rules live in `scripts/ci/os-path-gate.mjs`. Third-party actions in the
+workflows are pinned to full commit SHAs, and Dependabot opens one grouped
+weekly PR to keep those pins current.
 
 **Merging.** PRs land through the merge queue, which reruns CI Gate on the
 merged tree. A maintainer queues reviewed PRs; collaborators with write access
@@ -243,7 +283,7 @@ cargo fmt --all
 | `npm/`, `npm-mcp/` | npm wrappers `locus-cli` and `@ashlrai/locus-mcp` (fetch the release binary, or cargo-install) |
 | `apps/web/` | Static landing page and the discoverability generator (`llms.txt`, `apps/web/public/*`) |
 | `apps/dashboard/` | Local identity dashboard UI, embedded in the binary and opened by `locus dashboard` |
-| `scripts/` | `fast-check.sh`, docs and link checks, e2e and release helpers |
+| `scripts/` | `setup.sh`, `fast-check.sh`, docs and link checks, e2e and release helpers |
 | `DESIGN.md` | Architecture, threat model, adapter model |
 | `PLAN.md` | Original phased plan (historical; live status is in `GOALS.md`) |
 | `docs/` | Contributor-facing how-tos (index: [docs/README.md](./docs/README.md)) |

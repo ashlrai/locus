@@ -8,6 +8,10 @@ Sibling: [Phantom](https://phm.dev) answers *can this secret enter the model?* L
 
 Ecosystem: Locus is one of the [Ashlr](https://ashlr.ai) tools (Phantom, phantom-secrets, ashlr-plugin, Locus, Lexicon, ashlr-md, ashlr-stack). Together they aim to be a fully autonomous, code-first, agent-native software factory: agents do the work, and the human acts as a passive board member, chasing open-source RSI (recursive self-improvement). Agents working on this repo are part of that loop: follow the rules below and land each change as a pull request that passes the required CI Gate check (see [Build / test / lint](#build--test--lint)). See [README: Part of the Ashlr ecosystem](./README.md#part-of-the-ashlr-ecosystem).
 
+## Article 1: Full autonomy, always forward
+
+Follow the [Ashlr Fleet Constitution, Article 1](https://github.com/ashlrai/phantom/blob/master/AGENTS.md#article-1-full-autonomy-always-forward). Agents may open, arm auto-merge for and land Locus PRs through the required CI Gate when their standing scope allows. Agents may dispatch the [sanctioned release workflow](.github/workflows/release.yml) for an existing release tag after its required verification. Use the fork PR flow and honor Security GATES v3 and the fleet hold list. Preserve GitHub rulesets, required checks and reviews, and Locus human-only tenant pinning. No force-push to default branches, admin overrides, billing changes, secret disclosure, or making private material public.
+
 ## Using Locus from an agent
 
 You cannot pin. Ask a person to pin, then use the tools. Indexes: [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt), [docs/copy-paste.md](./docs/copy-paste.md), [docs/agent-contract.md](./docs/agent-contract.md).
@@ -27,6 +31,14 @@ locus exec --expect personal --no-resolve -- echo ok
 ```
 
 `locus exec --expect acme -- echo ok` exits 1 with `pin_mismatch`. The child does not start.
+
+npm 11 skips install scripts unless the package is allowed. The wrappers use `postinstall` to download the release binary and link it before the first command. Install with:
+
+```bash
+npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
+```
+
+To allow those scripts for later global installs: `npm config set allow-scripts=@ashlrai/locus-mcp,locus-cli --location=user`. On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs the scripts.
 
 Claude Code (`.mcp.json`) and Cursor (`~/.cursor/mcp.json`). Codex uses the TOML below. Provider tools need the supervised command, a live pin, and the control capability in the shell that launches the client. Restart the client after a re-pin.
 
@@ -56,6 +68,8 @@ Rust workspace (`locus-core`, `locus-cli`, `locus-mcp`) implementing:
 Early design docs ([DESIGN.md](./DESIGN.md), [PLAN.md](./PLAN.md)) use the codename `mmcp`; the product, crates, and binaries are **Locus**.
 
 ## Build / test / lint
+
+One-command setup on Linux or macOS (safe to run again, no prompts): `bash scripts/setup.sh`. It installs Rust and Node 20 when they are missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Details: [CONTRIBUTING.md](./CONTRIBUTING.md#start-here).
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
