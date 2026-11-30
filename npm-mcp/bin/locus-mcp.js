@@ -26,8 +26,8 @@ const {
   unlinkSync,
   writeFileSync,
 } = require("fs");
-const os = require("os");
-const path = require("path");
+const os = require("node:os");
+const path = require("node:path");
 const { join } = path;
 const https = require("https");
 const crypto = require("crypto");
@@ -43,16 +43,20 @@ const MIN_RUST_VERSION = "1.89";
 const INSTALL_FROM_SOURCE = `cargo install --git https://github.com/${REPO} ${CARGO_PACKAGE} --locked`;
 
 function userHome() {
-  const fromEnv = [process.env.HOME, process.env.USERPROFILE].find((value) => value && value.trim());
-  if (fromEnv) return fromEnv;
+  const home = process.env.HOME;
+  const profile = process.env.USERPROFILE;
+  if (typeof home === "string" && home.trim() !== "") return home;
+  if (typeof profile === "string" && profile.trim() !== "") return profile;
   try {
-    return os.homedir() || os.tmpdir();
+    const resolved = os.homedir();
+    if (resolved) return resolved;
   } catch {
-    return os.tmpdir();
+    // The account has no home directory.
   }
+  return os.tmpdir();
 }
 
-const CACHE_DIR = join(userHome(), ".locus", "bin");
+const CACHE_DIR = join(userHome(), path.join(".locus", "bin"));
 
 const SUPPORTED_TARGETS = Object.freeze({
   "darwin-arm64": "aarch64-apple-darwin",
@@ -101,28 +105,32 @@ function getPlatformTarget(runtime = process) {
 }
 
 function binaryFileName(baseName, runtime = process) {
-  return runtime.platform === "win32" ? `${baseName}.exe` : baseName;
+  if (runtime.platform === "win32") return `${baseName}.exe`;
+  return baseName;
 }
 
 function releaseAssetName(target, runtime = process) {
-  const archiveExt = runtime.platform === "win32" ? "zip" : "tar.gz";
-  return "locus-" + target + "." + archiveExt;
+  const suffix = runtime.platform === "win32" ? ".zip" : ".tar.gz";
+  return `locus-${target}${suffix}`;
 }
 
 function getBinaryFilename(runtime = process) {
-  return binaryFileName(BINARY_NAME, runtime);
+  return binaryFileName(BINARY_NAME, runtime || process);
 }
 
 function cacheBinaryPath(home, filename, pathApi = path) {
-  return pathApi.join(home, ".locus", "bin", filename);
+  const cacheBin = pathApi.join(home, ".locus", "bin");
+  return pathApi.join(cacheBin, filename);
 }
 
 function cargoBinaryPath(home, filename, pathApi = path) {
-  return pathApi.join(home, ".cargo", "bin", filename);
+  const cargoBin = pathApi.join(home, ".cargo", "bin");
+  return pathApi.join(cargoBin, filename);
 }
 
 function getBinaryPath() {
-  return cacheBinaryPath(userHome(), getBinaryFilename());
+  const filename = getBinaryFilename();
+  return cacheBinaryPath(userHome(), filename);
 }
 
 function getVersionSidecarPath(binaryPath) {
@@ -328,7 +336,8 @@ function removeIfExists(path) {
 }
 
 function cargoBinPath() {
-  return cargoBinaryPath(userHome(), getBinaryFilename());
+  const filename = getBinaryFilename();
+  return cargoBinaryPath(userHome(), filename);
 }
 
 function isNodeShim(path) {
@@ -404,7 +413,7 @@ function installViaCargo(binaryPath, options) {
 async function downloadReleaseBinary(binaryPath, options) {
   assertCanReplace(binaryPath, options);
   const target = getPlatformTarget();
-  const archiveName = releaseAssetName(target);
+  const archiveName = releaseAssetName(target, process);
   const url = `https://github.com/${REPO}/releases/download/v${VERSION}/${archiveName}`;
   const sha256Url = `${url}.sha256`;
 
@@ -547,9 +556,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  binaryFileName,
+  releaseAssetName,
   userHome,
-  cacheBinaryPath,
-  cargoBinaryPath,
   getBinaryPath,
   isCachedBinaryStale,
   compareVersions,
@@ -558,8 +567,8 @@ module.exports = {
   downloadReleaseBinary,
   ensureBinary,
   INSTALL_FROM_SOURCE,
-  binaryFileName,
-  releaseAssetName,
+  cacheBinaryPath,
+  cargoBinaryPath,
   PREBUILT_TARGETS,
   SUPPORTED_TARGETS,
   cargoFallbackMessage,
