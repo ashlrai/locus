@@ -3,7 +3,7 @@
 // functions, so no build, broker or network is needed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,66 +18,69 @@ test('first temporary directory allocation failure stops integration commands', 
   assert.equal(result.status, 0, 'shell regression test must pass');
 });
 
-test('second mktemp failure removes the earlier populated home and stops integration commands', (t) => {
-  const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-project-failure-'));
-  t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const tmp = join(scratch, 'temporary directory');
-  const record = join(scratch, 'home.record');
-  const calls = join(scratch, 'calls');
-  const home = join(scratch, 'home');
-  mkdirSync(tmp);
-  mkdirSync(home);
-  const sibling = join(tmp, 'keep');
-  writeFileSync(sibling, 'untouched');
+for (const tmpdirKind of ['absolute', 'relative']) {
+  test(`second mktemp failure cleans the populated home with ${tmpdirKind} TMPDIR`, (t) => {
+    const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-project-failure-'));
+    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+    const tmp = join(scratch, 'temporary directory');
+    const record = join(scratch, 'home.record');
+    const calls = join(scratch, 'calls');
+    const home = join(scratch, 'home');
+    mkdirSync(tmp);
+    mkdirSync(home);
+    const sibling = join(tmp, 'keep');
+    writeFileSync(sibling, 'untouched');
 
-  const stub = `
-mktemp() {
-  # Command substitutions run in subshells; persist the count on disk.
-  printf 'mktemp\\n' >> "$CALLS"
-  case "$(wc -l < "$CALLS" | tr -d ' ')" in
-    1)
-      [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-hub-int.XXXXXX" ]] || return 74
-      local created
-      created="$(command mktemp "$@")" || return
-      printf 'allocated\\n' > "$created/sentinel"
-      printf '%s\\n' "$created" > "$RECORD"
-      printf '%s\\n' "$created"
-      ;;
-    2)
-      [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-hub-int-proj.XXXXXX" ]] || return 74
-      [[ -d "$(cat "$RECORD")" && -f "$(cat "$RECORD")/sentinel" ]] || return 75
-      printf 'injected second mktemp failure\\n' >&2
-      return 73
-      ;;
-    *) return 74 ;;
-  esac
-}
-node() { printf 'node\\n' >> "$CALLS"; }
-jq() { printf 'jq\\n' >> "$CALLS"; }
-cargo() { printf 'cargo\\n' >> "$CALLS"; }
-locus() { printf 'locus\\n' >> "$CALLS"; }
-locus-mcp() { printf 'locus-mcp\\n' >> "$CALLS"; }
-export -f mktemp node jq cargo locus locus-mcp
-exec bash "$1"
-`;
-  const result = spawnSync('bash', ['-c', stub, 'project-failure', script], {
-    env: { ...process.env, HOME: home, TMPDIR: tmp, RECORD: record, CALLS: calls, LOCUS_CONTROL_CAPABILITY: 'synthetic' },
-    encoding: 'utf8',
+    const stub = `
+  mktemp() {
+    # Command substitutions run in subshells; persist the count on disk.
+    printf 'mktemp\\n' >> "$CALLS"
+    case "$(wc -l < "$CALLS" | tr -d ' ')" in
+      1)
+        [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-hub-int.XXXXXX" ]] || return 74
+        local created
+        created="$(command mktemp "$@")" || return
+        printf 'allocated\\n' > "$created/sentinel"
+        printf '%s\\n' "$created" > "$RECORD"
+        printf '%s\\n' "$created"
+        ;;
+      2)
+        [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-hub-int-proj.XXXXXX" ]] || return 74
+        [[ -d "$(cat "$RECORD")" && -f "$(cat "$RECORD")/sentinel" ]] || return 75
+        printf 'injected second mktemp failure\\n' >&2
+        return 73
+        ;;
+      *) return 74 ;;
+    esac
+  }
+  node() { printf 'node\\n' >> "$CALLS"; }
+  jq() { printf 'jq\\n' >> "$CALLS"; }
+  cargo() { printf 'cargo\\n' >> "$CALLS"; }
+  locus() { printf 'locus\\n' >> "$CALLS"; }
+  locus-mcp() { printf 'locus-mcp\\n' >> "$CALLS"; }
+  export -f mktemp node jq cargo locus locus-mcp
+  exec bash "$1"
+  `;
+    const result = spawnSync('bash', ['-c', stub, 'project-failure', script], {
+      cwd: scratch,
+      env: { ...process.env, HOME: home, TMPDIR: tmpdirKind === 'relative' ? 'temporary directory' : tmp, RECORD: record, CALLS: calls, LOCUS_CONTROL_CAPABILITY: 'synthetic' },
+      encoding: 'utf8',
+    });
+
+    assert.equal(result.error, undefined);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 73, 'project allocation failure must propagate');
+    assert.match(result.stderr, /injected second mktemp failure/);
+    assert.equal(result.stdout, '', 'integration output must not start');
+    assert.equal(readFileSync(calls, 'utf8'), 'mktemp\nmktemp\n', 'exactly two allocations and no integration commands must run');
+    const allocatedHome = readFileSync(record, 'utf8').trim();
+    assert.equal(realpathSync(dirname(allocatedHome)), realpathSync(tmp));
+    assert.equal(existsSync(allocatedHome), false, 'the successfully allocated populated home must be removed');
+    assert.deepEqual(readdirSync(home), [], 'the isolated user home must remain untouched');
+    assert.deepEqual(readdirSync(tmp), ['keep'], 'cleanup must preserve unrelated files');
+    assert.equal(readFileSync(sibling, 'utf8'), 'untouched');
   });
-
-  assert.equal(result.error, undefined);
-  assert.equal(result.signal, null);
-  assert.equal(result.status, 73, 'project allocation failure must propagate');
-  assert.match(result.stderr, /injected second mktemp failure/);
-  assert.equal(result.stdout, '', 'integration output must not start');
-  assert.equal(readFileSync(calls, 'utf8'), 'mktemp\nmktemp\n', 'exactly two allocations and no integration commands must run');
-  const allocatedHome = readFileSync(record, 'utf8').trim();
-  assert.equal(dirname(allocatedHome), tmp);
-  assert.equal(existsSync(allocatedHome), false, 'the successfully allocated populated home must be removed');
-  assert.deepEqual(readdirSync(home), [], 'the isolated user home must remain untouched');
-  assert.deepEqual(readdirSync(tmp), ['keep'], 'cleanup must preserve unrelated files');
-  assert.equal(readFileSync(sibling, 'utf8'), 'untouched');
-});
+}
 
 // Exported bash functions shadow the real commands in the child script. The
 // canned answers satisfy every check; `mcp` fails so the multi-tenant slice
