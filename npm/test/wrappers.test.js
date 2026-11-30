@@ -44,7 +44,7 @@ for (const [name, file] of Object.entries(wrappers)) {
     for (const t of mod.PREBUILT_TARGETS) assert.ok(supported.includes(t), t);
     assert.equal(mod.hasPrebuiltBinary("aarch64-unknown-linux-gnu"), false);
     assert.equal(mod.hasPrebuiltBinary("x86_64-unknown-linux-gnu"), true);
-    assert.equal(mod.hasPrebuiltBinary("x86_64-pc-windows-msvc"), false);
+    assert.equal(mod.hasPrebuiltBinary("x86_64-pc-windows-msvc"), true);
     assert.equal(mod.hasPrebuiltBinary("aarch64-pc-windows-msvc"), false);
   });
 
