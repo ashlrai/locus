@@ -286,7 +286,7 @@ missing or unparseable sidecar and could fall back to Cargo on a mismatch.
 Checksums detect corruption, not publisher authenticity. See the
 [CLI wrapper notes](./npm/README.md) and [MCP wrapper notes](./npm-mcp/README.md).
 
-One command on each system. npm 11 skips install scripts unless the packages are named, so the npm lines below include `--allow-scripts`. On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs those scripts. A platform with no release archive, including Windows, builds from source with Cargo on first use. That missing archive does not abort `npm install`.
+One command on each system. npm 11 skips install scripts unless the packages are named, so the npm lines below include `--allow-scripts`. On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs those scripts. A platform with no release archive (Linux arm64, Windows arm64, and Windows x64 on releases cut before the Windows zip shipped) builds from source with Cargo on first use. That missing archive does not abort `npm install`.
 
 ### macOS
 
@@ -320,7 +320,7 @@ The shell installer supports Linux x86_64. On Linux arm64, use npm or Cargo.
 
 ### Windows
 
-No Windows release archive is published yet. The wrapper looks for `locus-x86_64-pc-windows-msvc.zip` (x64) or `locus-aarch64-pc-windows-msvc.zip` (arm64). When that zip is absent, the first run builds from source with Cargo.
+Releases built after the Windows archive landed on `main` publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. The published 0.7.0 packages predate it. The wrapper also looks for `locus-aarch64-pc-windows-msvc.zip` (arm64), which is not published. When the zip for your architecture is absent, the first run builds from source with Cargo.
 
 ```powershell
 irm https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.ps1 | iex

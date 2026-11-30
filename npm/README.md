@@ -50,7 +50,7 @@ Requires Node ≥ 16. Without an override, the wrapper selects a binary as follo
    when eager installation is deferred, the error appears on first use. The
    sidecar detects corruption, but is not a publisher signature. If another
    download or extraction error occurs, or there is no prebuilt release for the
-   platform (currently Linux arm64 and Windows), it builds
+   platform (currently Linux arm64 and Windows arm64, plus Windows x64 on releases that predate the Windows zip), it builds
    with `cargo install --git https://github.com/ashlrai/locus locus-cli --locked`.
    This fallback requires Rust 1.89 or newer ([rustup](https://rustup.rs)) — the
    workspace's `rust-version` — and can take several minutes.
@@ -96,8 +96,9 @@ architecture (`uname -s` and `uname -m`):
 | macOS x86_64 / amd64 | `locus-x86_64-apple-darwin.tar.gz` |
 | Linux x86_64 / amd64, glibc | `locus-x86_64-unknown-linux-gnu.tar.gz` |
 
-These are the release assets for the supported platforms; Linux arm64,
-Windows, other architectures, and Linux systems without a compatible glibc
+These are the release assets the shell installer supports. Windows x64 releases
+also carry `locus-x86_64-pc-windows-msvc.zip`, which the npm wrappers use; the
+shell installer does not. Linux arm64, Windows arm64, other architectures, and Linux systems without a compatible glibc
 are not supported by this prebuilt path. `uname` does not establish libc
 compatibility, so selecting the Linux archive does not guarantee it will run
 on a musl-based system. Use a source installation on unsupported platforms.

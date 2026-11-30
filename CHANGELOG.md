@@ -235,6 +235,23 @@ parsed.
   re-checked README, docs and this file against `locus --help`, the flag
   names in the docs and every relative link, and found no further drift
   ([#1151](https://github.com/ashlrai/locus/pull/1151)).
+- Windows and install paths: the README, `AGENTS.md` and CONTRIBUTING give
+  per-OS install commands, `scripts/setup.ps1`, `scripts/install.ps1` and
+  `scripts/setup.mjs` add a Windows setup path, and `scripts/fast-check.mjs` is
+  the cross-platform merge gate. The npm wrappers resolve the home directory and
+  `.exe` names on Windows
+  ([#1154](https://github.com/ashlrai/locus/pull/1154)). The release workflow
+  now packs `locus-x86_64-pc-windows-msvc.zip` on `windows-latest` with an
+  LF-terminated `.sha256` sidecar, and the npm wrappers treat that target as
+  prebuilt; Windows arm64 still builds from source with Cargo
+  ([#1160](https://github.com/ashlrai/locus/pull/1160)). The published 0.7.0
+  packages predate the zip.
+- CI: the affected `cargo test` run moved from the macOS leg to the Ubuntu fast
+  job, and `scripts/fast-check.sh` skips `cargo test` unless
+  `LOCUS_FAST_CHECK_TESTS=1`
+  ([#1159](https://github.com/ashlrai/locus/pull/1159)). Dependabot's grouped
+  GitHub Actions update refreshed the pinned action SHAs
+  ([#1095](https://github.com/ashlrai/locus/pull/1095)).
 - Tests only, no behavior change: `fleet-outcomes` unit tests, `--json` error
   envelope, isolation, session-budget, `inherit_env` and gateway base URL
   coverage, README command-list checks, and temp-directory, cleanup and
@@ -248,7 +265,12 @@ parsed.
   ([#1150](https://github.com/ashlrai/locus/pull/1150)), and the `serve`
   health check in `scripts/e2e.sh` asks the kernel for a free port and waits
   longer, which stops a port collision from failing the daily CI run
-  ([#1148](https://github.com/ashlrai/locus/pull/1148)).
+  ([#1148](https://github.com/ashlrai/locus/pull/1148)). Later tests cover
+  near-miss loopback addresses and run `bash -n` over `scripts/e2e.sh` and
+  `scripts/hub-integration-test.sh`
+  ([#1156](https://github.com/ashlrai/locus/pull/1156),
+  [#1157](https://github.com/ashlrai/locus/pull/1157),
+  [#1161](https://github.com/ashlrai/locus/pull/1161)).
 
 ### Fixed
 

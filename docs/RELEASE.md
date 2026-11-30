@@ -342,11 +342,14 @@ change the release workflows or `scripts/release-version*.mjs`. Its jobs:
    `check` on a PR), then builds `locus-cli` and `locus-mcp` in release mode for:
    - `aarch64-apple-darwin` and `x86_64-apple-darwin` (one macOS job)
    - `x86_64-unknown-linux-gnu`
+   - `x86_64-pc-windows-msvc` (one `windows-latest` job)
 
    Each target is packed as `locus-<target>.tar.gz` containing
    `locus-<target>/locus`, `locus-<target>/locus-mcp`, and `README.md` and
    `LICENSE` (best-effort), with a `locus-<target>.tar.gz.sha256` sidecar in
-   `sha256sum -c` format. The sidecar is integrity metadata, not a signature.
+   `sha256sum -c` format. The Windows target is a `locus-<target>.zip` with
+   `locus.exe` and `locus-mcp.exe` and a `.zip.sha256` sidecar written with LF
+   line endings so `sha256sum -c` accepts it. The sidecar is integrity metadata, not a signature.
    The PR dry run builds Linux only.
 3. **Create GitHub Release.** Requires exactly one matching sidecar per
    archive, exports the built-in adapter catalog **unsigned** as
