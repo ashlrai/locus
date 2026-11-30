@@ -22,12 +22,12 @@ printf 'keep' > "$SCRATCH/sentinel"
 
 # dogfood.sh resolves its repo root from its own path and prepends
 # $ROOT/target/debug to PATH, so a fixture checkout — the copied script plus
-# stub binaries — runs the real mainline with every external command stubbed.
+# stub binaries — runs the real mainline without building or invoking Locus.
 # The recording mktemp proves the template the script selects; the locus stub
 # asserts containment while the home exists, then stops the run at a
 # controlled quickstart failure so no probe ever runs.
 FIXTURE="$TEST_ROOT/fixture"
-mkdir -p "$FIXTURE/scripts" "$FIXTURE/target/debug"
+mkdir -p "$FIXTURE/scripts" "$FIXTURE/target/debug" "$TEST_ROOT/home"
 cp "$ROOT/scripts/dogfood.sh" "$FIXTURE/scripts/dogfood.sh"
 
 cat > "$FIXTURE/target/debug/cargo" <<'EOF'
@@ -37,6 +37,11 @@ EOF
 cat > "$FIXTURE/target/debug/locus-mcp" <<'EOF'
 #!/bin/sh
 exit 0
+EOF
+# Dogfood checks for jq before setup, but the fixture exits before using it.
+cat > "$FIXTURE/target/debug/jq" <<'EOF'
+#!/bin/sh
+exit 92
 EOF
 cat > "$FIXTURE/target/debug/mktemp" <<EOF
 #!/usr/bin/env bash
@@ -66,10 +71,7 @@ EOF
 chmod +x "$FIXTURE/target/debug/"*
 
 status=0
-env -u DOGFOOD_USE_REAL_HOME -u DOGFOOD_SELF_TEST -u DOGFOOD_APPLY -u DOGFOOD_PACK \
-    -u DOGFOOD_CLIENT -u DOGFOOD_SKIP_HUB_SMOKE -u DOGFOOD_CLIENTS -u DOGFOOD_MT \
-    -u LOCUS_DOGFOOD_REQUIRE_CLIENTS -u LOCUS_HOME -u LOCUS_SESSION_ID \
-    BASH_ENV= ENV= \
+env -i PATH="$PATH" HOME="$TEST_ROOT/home" \
     TMPDIR="$SCRATCH" \
     PROBE_FILE="$TEST_ROOT/probe" \
     ROOT_LISTING="$TEST_ROOT/listing" \
