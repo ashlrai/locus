@@ -1,7 +1,5 @@
-# Security handoff for RQ-LOCUS11A111821Q8
+# Security handoff for RQ-LOCUS7A111822Q8
 
-There is no PR to enqueue. This job requests an uncommitted worktree change, so the hosted CI Gate has no run for it.
+The job requires an uncommitted handoff and has no PR to enqueue. During the real-binary smoke, the authority client in `crates/locus-core/src/authority_anchor.rs` reported `Operation not permitted (os error 1)` when connecting to its Unix socket. A standalone probe reproduced the error for both Unix and loopback TCP connections. The offline CI cases passed.
 
-The release-backed suite in `scripts/e2e.test.mjs` failed before reaching its security allocation test. The current release CLI reports `Operation not permitted (os error 1)` on the Unix socket connection in `crates/locus-core/src/authority_anchor.rs`. A standalone socket connect reproduced errno 1 under both temporary roots tested. The offline regression passed and the diff scrub was clean.
-
-Implementation paths are `.github/workflows/ci.yml`, `scripts/e2e-security-cleanup.test.mjs`, and `scripts/e2e-workspace-interruption.test.mjs`. The workflow runs an additional test command. The interruption test changes how its fixture reports readiness.
+The change touches `.github/workflows/ci.yml` and `scripts/hub-smoke-home-exit-cleanup.test.mjs`. Test counts and commands are in [BRIDGE_NOTES.md](BRIDGE_NOTES.md).
