@@ -156,6 +156,44 @@ APP
 )
 printf 'ok: home allocation failure stops before Locus\n'
 
+# Run the real entry point through its containment check, then exit normally
+# before invoking Locus. Use real mktemp and the production EXIT trap.
+(
+  test_dir="$fixture/startup"
+  scratch="$test_dir/tmp  root with spaces"
+  mkdir -p "$scratch" "$test_dir/home"
+  printf 'unrelated' >"$scratch/keep"
+
+  cat >"$test_dir/stubs.sh" <<'STUBS'
+cargo() { return 0; }
+printf() {
+  if [[ $# -eq 2 && "$1" == '  ok  %s\n' && "$2" == 'isolated home is created directly beneath TMPDIR' ]]; then
+    [[ -d "$LOCUS_HOME" && "${LOCUS_HOME%/*}" == "$TMPDIR" && "${LOCUS_HOME##*/}" == locus-e2e.* ]] || exit 1
+    touch "$LOCUS_HOME/cleanup-sentinel"
+    command printf '%s' "$LOCUS_HOME" >"$TEST_DIR/home-path"
+    exit 0
+  fi
+  command printf "$@"
+}
+STUBS
+  env -i HOME="$test_dir/home" PATH=/usr/bin:/bin TMPDIR="$scratch" \
+    TEST_DIR="$test_dir" BASH_ENV="$test_dir/stubs.sh" LOCUS_CONTROL_CAPABILITY=synthetic \
+    LOCUS_BIN=/usr/bin/false MCP_BIN=/usr/bin/false \
+    bash "$script_dir/e2e.sh" >"$test_dir/stdout" 2>"$test_dir/stderr" || {
+      echo 'offline startup did not exit successfully' >&2
+      exit 1
+    }
+
+  [[ -s "$test_dir/home-path" ]] || { echo 'home containment checkpoint was not reached' >&2; exit 1; }
+  home="$(cat "$test_dir/home-path")"
+  [[ ! -e "$home" && ! -L "$home" ]] || { echo 'home survived successful exit' >&2; exit 1; }
+  [[ "$(cat "$scratch/keep")" == unrelated ]]
+  shopt -s dotglob
+  entries=("$scratch"/*)
+  [[ ${#entries[@]} -eq 1 ]]
+)
+printf 'ok: startup creates its home beneath spaced TMPDIR and cleans it on successful exit\n'
+
 # Run the actual script offline and interrupt it at its first ready checkpoint,
 # after LOCUS_HOME exists and the production cleanup traps have been installed.
 (
