@@ -10,10 +10,8 @@ import { test } from 'node:test';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = readFileSync(join(root, 'scripts', 'e2e.sh'), 'utf8');
 
-// Real pieces of e2e.sh: the exit trap, the two creators, and the opening of
-// section 24 (creation, containment check, first binding probes). A recording
-// mktemp delegates to the real allocator; only the locus binary is a stub.
-// A probe failure goes through the script's own die() and EXIT trap.
+// Use the suite's setup, cleanup, and section 24 probes. The recording mktemp
+// delegates to the real allocator and the locus binary is an offline fixture.
 function piece(re, what) {
   const m = source.match(re)?.[0];
   assert.ok(m, `e2e.sh must contain ${what}`);
@@ -27,32 +25,67 @@ function section24Head() {
   return source.slice(start, end + endMarker.length);
 }
 
+function section24() {
+  const start = source.indexOf('log "24.');
+  const end = source.indexOf('# ── 25.', start);
+  assert.ok(start >= 0 && end > start, 'e2e.sh must contain section 24');
+  return source.slice(start, end);
+}
+
 // Stub locus: `binding add` is idempotent for identical input and rejects a
 // different account, unless STUB_MODE=mutate, where every add rewrites the
 // file so the "identical retry changed existing file" probe must fail.
 const STUB = `#!/usr/bin/env bash
-case "$1" in
+set -eu
+case "$*" in
   init) mkdir -p "$LOCUS_HOME/bindings" ;;
-  binding)
+  'binding add conflict-probe '*)
     f="$LOCUS_HOME/bindings/conflict-probe.toml"
     acct=""; while [[ $# -gt 0 ]]; do [[ "$1" == --account ]] && acct="$2"; shift; done
     if [[ "\${STUB_MODE:-}" == mutate ]]; then date +%s%N > "$f"; exit 0; fi
     if [[ ! -e "$f" ]]; then echo "$acct" > "$f"
     elif [[ "$(cat "$f")" != "$acct" ]]; then echo "binding 'conflict-probe' already exists" >&2; exit 1
     fi ;;
+  'binding add release-test '*) exit 1 ;;
+  'binding list')
+    printf '%s\\n' 'migrate-credential-refs legacy --write'
+    exit 1 ;;
+  'binding migrate-credential-refs legacy --write')
+    printf '%s\\n' 'credential_ref = "phm:LEGACY_RELEASE_LOCATOR_CANARY"' > "$LOCUS_HOME/bindings/legacy.toml"
+    mkdir -p "$LOCUS_HOME/audit"
+    printf '%s\\n' '{"op":"binding.credential_refs_migrated"}' > "$LOCUS_HOME/audit/events.jsonl"
+    printf '%s\\n' 'migrated 1 credential reference' ;;
+  'run -b legacy --strict-creds -- /usr/bin/true')
+    printf '%s\\n' 'Phantom credential integration unsupported; use env:VAR'
+    exit 1 ;;
+  '--json ci mint -b legacy' | '--json binding show legacy' | '--json graph list')
+    printf '{}\\n' ;;
+  'binding add env-probe '*) ;;
+  'run -b env-probe -- env')
+    printf 'GH_TOKEN=%s\\n' "$LOCUS_RELEASE_ENV_LOCATOR_CANARY" ;;
+  'pin env-probe --force' | 'run -b env-probe --force -- true' | '--json doctor')
+    [[ -L .locus.toml && ! -e .locus.toml ]] || exit 74
+    if [[ "$*" == '--json doctor' ]]; then
+      printf '%s\\n' "$PWD" > "$WORKSPACE_USED"
+      printf '%s\\n' '{"verdict":"UNSAFE","workspace":{"valid":false}}'
+      exit 2
+    fi
+    printf '%s\\n' 'workspace policy is broken or unreadable'
+    exit 1 ;;
+  *) exit 75 ;;
 esac
 `;
 
-function run(t, mode) {
+function run(t, mode, probes = section24Head()) {
   const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-cleanup-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const scratch = join(dir, 'scratch with  spaces');
-  const mainHome = join(dir, 'main-home');
   const stub = join(dir, 'locus-stub');
   const seen = join(dir, 'seen');
-  mkdirSync(scratch);
-  mkdirSync(mainHome);
-  writeFileSync(join(scratch, 'keep'), 'unrelated');
+  const workspaceUsed = join(dir, 'workspace-used');
+  const unrelatedWorkspace = join(scratch, 'locus-security-ws.unrelated');
+  mkdirSync(unrelatedWorkspace, { recursive: true });
+  writeFileSync(join(unrelatedWorkspace, 'keep'), 'unrelated');
   writeFileSync(stub, STUB);
   chmodSync(stub, 0o755);
   const script = `set -euo pipefail
@@ -64,43 +97,42 @@ mktemp() {
   printf '%s\\n' "$created" >> "$SEEN"
   printf '%s\\n' "$created"
 }
-${piece(/^e2e_cleanup\(\) \{[\s\S]*?^\}/m, 'e2e_cleanup')}
 ${piece(/^create_security_home\(\) \{[\s\S]*?^\}/m, 'create_security_home')}
 ${piece(/^create_security_workspace\(\) \{[\s\S]*?^\}/m, 'create_security_workspace')}
 log() { :; }
 ok() { printf 'ok %s\\n' "$*"; }
 die() { printf 'FAIL %s\\n' "$*" >&2; exit 1; }
 LOCUS_BIN="$STUB"
-LOCUS_HOME="$MAIN_HOME"
-WS_DIR="" GRAPH_HOME="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
-trap 'e2e_cleanup' EXIT
-${section24Head()}
+${piece(/^create_locus_home\(\) \{[\s\S]*?^ok "isolated home ready"$/m, 'isolated home setup')}
+${probes}
 `;
   const result = spawnSync('bash', ['-c', script], {
-    env: { ...process.env, TMPDIR: scratch, MAIN_HOME: mainHome, STUB: stub, SEEN: seen, STUB_MODE: mode },
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: scratch, STUB: stub, SEEN: seen,
+      STUB_MODE: mode, WORKSPACE_USED: workspaceUsed },
     encoding: 'utf8',
     timeout: 30_000,
   });
-  return { scratch, mainHome, seen, result };
+  return { scratch, seen, workspaceUsed, result };
 }
 
-function assertSecurityDirectoriesRemoved({ scratch, mainHome, seen, result }) {
+function assertSecurityDirectoriesRemoved({ scratch, seen, result }, workspaceCount = 1) {
   assert.ifError(result.error);
   assert.equal(result.signal, null, 'the shell must exit normally');
   const paths = readFileSync(seen, 'utf8').trimEnd().split('\n');
-  assert.equal(paths.length, 2, 'both security allocations must be recorded');
-  const [home, ws] = paths;
-  assert.notEqual(home, ws, 'security home and workspace must be distinct');
-  assert.equal(dirname(home), scratch, 'security home must be directly beneath TMPDIR');
-  assert.equal(dirname(ws), scratch, 'security workspace must be directly beneath TMPDIR');
+  assert.equal(paths.length, 2 + workspaceCount, 'all temporary allocations must be recorded');
+  assert.equal(new Set(paths).size, paths.length, 'temporary directories must be distinct');
+  const [mainHome, home, ...workspaces] = paths;
+  assert.match(mainHome, /\/locus-e2e\.[^/]+$/);
   assert.match(home, /\/locus-security-e2e\.[^/]+$/);
-  assert.match(ws, /\/locus-security-ws\.[^/]+$/);
+  for (const workspace of workspaces) assert.match(workspace, /\/locus-security-ws\.[^/]+$/);
   for (const path of paths) {
+    assert.equal(dirname(path), scratch, 'each directory must be directly beneath TMPDIR');
     assert.throws(() => lstatSync(path), { code: 'ENOENT' },
       'each populated security directory must be removed on exit');
   }
-  assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated files');
-  assert.ok(!existsSync(mainHome), 'the exit trap also removes the main home');
+  assert.deepEqual(readdirSync(scratch), ['locus-security-ws.unrelated']);
+  assert.equal(readFileSync(join(scratch, 'locus-security-ws.unrelated', 'keep'), 'utf8'), 'unrelated');
+  return workspaces;
 }
 
 test('security home and workspace are removed when section 24 passes', (t) => {
@@ -117,6 +149,15 @@ test('security home and workspace are removed when a security probe fails', (t) 
   assert.equal(result.status, 1, 'the failed probe must fail the suite');
   assert.match(result.stderr, /FAIL identical binding retry changed existing file/);
   assertSecurityDirectoriesRemoved(observed);
+});
+
+test('completing section 24 leaves none of its three security workspaces after exit', (t) => {
+  const observed = run(t, 'ok', section24());
+  assert.equal(observed.result.status, 0, observed.result.stderr);
+  assert.match(observed.result.stdout, /ok two security workspaces are distinct/);
+  const [liveWorkspace] = assertSecurityDirectoriesRemoved(observed, 3);
+  assert.equal(readFileSync(observed.workspaceUsed, 'utf8').trimEnd(), liveWorkspace,
+    'doctor must run in the first workspace with the broken policy link');
 });
 
 test('security home creation failure removes all previously allocated temporary paths', (t) => {
