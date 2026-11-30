@@ -192,7 +192,9 @@ alloc_home="$(cat "$alloc_tmp/home-path")"
 ok "LOCUS_HOME allocation succeeds beneath a TMPDIR containing spaces"
 
 create_security_home() {
-  SECURITY_HOME="$(mktemp -d "${TMPDIR:-/tmp}/locus-security-e2e.XXXXXX")"
+  SECURITY_HOME="$(mktemp -d "${TMPDIR:-/tmp}/locus-security-e2e.XXXXXX")" \
+    || die "failed to create security home"
+  [[ -n "$SECURITY_HOME" ]] || die "failed to create security home: empty path"
 }
 
 create_security_workspace() {
