@@ -146,3 +146,46 @@ probe_root="$(cat "$marker")"
   || fail "multi-tenant cleanup changed the surrounding temporary directory"
 printf 'PASS: multi-tenant probe removes its temporary directory after initialization fails\n'
 EOF
+
+# A failed allocator can still print a plausible path. The probe must stop
+# before using that path, even when its caller disables errexit with an OR-list.
+env -i PATH="$PATH" HOME="$TEST_ROOT/home" TMPDIR="$SCRATCH" \
+    bash -s -- "$ROOT/scripts/dogfood.sh" "$TEST_ROOT" <<'EOF'
+source "$1"
+test_root="$2"
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+decoy="$TMPDIR/locus-mt-dogfood.decoy0"
+mkdir "$decoy"
+printf 'keep' > "$decoy/sentinel"
+
+mktemp() {
+  printf '%s\n' "$@" >> "$test_root/mt-allocation-args"
+  printf '%s\n' "$decoy"
+  printf 'injected multi-tenant mktemp failure\n' >&2
+  return 1
+}
+unexpected() {
+  printf '%s\n' "$1" >> "$test_root/mt-after-allocation-failure"
+  return 91
+}
+cd() { unexpected cd; }
+rm() { unexpected rm; }
+locus() { unexpected locus; }
+curl() { unexpected curl; }
+MCP_BIN=unexpected
+
+status=0
+mt_grant_probe >/dev/null 2>"$test_root/mt-allocation-error" || status=$?
+[[ ! -e "$test_root/mt-after-allocation-failure" ]] \
+  || fail "multi-tenant probe continued after allocation failed"
+[[ "$status" == 1 ]] || fail "multi-tenant probe did not report allocation failure"
+expected_args="$(printf '%s\n' -d "$TMPDIR/locus-mt-dogfood.XXXXXX")"
+[[ "$(cat "$test_root/mt-allocation-args")" == "$expected_args" ]] \
+  || fail "expected one multi-tenant allocation beneath TMPDIR"
+grep -Fxq 'injected multi-tenant mktemp failure' "$test_root/mt-allocation-error" \
+  || fail "multi-tenant allocation diagnostic was lost"
+[[ -f "$decoy/sentinel" && "$(cat "$decoy/sentinel")" == keep ]] \
+  || fail "multi-tenant probe changed the directory named by the failed allocator"
+printf 'PASS: multi-tenant probe reports allocation failure and stops\n'
+EOF
