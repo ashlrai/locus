@@ -160,6 +160,18 @@ test('completing section 24 leaves none of its three security workspaces after e
     'doctor must run in the first workspace with the broken policy link');
 });
 
+test('a later suite failure removes the workspace used by the completed security probe', (t) => {
+  const observed = run(t, 'ok', `${section24()}
+exit 73
+`);
+  assert.equal(observed.result.status, 73, 'cleanup must preserve the later failure status');
+  assert.match(observed.result.stdout, /ok broken workspace link blocks force\/run and makes doctor UNSAFE/);
+  assert.match(observed.result.stdout, /ok two security workspaces are distinct/);
+  const [liveWorkspace] = assertSecurityDirectoriesRemoved(observed, 3);
+  assert.equal(readFileSync(observed.workspaceUsed, 'utf8').trimEnd(), liveWorkspace,
+    'the workspace the doctor probe used must be among those removed');
+});
+
 test('security home creation failure removes all previously allocated temporary paths', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-failure-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
