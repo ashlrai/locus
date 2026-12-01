@@ -459,20 +459,35 @@ printf '%s' "$WS_DIR" > "$OBSERVED"
   assert.deepEqual(readdirSync(scratch), ['keep'], 'unrelated files must survive cleanup');
 });
 
-test('the full script cleans its home when workspace creation fails offline', (t) => {
-  const dir = fixture(t);
-  const scratch = join(dir, 'scratch with spaces');
-  const homeRecord = join(dir, 'home-record');
-  const failureRecord = join(dir, 'failure-record');
-  const hook = join(dir, 'hook');
-  const binary = join(dir, 'locus-stub');
-  mkdirSync(scratch);
-  writeFileSync(join(scratch, 'keep'), 'unrelated');
-  writeFileSync(binary, '#!/usr/bin/env bash\ntouch "$LOCUS_HOME/initialized"\n', { mode: 0o755 });
-  writeFileSync(hook, `cargo() { :; }
+for (const [section, nextSection, tempRoot, failure] of [
+  ['2d', '2d2', 'workspace  ws temp root', 'workspace was not created beneath the space-containing TMPDIR'],
+  ['2d2', '2e', 'ws-root', 'WS_DIR was not created beneath the plain custom TMPDIR'],
+]) {
+  test(`the full script cleans both homes when workspace allocation fails in section ${section}`, (t) => {
+    const dir = fixture(t);
+    const scratch = join(dir, 'scratch with spaces');
+    const homeRecord = join(dir, 'home-record');
+    const failureRecord = join(dir, 'failure-record');
+    const cleanupRecord = join(dir, 'cleanup-record');
+    const hook = join(dir, 'hook');
+    const binary = join(dir, 'locus-stub');
+    mkdirSync(scratch);
+    writeFileSync(join(scratch, 'keep'), 'unrelated');
+    writeFileSync(binary, `#!/bin/bash
+case "$*" in
+  init) touch "$LOCUS_HOME/initialized" ;;
+  'workspace --default acme --allow acme') printf 'allowlist\\n' > .locus.toml ;;
+  *) exit 74 ;;
+esac
+`, { mode: 0o755 });
+    // Observe the rehearsal's cleanup while the outer home still exists.
+    // The suite's final recursive cleanup could otherwise hide a missed trap.
+    writeFileSync(hook, `cargo() { :; }
 mktemp() {
-  if [[ "\${2:-}" == */locus-ws.XXXXXX ]]; then
-    printf '%s' "$2" > "$FAILURE_RECORD"
+  if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-ws.XXXXXX" &&
+        "\${TMPDIR##*/}" == "$FAIL_TEMP_ROOT" ]]; then
+    [[ -d "$LOCUS_HOME" && "$LOCUS_HOME" == "$TMPDIR/subshell-home" ]] || return 74
+    printf '%s' "$2" > "$FAILURE_RECORD" || return 74
     return 73
   fi
   local created
@@ -482,19 +497,36 @@ mktemp() {
   fi
   printf '%s\\n' "$created"
 }
+rm() {
+  command rm "$@" || return
+  if [[ -s "$FAILURE_RECORD" && "\${2:-}" == "$TMPDIR/subshell-home" &&
+        "\${TMPDIR##*/}" == "$FAIL_TEMP_ROOT" ]]; then
+    [[ ! -e "$2" && ! -L "$2" && -d "$(cat "$HOME_RECORD")" ]] || return 75
+    printf '%s' "$2" > "$CLEANUP_RECORD"
+  fi
+}
 `);
-  const result = spawnSync('bash', [script], {
-    env: { ...process.env, TMPDIR: scratch, OUTER_TMP: scratch, HOME_RECORD: homeRecord,
-      FAILURE_RECORD: failureRecord, BASH_ENV: hook, LOCUS_BIN: binary, MCP_BIN: binary },
-    encoding: 'utf8',
-  });
+    const result = spawnSync('/bin/bash', [script], {
+      env: {
+        HOME: dir, PATH: '/usr/bin:/bin', TMPDIR: scratch, OUTER_TMP: scratch,
+        HOME_RECORD: homeRecord, FAILURE_RECORD: failureRecord, CLEANUP_RECORD: cleanupRecord,
+        FAIL_TEMP_ROOT: tempRoot, BASH_ENV: hook, LOCUS_BIN: binary, MCP_BIN: binary,
+      },
+      encoding: 'utf8', timeout: 5_000,
+    });
 
-  assert.equal(result.signal, null);
-  assert.notEqual(result.status, 0, 'the full script must stop on workspace allocation failure');
-  assert.match(result.stderr, /FAIL workspace was not created beneath the space-containing TMPDIR/);
-  const home = readFileSync(homeRecord, 'utf8');
-  assert.equal(dirname(home), scratch);
-  assert.equal(readFileSync(failureRecord, 'utf8'), `${home}/workspace  ws temp root/locus-ws.XXXXXX`);
-  assert.throws(() => lstatSync(home), { code: 'ENOENT' }, 'the outer home must be cleaned on exit');
-  assert.deepEqual(readdirSync(scratch), ['keep']);
-});
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1, 'the rehearsal must stop the full script on allocation failure');
+    assert.ok(result.stderr.includes(`FAIL ${failure}`), result.stderr);
+    assert.ok(!result.stdout.includes(`==> ${nextSection}.`), 'the next rehearsal must not run');
+    const home = readFileSync(homeRecord, 'utf8');
+    assert.equal(dirname(home), scratch);
+    const rehearsalRoot = join(home, tempRoot);
+    assert.equal(readFileSync(failureRecord, 'utf8'), join(rehearsalRoot, 'locus-ws.XXXXXX'));
+    assert.equal(readFileSync(cleanupRecord, 'utf8'), join(rehearsalRoot, 'subshell-home'));
+    assert.throws(() => lstatSync(home), { code: 'ENOENT' }, 'the outer home must be cleaned on exit');
+    assert.deepEqual(readdirSync(scratch), ['keep']);
+    assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+  });
+}
