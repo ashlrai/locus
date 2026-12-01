@@ -185,3 +185,56 @@ rm() {
   assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must spare unrelated files');
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
 });
+
+test('offline e2e containment failure removes the misplaced WS_DIR', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'locus-ws-misplaced-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'scratch');
+  const misplacedRoot = join(root, 'misplaced workspace root');
+  const record = join(root, 'workspace-created');
+  const hook = join(root, 'hook');
+  const stub = join(root, 'locus');
+  mkdirSync(scratch);
+  mkdirSync(misplacedRoot);
+  writeFileSync(join(misplacedRoot, 'keep'), 'unrelated');
+  writeFileSync(stub, `#!/bin/bash
+case "$1" in
+  init) touch "$LOCUS_HOME/initialized" ;;
+  *) printf 'unexpected Locus command\\n' >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+
+  // Keep the misplaced workspace outside the suite home so only direct
+  // workspace cleanup can remove it. Stub the build and earlier home setup.
+  writeFileSync(hook, `cargo() { :; }
+mktemp() {
+  if [[ "$#" -eq 2 && "$1" == -d && "$2" == "$TMPDIR/locus-ws.XXXXXX" ]]; then
+    local workspace
+    workspace="$(command mktemp -d "$MISPLACED_ROOT/locus-ws.XXXXXX")" || return
+    touch "$workspace/sentinel" || return
+    printf '%s' "$workspace" > "$WORKSPACE_RECORD" || return
+    printf '%s\\n' "$workspace"
+    return
+  fi
+  command mktemp "$@"
+}
+`);
+  const result = spawnSync('/bin/bash', [script], {
+    env: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch, BASH_ENV: hook,
+      LOCUS_BIN: stub, MCP_BIN: stub,
+      MISPLACED_ROOT: misplacedRoot, WORKSPACE_RECORD: record },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /FAIL workspace was not created beneath the space-containing TMPDIR/);
+  assert.doesNotMatch(result.stderr, /unexpected Locus command/, 'containment must fail before workspace setup');
+  const workspace = readFileSync(record, 'utf8');
+  assert.equal(dirname(workspace), misplacedRoot);
+  assert.throws(() => lstatSync(workspace), { code: 'ENOENT' }, 'misplaced workspace survived exit');
+  assert.deepEqual(readdirSync(scratch), [], 'the outer suite home survived exit');
+  assert.deepEqual(readdirSync(misplacedRoot), ['keep'], 'cleanup must preserve unrelated files');
+});
