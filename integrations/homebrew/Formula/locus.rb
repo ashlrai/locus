@@ -4,7 +4,7 @@
 # ashlrai/homebrew-ashlr (or ashlrai/homebrew-locus). See
 # integrations/homebrew/README.md and docs/RELEASE.md.
 #
-# === v0.5.0 (this formula version) ===
+# === v0.5.0 historical release procedure ===
 # 1. Tag:  git tag -a v0.5.0 -m "Locus v0.5.0" && git push origin v0.5.0
 #    (do not force-push tags)
 # 2. Wait for .github/workflows/release.yml to attach locus-*.tar.gz assets.
@@ -70,13 +70,13 @@
 class Locus < Formula
   desc "Identity plane for coding agents — wrong account, impossible"
   homepage "https://github.com/ashlrai/locus"
-  url "https://github.com/ashlrai/locus/archive/refs/tags/v0.5.0.tar.gz"
-  version "0.5.0"
-  sha256 "296edb7b6ee41cd86201c5d4df7f832c4467455887ddca9d57da2ead710188b4"
+  url "https://github.com/ashlrai/locus/archive/refs/tags/v0.7.2.tar.gz"
+  version "0.7.2"
+  sha256 "26d98194c4cb89a855ce4ce79cc0b106731dd28d3eeaccf963cca4ca04754280"
   license "MIT"
   head "https://github.com/ashlrai/locus.git", branch: "main"
 
-  # Stable source tarball (verify after publishing v0.5.0):
+  # Stable source tarball (verify after publishing v0.7.2):
   #   curl -sL "https://github.com/ashlrai/locus/archive/refs/tags/v#{version}.tar.gz" | shasum -a 256
   # v0.5.0 asset digests:
 #   aarch64-apple-darwin: fd45ec7431a730f309a4532f91356f64d6387143a7ac482fde4440d6ea5b4a79

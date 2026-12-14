@@ -29,9 +29,9 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [![Discord: The Dev Shack](https://img.shields.io/badge/discord-The%20Dev%20Shack-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=0b0b14)](https://discord.gg/jBQrSU6XeD)
 
 <!-- fresh:begin release -->
-Latest release: [v0.7.0](https://github.com/ashlrai/locus/releases/tag/v0.7.0) (2026-11-06).
+Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-SIEM NDJSON audit export, safer npm wrapper upgrades, idempotent `binding add`, and hardened workspace autopin writes.
+read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 ## Get started
@@ -118,8 +118,8 @@ include a binding alias in its human recovery hint. These commands always emit
 JSON; a successful observation can still report an unhealthy or blocked pin.
 Gate on `session_ok` or `exec_ready`, respectively. See the
 [fleet observation contract](./docs/agent-contract.md#fleet-observations).
-`fleet-outcomes` was added in 0.7.2 and is absent from the published 0.7.0
-packages; check `locus --version` and `locus --help` on the installed binary.
+`fleet-outcomes` was added in 0.7.2; check `locus --version` and `locus --help`
+on the installed binary.
 
 Print the MCP entries without writing a client config:
 
@@ -320,7 +320,7 @@ The shell installer supports Linux x86_64. On Linux arm64, use npm or Cargo.
 
 ### Windows
 
-Releases built after the Windows archive landed on `main` publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. The published 0.7.0 packages predate it. The wrapper also looks for `locus-aarch64-pc-windows-msvc.zip` (arm64), which is not published. When the zip for your architecture is absent, the first run builds from source with Cargo.
+Releases built after the Windows archive landed on `main` publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. v0.7.2 is the first release with it. The wrapper also looks for `locus-aarch64-pc-windows-msvc.zip` (arm64), which is not published. When the zip for your architecture is absent, the first run builds from source with Cargo.
 
 ```powershell
 irm https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.ps1 | iex

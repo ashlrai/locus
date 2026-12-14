@@ -1,9 +1,9 @@
 # Changelog
 
 <!-- fresh:begin release -->
-Latest release: [v0.7.0](https://github.com/ashlrai/locus/releases/tag/v0.7.0) (2026-11-06).
+Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-SIEM NDJSON audit export, safer npm wrapper upgrades, idempotent `binding add`, and hardened workspace autopin writes.
+read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 All notable changes to this project will be documented in this file.
@@ -13,7 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Changes since 0.7.2 are mostly docs, tests and release plumbing. Binary
+## [0.7.2] - 2026-12-14
+
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
+
+Changes after the 0.7.2 source bump (2026-11-16) are mostly docs, tests and release plumbing. Binary
 changes: three more `--json` commands now carry a `schema` id, and `locus
 doctor` warns when `$LOCUS_HOME/config.toml` exists but cannot be read or
 parsed.
@@ -277,7 +281,6 @@ parsed.
 - The security contact address in the docs is corrected
   ([#954](https://github.com/ashlrai/locus/pull/954)).
 
-## [0.7.2] - 2026-11-16
 
 ### Fixed
 
@@ -1894,7 +1897,7 @@ Synthetic identity/scope tools with hard freeze on account selectors:
 - Team binding graph / multi-namespace sessions — later (see [PLAN.md](./PLAN.md)); experimental `--ns` is local-only
 - Homebrew source `sha256` must be refreshed after each tag (see [docs/RELEASE.md](./docs/RELEASE.md))
 
-[Unreleased]: https://github.com/ashlrai/locus/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/ashlrai/locus/compare/v0.7.2...HEAD
 [0.7.0]: https://github.com/ashlrai/locus/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/ashlrai/locus/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/ashlrai/locus/compare/v0.6.0...v0.6.1
