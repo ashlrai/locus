@@ -2,8 +2,8 @@
 
 <!-- fresh:begin pin -->
 ```bash
-npx --yes locus-cli@0.7.0 --version
-npx --yes @ashlrai/locus-mcp@0.7.0 --version
+npx --yes locus-cli@0.7.2 --version
+npx --yes @ashlrai/locus-mcp@0.7.2 --version
 ```
 <!-- fresh:end -->
 
