@@ -15,7 +15,7 @@ on:
   merge_group:
   schedule:
     # Full suite at 06:00 ET (10:00 UTC).
-    - cron: "37 * * * *"
+    - cron: "0 10 * * *"
     # Install smokes only. 16:23 UTC avoids :00, :57 and :59.
     - cron: "23 16 * * *"
   workflow_dispatch:
@@ -35,7 +35,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  FULL_SUITE_CRON: "37 * * * *"
+  FULL_SUITE_CRON: "0 10 * * *"
   INSTALL_SMOKE_CRON: "23 16 * * *"
 
 jobs:
@@ -197,7 +197,7 @@ jobs:
 
   check:
     name: fmt · clippy · test · release build
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '37 * * * *' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 10 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -304,7 +304,7 @@ jobs:
   msrv:
     name: msrv (rustc 1.89)
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '37 * * * *' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 10 * * *' }}
     timeout-minutes: 15
     permissions:
       contents: read
