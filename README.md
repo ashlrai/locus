@@ -18,7 +18,7 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [Star](#star-locus)
 
 <!-- fresh:begin badge -->
-[![Release 0.7.0](https://img.shields.io/badge/release-v0.7.0-blue?style=for-the-badge&labelColor=0b0b14)](https://github.com/ashlrai/locus/releases/tag/v0.7.0)
+[![Latest GitHub release](https://img.shields.io/github/v/release/ashlrai/locus?style=for-the-badge&labelColor=0b0b14)](https://github.com/ashlrai/locus/releases/latest)
 <!-- fresh:end -->
 [![CI](https://img.shields.io/github/actions/workflow/status/ashlrai/locus/ci.yml?style=for-the-badge&label=CI&logo=github&labelColor=0b0b14)](https://github.com/ashlrai/locus/actions/workflows/ci.yml)
 [![npm: locus-cli](https://img.shields.io/npm/v/locus-cli?style=for-the-badge&logo=npm&label=locus-cli&labelColor=0b0b14)](https://www.npmjs.com/package/locus-cli)

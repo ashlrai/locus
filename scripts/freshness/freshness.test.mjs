@@ -12,7 +12,7 @@ await import('../../npm/test/published-integrity.test.js');
 const config = JSON.parse(await readFile(join(repository, 'scripts/freshness/blocks.json'), 'utf8'));
 const values = { version: '1.2.3', publishedVersion: '1.2.3', cli: '1.2.3', mcp: '1.2.3', date: '2026-01-01', highlights: 'A release.' };
 const expected = {
-  badge: 'release-v1.2.3-blue', install: 'npm install -g locus-cli@1.2.3 @ashlrai/locus-mcp@1.2.3',
+  badge: 'https://img.shields.io/github/v/release/ashlrai/locus', install: 'npm install -g locus-cli@1.2.3 @ashlrai/locus-mcp@1.2.3',
   'package-install': 'npm install -g locus-cli @ashlrai/locus-mcp',
   versions: '| Rust workspace (source) | 1.2.3 |', pin: 'npx --yes @ashlrai/locus-mcp@1.2.3 --version',
   release: '(2026-01-01).\n\nA release.',
@@ -22,6 +22,10 @@ for (const [name, text] of Object.entries(expected)) {
     const input = `before\n<!-- fresh:begin ${name} -->\nstale\n<!-- fresh:end -->\nafter`;
     const result = replaceBlocks(input, [name], config.templates, values);
     assert.ok(result.includes(text));
+    if (name === 'badge') {
+      assert.match(result, /releases\/latest/);
+      assert.doesNotMatch(result, /release-v1\.2\.3|releases\/tag\/v1\.2\.3/);
+    }
     assert.ok(result.startsWith('before\n'));
     assert.ok(result.endsWith('\nafter'));
     assert.equal(replaceBlocks(result, [name], config.templates, values), result);
@@ -44,9 +48,9 @@ test('CLI rejects seeded drift, sync repairs it, source disagreement writes noth
     assert.equal(cli('check').status, 0);
     const path = join(root, 'README.md');
     const original = await readFile(path, 'utf8');
-    await writeFile(path, original.replace('release-v', 'drift-v'));
+    await writeFile(path, original.replace('github/v/release/ashlrai/locus', 'github/v/release/ashlrai/other'));
     assert.equal(cli('check').status, 1);
-    assert.match(await readFile(path, 'utf8'), /drift-v/);
+    assert.match(await readFile(path, 'utf8'), /github\/v\/release\/ashlrai\/other/);
     assert.equal(cli('sync').status, 0);
     assert.equal(cli('check').status, 0);
     assert.equal(await readFile(path, 'utf8'), original);

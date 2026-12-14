@@ -1,6 +1,6 @@
 {
   "templates": {
-    "badge": "[![Release {{publishedVersion}}](https://img.shields.io/badge/release-v{{publishedVersion}}-blue?style=for-the-badge&labelColor=0b0b14)](https://github.com/ashlrai/locus/releases/tag/v{{publishedVersion}})",
+    "badge": "[![Latest GitHub release](https://img.shields.io/github/v/release/ashlrai/locus?style=for-the-badge&labelColor=0b0b14)](https://github.com/ashlrai/locus/releases/latest)",
     "install": "```bash\nnpm install -g locus-cli@{{cli}} @ashlrai/locus-mcp@{{mcp}}\n```",
     "package-install": "```bash\nnpm install -g locus-cli @ashlrai/locus-mcp\n```",
     "versions": "| Component | Version |\n|---|---|\n| Rust workspace (source) | {{version}} |\n| npm locus-cli (published) | {{cli}} |\n| npm @ashlrai/locus-mcp (published) | {{mcp}} |\n| Published release date | {{date}} |",
