@@ -3,8 +3,9 @@ name: CI
 # PR and merge_group run one fast required check (CI Gate): fmt, clippy,
 # the distribution wrapper and crypto policy checks, the sandbox tests and
 # a pinned diff secret scan. The full suite runs on the 10:00 UTC schedule
-# and on workflow_dispatch. Install smokes run at 16:23 UTC, off the :00, :57
-# and :59 slots. Per-OS gates report beside CI Gate and are not part of its
+# and on workflow_dispatch. Windows and macOS legs run only on schedule and
+# dispatch, never on pull_request or merge_group. Install smokes run at 16:23
+# UTC, off the :00, :57 and :59 slots. Per-OS gates report beside CI Gate and are not part of its
 # needs. A red scheduled run files a P0 FIX-MAIN issue (fix-main.yml). Pushes to main no
 # longer run CI: the merge queue already ran the gate on the merged tree.
 # The phantom+locus integration lives in integration.yml.
@@ -540,6 +541,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OS_CARGO_ALL: "1"
         run: node scripts/ci/os-cargo.mjs
 
   macos-fast:
@@ -572,6 +574,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CARGO_VERBS: check,build
+          OS_CARGO_ALL: "1"
         run: node scripts/ci/os-cargo.mjs
 
   install-smoke-linux:
