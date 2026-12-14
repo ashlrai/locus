@@ -19,39 +19,28 @@ test("docs-only diffs skip windows and macos", () => {
   assert.equal(decided.smoke_linux, false);
 });
 
-test("installer paths run every install smoke, crate paths run only the fast legs", () => {
-  const installer = plan({
-    event: "merge_group",
-    schedule: "",
-    smokeCron: "23 16 * * *",
-    files: ["scripts/install.sh"],
-  });
+test("pull requests and the merge queue select no windows or macos leg", () => {
+  for (const event of ["pull_request", "merge_group"]) {
+    for (const files of [["scripts/install.sh"], ["crates/locus-core/src/lib.rs"], ["Cargo.lock"]]) {
+      const decided = plan({ event, schedule: "", smokeCron: "23 16 * * *", files });
+      assert.equal(decided.fast_windows, false);
+      assert.equal(decided.fast_macos, false);
+      assert.equal(decided.smoke_windows, false);
+      assert.equal(decided.smoke_macos, false);
+    }
+  }
+  const installer = plan({ event: "merge_group", schedule: "", smokeCron: "23 16 * * *", files: ["scripts/install.sh"] });
   assert.equal(installer.smoke_linux, true);
-  assert.equal(installer.smoke_windows, true);
-  assert.equal(installer.smoke_macos, true);
-  assert.equal(installer.fast_windows, true);
-
-  const code = plan({
-    event: "pull_request",
-    schedule: "",
-    smokeCron: "23 16 * * *",
-    files: ["crates/locus-core/src/lib.rs"],
-  });
-  assert.equal(code.fast_macos, true);
-  assert.equal(code.smoke_macos, false);
+  const code = plan({ event: "pull_request", schedule: "", smokeCron: "23 16 * * *", files: ["crates/locus-core/src/lib.rs"] });
   assert.equal(code.smoke_linux, false);
 });
 
-test("the smoke schedule runs all three smokes and not the fast legs", () => {
-  const decided = plan({
-    event: "schedule",
-    schedule: "23 16 * * *",
-    smokeCron: "23 16 * * *",
-    files: [],
-  });
-  assert.equal(decided.smoke_linux && decided.smoke_windows && decided.smoke_macos, true);
-  assert.equal(decided.fast_windows, false);
-  assert.equal(decided.fast_macos, false);
+test("the full-suite schedule and dispatch run the fast legs, the smoke schedule runs the smokes", () => {
+  const full = plan({ event: "schedule", schedule: "0 10 * * *", smokeCron: "23 16 * * *", files: [] });
+  assert.equal(full.fast_windows && full.fast_macos, true);
+  assert.equal(full.smoke_windows || full.smoke_macos || full.smoke_linux, false);
+  const manual = plan({ event: "workflow_dispatch", schedule: "", smokeCron: "23 16 * * *", files: [] });
+  assert.equal(manual.fast_windows && manual.fast_macos && manual.smoke_windows && manual.smoke_macos && manual.smoke_linux, true);
 });
 
 test("a path-gate skip passes the OS gate and a failure does not", () => {

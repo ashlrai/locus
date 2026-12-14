@@ -48,16 +48,20 @@ export function anyInstallerPath(files) {
 }
 
 export function plan({ event, schedule, smokeCron, files }) {
-  const platform = anyPlatformPath(files);
   const installer = anyInstallerPath(files);
   const pull = event === "pull_request" || event === "merge_group";
   const smokeDaily = event === "workflow_dispatch" || (event === "schedule" && schedule === smokeCron);
+  // Windows and macOS never run on pull_request or merge_group: a queued
+  // runner there holds the merge queue. They run on dispatch and the daily
+  // schedule only; the full-suite schedule runs the fast legs over the whole
+  // workspace (OS_CARGO_ALL) and the smoke schedule runs the install smokes.
+  const fastDaily = event === "workflow_dispatch" || (event === "schedule" && schedule !== smokeCron);
   return {
-    fast_windows: pull && platform,
-    fast_macos: pull && platform,
+    fast_windows: fastDaily,
+    fast_macos: fastDaily,
     smoke_linux: smokeDaily || (pull && installer),
-    smoke_windows: smokeDaily || (pull && installer),
-    smoke_macos: smokeDaily || (pull && installer),
+    smoke_windows: smokeDaily,
+    smoke_macos: smokeDaily,
   };
 }
 

@@ -120,7 +120,10 @@ function main() {
   const verbs = cargoVerbs();
   const files = changedFiles(event, process.env.BASE_SHA ?? "", process.env.HEAD_SHA ?? "");
   const meta = metadata();
-  const packages = selectPackages(files, meta);
+  // Dispatch and schedule runs have no diff: OS_CARGO_ALL=1 selects every crate.
+  const packages = process.env.OS_CARGO_ALL === "1" && files.length === 0
+    ? meta.packages.map((pkg) => pkg.name).sort()
+    : selectPackages(files, meta);
   if (packages.length === 0) {
     console.log(`no affected crates; skipping cargo ${verbs.join(", ")}`);
     return;
