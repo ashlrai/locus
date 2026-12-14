@@ -1084,7 +1084,7 @@ for (const [label, temp] of [['spaced', 'spaced tmp dir'], ['unset', undefined],
     const capture = join(fixture.root, 'args');
     mkdirSync(scratch);
     const fn = readFileSync(script, 'utf8')
-      .match(/^create_security_workspace\(\) \{\n[^\n]*\n\}$/m)?.[0];
+      .match(/^create_security_workspace\(\) \{[\s\S]*?^\}/m)?.[0];
     assert.ok(fn, 'missing create_security_workspace');
     writeFileSync(join(fixture.bin, 'mktemp'), `#!/bin/sh
 printf '%s' "$#" > "$PROBE_CAPTURE.argc"
@@ -1585,7 +1585,7 @@ ${block}
 // be created as a directory directly under /tmp (the documented fallback).
 test('security workspace is created under /tmp when TMPDIR is unset', (t) => {
   const fn = readFileSync(script, 'utf8')
-    .match(/^create_security_workspace\(\) \{\n[^\n]*\n\}$/m)?.[0];
+    .match(/^create_security_workspace\(\) \{[\s\S]*?^\}/m)?.[0];
   assert.ok(fn, 'missing create_security_workspace');
   const env = { ...process.env };
   delete env.TMPDIR;
