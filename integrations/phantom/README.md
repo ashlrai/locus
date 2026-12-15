@@ -103,7 +103,7 @@ Firm profile (production fleets only — never monorepo default):
 { "locus": { "firm": true } }
 ```
 
-**Hub soft-warn** (doctor/readiness only — hub [#277](https://github.com/ashlrai/ashlr-hub/pull/277)): when enrolled repos &gt; 0, `locus` is on PATH, and `locus.firm` is not true, ashlr doctor/readiness emits non-blocking warning id `locus-firm` (*consider locus.firm for production*). Fresh installs (0 enrolled) stay quiet. Soft-warn **never** gates pre-mutate dispatch; monorepo default remains off. Production checklist: hub `docs/LOCUS-FIRM-FLEET.md`. Contract sketch: [doctor-check.md](./doctor-check.md)#checklocusfirm-hub-only-soft-warn--hub-277.
+**Hub soft-warn** (doctor/readiness only — hub [#277](https://github.com/ashlrai/ashlr-hub/pull/277)): when enrolled repos &gt; 0, `locus` is on PATH, and `locus.firm` is not true, ashlr doctor/readiness emits non-blocking warning id `locus-firm` (*consider locus.firm for production*). Fresh installs (0 enrolled) stay quiet. Soft-warn **never** gates pre-mutate dispatch; monorepo default remains off. Production checklist: hub `docs/LOCUS-FIRM-FLEET.md`. Contract sketch: [doctor-check.md](./doctor-check.md#checklocusfirm-hub-only-soft-warn--hub-277).
 
 ---
 

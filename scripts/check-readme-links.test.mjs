@@ -131,6 +131,17 @@ test('contributor guide: every link resolves', async () => {
   assert.deepEqual(await checkMarkdown(join(repository, 'CONTRIBUTING.md')), { failures: [], warnings: [] });
 });
 
+test('GOALS, SECURITY, and integration READMEs: every link resolves', async () => {
+  for (const rel of [
+    'GOALS.md',
+    'SECURITY.md',
+    'integrations/phantom/README.md',
+    'integrations/ashlr-hub/README.md',
+  ]) {
+    assert.deepEqual(await checkMarkdown(join(repository, rel)), { failures: [], warnings: [] }, rel);
+  }
+});
+
 test('CLI exits 0 on the repository README', () => {
   const run = spawnSync(process.execPath, [CLI], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
@@ -165,6 +176,7 @@ test('missing files, missing anchors and malformed URLs fail closed', async () =
       ['[x](./nope.md)', /missing file/],
       ['[x](#no-such-heading)', /missing anchor #no-such-heading/],
       ['[x](./exists.md#other-section)', /missing anchor #other-section/],
+      ['[x](./exists.md)#section-one', /dangling anchor #section-one outside link destination/],
       ['[x](http://[)', /malformed URL/],
       ['<img src="./missing.png">', /missing file/],
     ];

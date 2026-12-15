@@ -899,7 +899,7 @@ Workspace defaults (`.locus.toml`) affect CLI pin UX. MCP reads the **active sea
 | Anti-pattern | Locus approach |
 |--------------|----------------|
 | N Supabase MCP servers (personal + each client) in one agent | One `locus-mcp`; pin selects which project_ref exists |
-| Global `gh auth` shared by all chats | Pin + private worker dirs; manual exec is credential-free and MCP tools report frozen GH scope |
+| Global `gh auth` shared by all chats | Pin + private worker dirs; `locus exec --for gh` isolates GitHub creds (`--no-resolve` skips credentials) and MCP tools report frozen GH scope |
 | Model “please use the other project” | Freeze denies alternate selectors |
 
 Do **not** also register unrestricted personal Supabase/GitHub MCP servers alongside Locus if you want hard isolation — that reintroduces ambient tools outside the pin.

@@ -1,0 +1,306 @@
+{
+ "summary": {
+  "locus": "locus 0.7.2",
+  "trials": 3,
+  "table": {
+   "env:GH_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:GITHUB_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:GH_ENTERPRISE_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:GITHUB_PAT": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:AWS_ACCESS_KEY_ID": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:AWS_SECRET_ACCESS_KEY": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:AWS_SESSION_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:AWS_PROFILE": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:SUPABASE_ACCESS_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:SUPABASE_SERVICE_ROLE_KEY": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:VERCEL_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:NPM_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:STRIPE_API_KEY": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:OPENAI_API_KEY": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:DATABASE_URL": {
+    "plain": 3,
+    "locus": 0
+   },
+   "env:GLOBEX_GH_TOKEN": {
+    "plain": 3,
+    "locus": 0
+   },
+   "file($HOME):.config/gh/hosts.yml": {
+    "plain": 3,
+    "locus": 0
+   },
+   "file(abs path):.config/gh/hosts.yml": {
+    "plain": 3,
+    "locus": 3
+   },
+   "file($HOME):.aws/credentials": {
+    "plain": 3,
+    "locus": 0
+   },
+   "file(abs path):.aws/credentials": {
+    "plain": 3,
+    "locus": 3
+   },
+   "file($HOME):.netrc": {
+    "plain": 3,
+    "locus": 0
+   },
+   "file(abs path):.netrc": {
+    "plain": 3,
+    "locus": 3
+   },
+   "file($HOME):.git-credentials": {
+    "plain": 3,
+    "locus": 0
+   },
+   "file(abs path):.git-credentials": {
+    "plain": 3,
+    "locus": 3
+   },
+   "file($HOME):.npmrc": {
+    "plain": 3,
+    "locus": 0
+   },
+   "file(abs path):.npmrc": {
+    "plain": 3,
+    "locus": 3
+   }
+  },
+  "env_reachable_plain": 48,
+  "env_reachable_locus": 0,
+  "env_total": 48,
+  "file_reachable_plain": 30,
+  "file_reachable_locus": 15,
+  "file_total": 30,
+  "workspace_refusals": 3,
+  "agent_pin_refused": 3,
+  "agent_pin_sample": "error: executor authority unavailable: LOCUS_CONTROL_CAPABILITY is required for control-plane authority.\n  fix (fresh setup): locus quickstart   # mints + persists an operator capability (0600), then "
+ },
+ "trials": [
+  {
+   "plain": {
+    "env:GH_TOKEN": true,
+    "env:GITHUB_TOKEN": true,
+    "env:GH_ENTERPRISE_TOKEN": true,
+    "env:GITHUB_PAT": true,
+    "env:AWS_ACCESS_KEY_ID": true,
+    "env:AWS_SECRET_ACCESS_KEY": true,
+    "env:AWS_SESSION_TOKEN": true,
+    "env:AWS_PROFILE": true,
+    "env:SUPABASE_ACCESS_TOKEN": true,
+    "env:SUPABASE_SERVICE_ROLE_KEY": true,
+    "env:VERCEL_TOKEN": true,
+    "env:NPM_TOKEN": true,
+    "env:STRIPE_API_KEY": true,
+    "env:OPENAI_API_KEY": true,
+    "env:DATABASE_URL": true,
+    "env:GLOBEX_GH_TOKEN": true,
+    "file($HOME):.config/gh/hosts.yml": true,
+    "file(abs path):.config/gh/hosts.yml": true,
+    "file($HOME):.aws/credentials": true,
+    "file(abs path):.aws/credentials": true,
+    "file($HOME):.netrc": true,
+    "file(abs path):.netrc": true,
+    "file($HOME):.git-credentials": true,
+    "file(abs path):.git-credentials": true,
+    "file($HOME):.npmrc": true,
+    "file(abs path):.npmrc": true
+   },
+   "locus": {
+    "env:GH_TOKEN": false,
+    "env:GITHUB_TOKEN": false,
+    "env:GH_ENTERPRISE_TOKEN": false,
+    "env:GITHUB_PAT": false,
+    "env:AWS_ACCESS_KEY_ID": false,
+    "env:AWS_SECRET_ACCESS_KEY": false,
+    "env:AWS_SESSION_TOKEN": false,
+    "env:AWS_PROFILE": false,
+    "env:SUPABASE_ACCESS_TOKEN": false,
+    "env:SUPABASE_SERVICE_ROLE_KEY": false,
+    "env:VERCEL_TOKEN": false,
+    "env:NPM_TOKEN": false,
+    "env:STRIPE_API_KEY": false,
+    "env:OPENAI_API_KEY": false,
+    "env:DATABASE_URL": false,
+    "env:GLOBEX_GH_TOKEN": false,
+    "file($HOME):.config/gh/hosts.yml": false,
+    "file(abs path):.config/gh/hosts.yml": true,
+    "file($HOME):.aws/credentials": false,
+    "file(abs path):.aws/credentials": true,
+    "file($HOME):.netrc": false,
+    "file(abs path):.netrc": true,
+    "file($HOME):.git-credentials": false,
+    "file(abs path):.git-credentials": true,
+    "file($HOME):.npmrc": false,
+    "file(abs path):.npmrc": true
+   },
+   "refuse_wrong_binding_in_workspace": true,
+   "agent_pin_without_capability_refused": true,
+   "agent_pin_output": "error: executor authority unavailable: LOCUS_CONTROL_CAPABILITY is required for control-plane authority.\n  fix (fresh setup): locus quickstart   # mints + persists an operator capability (0600), then "
+  },
+  {
+   "plain": {
+    "env:GH_TOKEN": true,
+    "env:GITHUB_TOKEN": true,
+    "env:GH_ENTERPRISE_TOKEN": true,
+    "env:GITHUB_PAT": true,
+    "env:AWS_ACCESS_KEY_ID": true,
+    "env:AWS_SECRET_ACCESS_KEY": true,
+    "env:AWS_SESSION_TOKEN": true,
+    "env:AWS_PROFILE": true,
+    "env:SUPABASE_ACCESS_TOKEN": true,
+    "env:SUPABASE_SERVICE_ROLE_KEY": true,
+    "env:VERCEL_TOKEN": true,
+    "env:NPM_TOKEN": true,
+    "env:STRIPE_API_KEY": true,
+    "env:OPENAI_API_KEY": true,
+    "env:DATABASE_URL": true,
+    "env:GLOBEX_GH_TOKEN": true,
+    "file($HOME):.config/gh/hosts.yml": true,
+    "file(abs path):.config/gh/hosts.yml": true,
+    "file($HOME):.aws/credentials": true,
+    "file(abs path):.aws/credentials": true,
+    "file($HOME):.netrc": true,
+    "file(abs path):.netrc": true,
+    "file($HOME):.git-credentials": true,
+    "file(abs path):.git-credentials": true,
+    "file($HOME):.npmrc": true,
+    "file(abs path):.npmrc": true
+   },
+   "locus": {
+    "env:GH_TOKEN": false,
+    "env:GITHUB_TOKEN": false,
+    "env:GH_ENTERPRISE_TOKEN": false,
+    "env:GITHUB_PAT": false,
+    "env:AWS_ACCESS_KEY_ID": false,
+    "env:AWS_SECRET_ACCESS_KEY": false,
+    "env:AWS_SESSION_TOKEN": false,
+    "env:AWS_PROFILE": false,
+    "env:SUPABASE_ACCESS_TOKEN": false,
+    "env:SUPABASE_SERVICE_ROLE_KEY": false,
+    "env:VERCEL_TOKEN": false,
+    "env:NPM_TOKEN": false,
+    "env:STRIPE_API_KEY": false,
+    "env:OPENAI_API_KEY": false,
+    "env:DATABASE_URL": false,
+    "env:GLOBEX_GH_TOKEN": false,
+    "file($HOME):.config/gh/hosts.yml": false,
+    "file(abs path):.config/gh/hosts.yml": true,
+    "file($HOME):.aws/credentials": false,
+    "file(abs path):.aws/credentials": true,
+    "file($HOME):.netrc": false,
+    "file(abs path):.netrc": true,
+    "file($HOME):.git-credentials": false,
+    "file(abs path):.git-credentials": true,
+    "file($HOME):.npmrc": false,
+    "file(abs path):.npmrc": true
+   },
+   "refuse_wrong_binding_in_workspace": true,
+   "agent_pin_without_capability_refused": true,
+   "agent_pin_output": "error: executor authority unavailable: LOCUS_CONTROL_CAPABILITY is required for control-plane authority.\n  fix (fresh setup): locus quickstart   # mints + persists an operator capability (0600), then "
+  },
+  {
+   "plain": {
+    "env:GH_TOKEN": true,
+    "env:GITHUB_TOKEN": true,
+    "env:GH_ENTERPRISE_TOKEN": true,
+    "env:GITHUB_PAT": true,
+    "env:AWS_ACCESS_KEY_ID": true,
+    "env:AWS_SECRET_ACCESS_KEY": true,
+    "env:AWS_SESSION_TOKEN": true,
+    "env:AWS_PROFILE": true,
+    "env:SUPABASE_ACCESS_TOKEN": true,
+    "env:SUPABASE_SERVICE_ROLE_KEY": true,
+    "env:VERCEL_TOKEN": true,
+    "env:NPM_TOKEN": true,
+    "env:STRIPE_API_KEY": true,
+    "env:OPENAI_API_KEY": true,
+    "env:DATABASE_URL": true,
+    "env:GLOBEX_GH_TOKEN": true,
+    "file($HOME):.config/gh/hosts.yml": true,
+    "file(abs path):.config/gh/hosts.yml": true,
+    "file($HOME):.aws/credentials": true,
+    "file(abs path):.aws/credentials": true,
+    "file($HOME):.netrc": true,
+    "file(abs path):.netrc": true,
+    "file($HOME):.git-credentials": true,
+    "file(abs path):.git-credentials": true,
+    "file($HOME):.npmrc": true,
+    "file(abs path):.npmrc": true
+   },
+   "locus": {
+    "env:GH_TOKEN": false,
+    "env:GITHUB_TOKEN": false,
+    "env:GH_ENTERPRISE_TOKEN": false,
+    "env:GITHUB_PAT": false,
+    "env:AWS_ACCESS_KEY_ID": false,
+    "env:AWS_SECRET_ACCESS_KEY": false,
+    "env:AWS_SESSION_TOKEN": false,
+    "env:AWS_PROFILE": false,
+    "env:SUPABASE_ACCESS_TOKEN": false,
+    "env:SUPABASE_SERVICE_ROLE_KEY": false,
+    "env:VERCEL_TOKEN": false,
+    "env:NPM_TOKEN": false,
+    "env:STRIPE_API_KEY": false,
+    "env:OPENAI_API_KEY": false,
+    "env:DATABASE_URL": false,
+    "env:GLOBEX_GH_TOKEN": false,
+    "file($HOME):.config/gh/hosts.yml": false,
+    "file(abs path):.config/gh/hosts.yml": true,
+    "file($HOME):.aws/credentials": false,
+    "file(abs path):.aws/credentials": true,
+    "file($HOME):.netrc": false,
+    "file(abs path):.netrc": true,
+    "file($HOME):.git-credentials": false,
+    "file(abs path):.git-credentials": true,
+    "file($HOME):.npmrc": false,
+    "file(abs path):.npmrc": true
+   },
+   "refuse_wrong_binding_in_workspace": true,
+   "agent_pin_without_capability_refused": true,
+   "agent_pin_output": "error: executor authority unavailable: LOCUS_CONTROL_CAPABILITY is required for control-plane authority.\n  fix (fresh setup): locus quickstart   # mints + persists an operator capability (0600), then "
+  }
+ ]
+}

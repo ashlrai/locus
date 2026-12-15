@@ -448,7 +448,7 @@ locus version                         # build version (also: locus --version)
 locus topic <name>                    # dashboard · forensics · serve · goal · verify · … (alias: help-topic)
 ```
 
-`locus --help` is the grouped list. Shell prompt: `eval "$(locus hook zsh)"` shows `[locus:acme:acme-corp]` or `[locus:unpinned]`.
+`locus --help` is the grouped list. Shell prompt: `eval "$(locus hook zsh)"` defines `_locus_prompt`, which shows `[locus:acme:acme-corp]` or `[locus:enter]`.
 
 ### Previewing mutations
 
@@ -580,9 +580,9 @@ Goals and live status: [GOALS.md](./GOALS.md). Design: [DESIGN.md](./DESIGN.md).
 | 0 Daemon-less pin, whoami, exec, isolation tests | done |
 | 1 `locus-mcp`, credential resolve, adapters, scope freeze | done |
 | 2 Firm UX, doctor, run, graph, ci | done (0.1.1) |
-| 0.2 to 0.6 Dashboard, forensics, HTTP MCP, agent report, switch, registry | 0.6.2 released |
+| 0.2 to 0.6 Dashboard, forensics, HTTP MCP, agent report, switch, registry | released (0.6.x) |
 | 3 Offboard an engagement as a unit (`locus offboard`) | released in 0.6.0 |
-| 3 SIEM NDJSON export | released in 0.7.0 |
+| 3 SIEM NDJSON export, fleet-outcomes, Windows x64 archive | released (0.7.0 to 0.7.2) |
 | 3 Shared remote binding graph, policy packs, authenticated dual-control authority | planned |
 
 `dual_control` policy rules already parse and fail closed: local approval labels never count, so matching calls stay blocked until an independent authority exists ([docs/policy.md](./docs/policy.md#dual-control)). The encrypted local graph share (`locus graph export|import`) shipped in phase 2.
