@@ -26,8 +26,13 @@ for (const tmpdirKind of ['absolute', 'relative']) {
     const record = join(scratch, 'home.record');
     const calls = join(scratch, 'calls');
     const home = join(scratch, 'home');
+    const caller = join(scratch, 'caller project');
+    const callerConfig = join(caller, '.mcp.json');
+    const originalConfig = '{"mcpServers":{}}\n';
     mkdirSync(tmp);
     mkdirSync(home);
+    mkdirSync(caller);
+    writeFileSync(callerConfig, originalConfig);
     const sibling = join(tmp, 'keep');
     writeFileSync(sibling, 'untouched');
 
@@ -62,8 +67,15 @@ for (const tmpdirKind of ['absolute', 'relative']) {
   exec bash "$1"
   `;
     const result = spawnSync('bash', ['-c', stub, 'project-failure', script], {
-      cwd: scratch,
-      env: { ...process.env, HOME: home, TMPDIR: tmpdirKind === 'relative' ? 'temporary directory' : tmp, RECORD: record, CALLS: calls, LOCUS_CONTROL_CAPABILITY: 'synthetic' },
+      cwd: caller,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: tmpdirKind === 'relative' ? '../temporary directory' : tmp,
+        RECORD: record,
+        CALLS: calls,
+        LOCUS_CONTROL_CAPABILITY: 'synthetic',
+      },
       encoding: 'utf8',
     });
 
@@ -77,6 +89,8 @@ for (const tmpdirKind of ['absolute', 'relative']) {
     assert.equal(realpathSync(dirname(allocatedHome)), realpathSync(tmp));
     assert.equal(existsSync(allocatedHome), false, 'the successfully allocated populated home must be removed');
     assert.deepEqual(readdirSync(home), [], 'the isolated user home must remain untouched');
+    assert.deepEqual(readdirSync(caller), ['.mcp.json'], 'the caller project must have no new files');
+    assert.equal(readFileSync(callerConfig, 'utf8'), originalConfig, 'the caller MCP config must remain untouched');
     assert.deepEqual(readdirSync(tmp), ['keep'], 'cleanup must preserve unrelated files');
     assert.equal(readFileSync(sibling, 'utf8'), 'untouched');
   });
