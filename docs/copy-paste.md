@@ -73,7 +73,7 @@ The object uses schema `locus.plan.v1`. It does not create a Locus home. The com
 
 ## MCP config, print only
 
-These print an entry and write nothing. The entry is `locus-mcp`, which serves control tools only (`locus_whoami`, `locus_request_pin`, and the other `locus_*` control tools).
+These print an entry and write nothing. Use one path: run `locus setup --client <name>` when Locus knows the client, or `locus setup --client generic` to get the same paste-ready block for any other stdio MCP client. The entry is `locus-mcp`, which serves control tools only (`locus_whoami`, `locus_request_pin`, and the other `locus_*` control tools).
 
 ```bash
 locus setup --client claude --print

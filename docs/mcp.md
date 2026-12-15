@@ -10,12 +10,18 @@ npm install -g locus-cli@0.7.2 @ashlrai/locus-mcp@0.7.2
 
 An agent cannot pin. A person runs the [Get started](../README.md#get-started), then the client launches the supervised server from that shell.
 
+Use one path:
+
+- If Locus knows the client, run `locus setup --client <name>`.
+- Otherwise run `locus setup --client generic`, copy the printed block, and paste it into that client's MCP settings.
+
 Print the control-tools entry (`locus-mcp`) without writing a config:
 
 ```bash
 locus setup --client claude --print
 locus setup --client cursor --print
 locus setup --client codex --print
+locus setup --client generic
 ```
 
 Provider tools use `locus mcp --supervised`. Claude Code (`.mcp.json`) and Cursor (`~/.cursor/mcp.json`):

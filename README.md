@@ -121,12 +121,13 @@ Gate on `session_ok` or `exec_ready`, respectively. See the
 `fleet-outcomes` was added in 0.7.2; check `locus --version` and `locus --help`
 on the installed binary.
 
-Print the MCP entries without writing a client config:
+Print the MCP entries without writing a client config. Use one path: run `locus setup --client <name>` when Locus knows the client, or `locus setup --client generic` to get the paste-ready block for any other stdio MCP client.
 
 ```bash
 locus setup --client claude --print
 locus setup --client cursor --print
 locus setup --client codex --print
+locus setup --client generic
 ```
 
 Those entries launch `locus-mcp` and serve control tools only. For the pinned binding's provider tools, paste the supervised server below. Launch the client from the shell that ran `locus hook` and `locus enter`. Restart the client after a re-pin. Agents cannot pin. Ask a person.
