@@ -14,21 +14,18 @@ test('repository README: every link resolves', async () => {
   assert.deepEqual(await checkMarkdown(README), { failures: [], warnings: [] });
 });
 
-test('README distinguishes the proposed shell installer from current options', async () => {
+test('README documents the native installer prerequisites and source fallback', async () => {
   const readme = await readFile(README, 'utf8');
   const install = readme.split('## Install options\n')[1].split('\n## ', 1)[0];
-  const [current, proposal] = install.split('### Proposed shell installer\n');
-  assert.ok(proposal, 'installer proposal is missing');
-  assert.match(current, /brew install ashlrai\/tap\/locus/);
-  assert.match(current, /npm install -g locus-cli @ashlrai\/locus-mcp/);
-  assert.match(proposal, /Issue #169/);
-  assert.match(proposal, /does not establish that a published one-command installation path/);
-  assert.match(proposal, /locus-<target>\.tar\.gz/);
-  assert.match(proposal, /\.sha256/);
-  assert.match(proposal, /Missing or mismatched checksums must stop/);
-  assert.match(proposal, /macOS Apple Silicon and\s+Intel, and Linux x86_64 with glibc/);
-  assert.match(proposal, /unsupported platforms, including Linux\s+ARM/);
-  assert.match(proposal, /### Install from source/);
+  assert.match(install, /brew install ashlrai\/tap\/locus/);
+  assert.match(install, /npm install -g locus-cli @ashlrai\/locus-mcp/);
+  assert.match(install, /locus-<target>\.tar\.gz/);
+  assert.match(install, /requires the matching `\.sha256` sidecar/);
+  assert.match(install, /stops before installation if the checksum is missing or mismatched/);
+  assert.match(install, /macOS Apple Silicon and Intel and for Linux x86_64 with glibc/);
+  assert.match(install, /source install.*if your release or platform has no matching archive/);
+  assert.match(install, /Linux arm64, use npm or Cargo/);
+  assert.match(install, /### Install from source/);
 });
 
 test('contributor install investigation reports only core artifacts', async () => {

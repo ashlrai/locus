@@ -58,6 +58,8 @@ fn readme_quickstart_block_replays_clean() {
         "missing pass summary: {stdout}"
     );
     for step in [
+        "export LOCUS_HOME=",
+        "cd \"$LOCUS_HOME\"",
         "locus quickstart",
         "locus enter personal",
         "locus exec --expect personal",
@@ -74,6 +76,8 @@ fn readme_quickstart_dry_run_prints_plan() {
     let out = run(&["--dry-run"], None);
     assert!(out.status.success(), "dry run failed: {}", text(&out));
     let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("export LOCUS_HOME="), "{stdout}");
+    assert!(stdout.contains("cd \"$LOCUS_HOME\""), "{stdout}");
     assert!(stdout.contains("locus quickstart"), "{stdout}");
     assert!(stdout.contains("locus exec --expect acme"), "{stdout}");
     assert!(stdout.contains("expect exit=1"), "{stdout}");

@@ -27,7 +27,7 @@ body:
     id: what-happened
     attributes:
       label: What happened?
-      description: A clear description of the bug, including any error output. Redact tokens and account names.
+      description: Describe the bug and include relevant error output. Redact credentials, account names, and private paths.
     validations:
       required: true
   - type: textarea
@@ -36,11 +36,12 @@ body:
       label: Steps to reproduce
       description: If you can, reproduce with a throwaway `LOCUS_HOME` in one shell, so the steps never touch your real `~/.locus`.
       placeholder: |
-        1. export LOCUS_HOME=/tmp/locus-repro
-        2. locus quickstart
-        3. eval "$(locus hook bash)"
-        4. locus enter personal
-        5. ...
+        1. export LOCUS_HOME="$(mktemp -d "${TMPDIR:-/tmp}/locus-repro.XXXXXX")"
+        2. cd "$LOCUS_HOME"
+        3. locus quickstart
+        4. eval "$(locus hook bash)"
+        5. locus enter personal
+        6. Run the command that demonstrates the bug.
     validations:
       required: true
   - type: textarea

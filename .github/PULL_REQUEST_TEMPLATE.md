@@ -8,9 +8,8 @@
 
 ## How I tested it
 
-- [ ] `git fetch origin && bash scripts/fast-check.sh` passes (fmt, plus clippy `-D warnings` and tests for the crates this PR touches)
-- [ ] Docs changes: the docs checks in CONTRIBUTING.md ("Test") pass, and `node apps/web/discoverability.mjs --check` passes (run it without `--check` to regenerate)
-- [ ] Any local smoke used a throwaway `LOCUS_HOME`, never a real `~/.locus`
+<!-- List the checks you ran and their results. Start with node scripts/fast-check.mjs. -->
+<!-- For docs checks and the temporary-home smoke test, see CONTRIBUTING.md. -->
 
 ## Checklist
 

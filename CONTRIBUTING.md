@@ -1,100 +1,41 @@
 # Contributing to Locus
 
-Thanks for helping make wrong-account action mechanically impossible.
+Pick a [good first issue](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [help wanted issue](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Report vulnerabilities privately using [SECURITY.md](./SECURITY.md). See the [code of conduct](./CODE_OF_CONDUCT.md) for project participation.
 
 ## Start here
 
-Talk with other contributors in [The Dev Shack](https://discord.gg/jBQrSU6XeD) on Discord. Conduct reports go to the contact in [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md). Security reports stay private: see [SECURITY.md](./SECURITY.md).
-
-One command prepares a checkout. It is safe to run again. It installs Rust and Node 20 when they are missing, builds the CLI, and runs `locus --version` in a temporary home.
-
-### macOS and Linux
+Fork Locus, clone your fork, and create a branch from `main`. From the checkout root, run setup with Node and Git on `PATH`.
 
 ```bash
-bash scripts/setup.sh
+node scripts/setup.mjs
 ```
 
-`node scripts/setup.mjs` is the same setup when Node is already installed.
-
-### Windows
-
-```powershell
-powershell -File scripts/setup.ps1
-```
-
-When Node is already installed: `node scripts/setup.mjs`.
-
-Run the tests from the repository root. On Windows, `node scripts/fast-check.mjs` is the merge gate. On macOS and Linux, `bash scripts/fast-check.sh` is the same gate.
+Setup installs Rust if needed, builds both CLI binaries, and checks `locus --version` in a temporary Locus home. If setup just installed Rust, open a new terminal or add the Cargo bin directory to `PATH` before running tests.
 
 ```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo test --workspace
+cargo test --locked --workspace
 ```
 
-Docs checks, wrapper checks, and the local merge gate are in [Test](#test).
-
-Pick a small task from the open [`good first issue`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) list, or from [`help wanted`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Read the issue, then follow the pull request flow below.
+See [Lint and format](#lint-and-format) for the compiler and lint commands and [Test](#test) for the CLI smoke and docs checks.
 
 ### Pull request flow
 
-1. Fork the repository and clone your fork.
-2. Branch from `main`.
-3. Open a pull request into `main`. Use the [template](./.github/PULL_REQUEST_TEMPLATE.md) and say which isolation property changes, or "none".
-4. Wait until the required check, CI Gate, is green. What that check runs is under [Contribute with an agent](#contribute-with-an-agent).
-5. Maintainers merge through the merge queue. The queue reruns CI Gate on the merged tree. A maintainer queues a reviewed pull request. Collaborators with write access can arm that with `gh pr merge --auto`.
+1. Before pushing, sync your fork’s `main` with upstream and run `git fetch origin && node scripts/fast-check.mjs`. The gate checks formatting and runs Clippy and tests for changed crates relative to `origin/main`, including the `locus-cli` tests under `tests/integration/`. Workspace configuration changes select all crates.
+2. Open a PR from your fork into `ashlrai/locus:main`. Use the [PR template](./.github/PULL_REQUEST_TEMPLATE.md) to record your changes, the isolation properties they affect, and what you verified.
+3. Wait for review and a green CI Gate. Maintainers queue reviewed PRs, and CI Gate runs again on the merged tree. See [CODEOWNERS](./.github/CODEOWNERS) for paths that require code-owner review.
 
 ## Contribute with an agent
 
-Most changes to Locus are written by coding agents (Claude Code, Codex, Cursor
-and others), and a human's PR passes the same gate. This path works for both:
+Point the agent at [AGENTS.md](./AGENTS.md) and give each agent its own worktree. Use temporary `HOME` and `LOCUS_HOME` directories for smoke tests. Put verification results in the PR body and keep scratch files and logs out of the commit.
 
-1. Point the agent at [AGENTS.md](./AGENTS.md) first. It holds the isolation
-   rules, the safe local smoke and what must never be committed.
-2. Fork the repo and branch from `main`. Give each parallel agent its own
-   worktree (`git worktree add ../locus-<topic> -b <topic>`) so agents never
-   share a working tree.
-3. Smoke-test with a throwaway `LOCUS_HOME` (see [Test](#test)); never point
-   tests at your real `~/.locus`.
-4. Before pushing, run the local merge gate:
-
-   ```bash
-   git fetch origin && node scripts/fast-check.mjs
-   # macOS and Linux can also run: bash scripts/fast-check.sh
-   ```
-
-   It runs `cargo fmt --check`, then clippy `-D warnings` for the crates your
-   change touches relative to `origin/main` (the whole workspace when
-   `Cargo.toml`, `Cargo.lock`, `.cargo/` or the toolchain changes). The shell
-   script skips `cargo test` unless you set `LOCUS_FAST_CHECK_TESTS=1`; the
-   Node script runs it. Hosted CI runs the affected `cargo test` on Ubuntu. It maps only paths under `crates/`, so a change confined to
-   `tests/integration/` (a `locus-cli` test target) reports no changed
-   crates; run `cargo test -p locus-cli --test phantom_locus` for it. On a
-   fork, keep your `origin/main` in sync with upstream first. CI runs clippy
-   on the whole workspace, so if you change a `locus-core` API, also run
-   `cargo clippy --workspace --all-targets -- -D warnings`.
-5. For docs changes, run the [docs checks](#test). CI also runs
-   `node apps/web/discoverability.mjs --check`, which fails when `llms.txt`,
-   `llms-full.txt`, `apps/web/public/*` or the `disc:` regions of
-   `apps/web/public/index.html` are stale. They are built from `AGENTS.md`;
-   the README H1, tagline, `##` headings and "Install options" commands;
-   every `docs/*.md` file and its H1-H3 headings; the `SECURITY.md` contact;
-   the version (`Cargo.toml`, `CHANGELOG.md`, `apps/web/package.json`) and
-   the published version (`scripts/freshness/published.json`); the top-level
-   `locus` subcommands; the MCP control tool names; and the `*.html` pages in
-   `apps/web/public`. If you touched any of these, run
-   `node apps/web/discoverability.mjs` and commit its output. The full map is
-   in [apps/web/README.md](./apps/web/README.md#agent-discoverability).
-6. Open the PR with the [template](./.github/PULL_REQUEST_TEMPLATE.md) and
-   state which isolation property changes, or "none". Put the agent's
-   evidence (what it checked, test counts) in the PR body, and keep its
-   scratch files (task plans, run notes, job logs) out of the commit.
+For changes to the README headings, documentation index, CLI or MCP catalog, run `node apps/web/discoverability.mjs --check`. Regenerate stale files by running it without `--check`. The [generator inputs and outputs](./apps/web/README.md#agent-discoverability) are documented with the site.
 
 **What CI requires.** The one required check is **CI Gate**
 ([`ci.yml`](./.github/workflows/ci.yml)). On a PR and in the merge queue it
-needs: fmt and workspace clippy `-D warnings` plus the installer
-target-selection test; the [wrapper checks](#wrapper-checks) (npm wrapper
-tests, release-version agreement, discoverability `--check`, public-site
-`node --test apps/web`, installer download/checksum/extract tests, crypto
+needs: fmt and workspace clippy `-D warnings`, local merge gate and installer
+target-selection tests, the [wrapper checks](#wrapper-checks) (npm wrapper
+tests, release-version agreement, license notices, contributor links, discoverability `--check`, public-site
+`node --test apps/web/*.test.mjs`, installer download/checksum/extract tests, crypto
 policy and the Homebrew formula syntax); the sandbox tests (run only when
 `locus-core`, `.cargo/`, Cargo files, the toolchain or `ci.yml` change); and
 two diff secret scans (Gitleaks and secret-shape). The fast job also runs
@@ -114,12 +55,6 @@ the source install when the latest release ships no archive for that OS. The
 path rules live in `scripts/ci/os-path-gate.mjs`. Third-party actions in the
 workflows are pinned to full commit SHAs, and Dependabot opens one grouped
 weekly PR to keep those pins current.
-
-**Merging.** PRs land through the merge queue, which reruns CI Gate on the
-merged tree. A maintainer queues reviewed PRs; collaborators with write access
-can arm it with `gh pr merge --auto`. Paths listed in
-[`.github/CODEOWNERS`](./.github/CODEOWNERS) (workflows and files that make
-keyed or network requests) also need a code-owner review.
 
 ## Prerequisites
 
@@ -188,11 +123,6 @@ On macOS with commit `7233ae79ceff`, Cargo 1.95.0 and rustc 1.95.0, the then-doc
 
 ## Test
 
-```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-cargo test --workspace
-```
-
 ### Minimum supported Rust version
 
 The workspace declares Rust 1.89 as its minimum supported Rust version (MSRV).
@@ -209,27 +139,20 @@ when changing platform-specific code or dependencies. If the minimum must rise,
 update the workspace declaration, installation documentation and npm fallback
 messages together. The Rust-version tests check those surfaces for agreement.
 
-Isolation and adapter behavior live primarily in `locus-core` unit tests. Prefer `LOCUS_HOME` for any local smoke tests so you do not touch `~/.locus`. From the repo root, this uses the debug binaries you just built rather than any installed `locus`:
+Replay the README quickstart against the checkout's debug binary on macOS or
+Linux. The script uses a temporary home and runs the commands in one shell so
+the authority broker stays alive throughout the smoke test.
 
 ```bash
-cargo build --workspace
-export LOCUS_HOME=/tmp/locus-dev PATH="$PWD/target/debug:$PATH"
-locus init --with-samples
-eval "$(locus hook bash)"   # exports LOCUS_CONTROL_CAPABILITY, which pin needs
-locus pin personal
-locus whoami
+cargo build --locked -p locus-cli
+bash scripts/check-readme-quickstart.sh
 ```
-
-Run it as one script in one shell: the pin's authority broker belongs to the
-shell that pinned and stops with it. In a later shell, from the repo root,
-repeat the `export` and `eval` lines, then `locus enter personal`. Only if
-enter is refused (expired pin, bad seal), run `locus leave --force` first.
 
 Docs checks (Node 18+, no dependencies):
 
 ```bash
-node scripts/check-readme-links.mjs README.md docs/*.md  # README and docs links and anchors resolve
-node --test scripts/check-readme-links.test.mjs
+node scripts/check-readme-links.mjs README.md CONTRIBUTING.md docs/*.md
+node --test scripts/check-readme-links.test.mjs scripts/package-license.test.mjs
 bash scripts/check-support-links.sh   # every relative link in SUPPORT.md resolves
 node --test scripts/check-support-links.test.mjs
 node scripts/freshness/check.mjs      # generated release blocks are in sync
@@ -251,7 +174,7 @@ installers, version carriers, crypto code or the Homebrew formula:
 ```bash
 node --check npm/install.js && node --check npm/bin/locus.js  # wrapper syntax
 node --check npm-mcp/install.js && node --check npm-mcp/bin/locus-mcp.js
-node --test npm/test                       # npm wrapper tests
+node --test npm/test/*.test.js             # npm wrapper tests
 node scripts/release-version.mjs check     # every version carrier agrees
 node --test scripts/release-version.test.mjs scripts/ci/release-workflow.test.mjs
 node --test scripts/install-extract.test.mjs scripts/install-checksum.test.mjs scripts/install-download.test.mjs
@@ -271,11 +194,12 @@ cargo test -p locus-core --lib --locked sandbox
 
 ## Lint and format
 
-CI enforces these on every PR:
+Run the compiler check and the same formatting and Clippy checks CI uses:
 
 ```bash
+cargo check --locked --workspace --all-targets
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
 Auto-fix format:
@@ -330,13 +254,7 @@ Short checklist:
 
 ## Pull requests
 
-1. Branch from `main`.
-2. Keep PRs focused (one adapter, one CLI surface, one isolation fix).
-3. Ensure `fmt`, `clippy -D warnings`, and `cargo test` pass; `node scripts/fast-check.mjs` runs the cheap gates (`bash scripts/fast-check.sh` on macOS and Linux; see [Contribute with an agent](#contribute-with-an-agent)).
-4. Describe **what isolation property** changes (or does not).
-5. Link related `DESIGN.md` sections when changing security-sensitive code.
-6. Conflict in a high-churn path? `CHANGELOG.md` unions itself via `.gitattributes`; `node scripts/resolve-merge-conflicts.mjs --continue` deterministically resolves `CLAUDE.md`/`README.md` and regenerates `Cargo.lock`/`bun.lock`/`package-lock.json`. Never hand-merge lockfiles. See [docs/conflict-drivers.md](./docs/conflict-drivers.md).
-7. Several branches queued against a moving `main`? `node scripts/queue-recut-plan.mjs origin/main BRANCH...` prints read-only JSON marking each branch `clean`, `stale` (recut) or `conflicting` (resolve first). Fetch first; it never edits branches or bypasses required checks. See [scripts/queue-recut-plan.md](./scripts/queue-recut-plan.md).
+See the [pull request flow](#pull-request-flow) for submission and review. If your PR develops conflicts, use the [merge conflict tools](./docs/conflict-drivers.md) for generated files and lockfiles. The [queue recut planner](./scripts/queue-recut-plan.md) can show which stacked branches need updating.
 
 ## Reporting security issues
 

@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// Cross-platform local merge gate. Same checks as scripts/fast-check.sh.
+// Cross-platform local merge gate. scripts/fast-check.sh invokes this file.
 // Git path lists use "/", including on Windows.
 //
 //   node scripts/fast-check.mjs
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,18 +18,13 @@ function finish(code) {
   process.exit(code);
 }
 
-function run(command, args) {
-  return spawnSync(command, args, { cwd: root, encoding: 'utf8', env: process.env });
-}
-
 function step(label, command, args) {
-  const result = run(command, args);
+  const result = spawnSync(command, args, { cwd: root, stdio: 'inherit' });
   if (result.status === 0) {
     console.log(`PASS ${label}`);
     return;
   }
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) console.error(result.error.message);
   console.log(`FAIL ${label}`);
   finish(result.status || 1);
 }
@@ -49,7 +43,8 @@ export function affectedPackages(paths, crateNames) {
   const packages = [];
   for (const path of normalized) {
     for (const name of crateNames) {
-      if (path === `crates/${name}` || path.startsWith(`crates/${name}/`)) {
+      if (path === `crates/${name}` || path.startsWith(`crates/${name}/`) ||
+          (name === 'locus-cli' && path.startsWith('tests/integration/'))) {
         if (!packages.includes(name)) packages.push(name);
       }
     }

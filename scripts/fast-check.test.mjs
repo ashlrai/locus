@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { affectedPackages } from './fast-check.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'locus-fast-check-'));
@@ -22,6 +23,7 @@ function fixture(t) {
   }
   copyFileSync(new URL('../rust-toolchain.toml', import.meta.url), join(root, 'rust-toolchain.toml'));
   mkdirSync(join(root, 'scripts'));
+  copyFileSync(new URL('./fast-check.mjs', import.meta.url), join(root, 'scripts/fast-check.mjs'));
   copyFileSync(new URL('./fast-check.sh', import.meta.url), join(root, 'scripts/fast-check.sh'));
   writeFileSync(join(root, '.gitignore'), '/home/\n/target/\n');
   writeFileSync(join(root, 'Cargo.toml'), '[workspace]\nmembers = ["crates/alpha", "crates/beta"]\nresolver = "2"\n');
@@ -89,4 +91,11 @@ test('missing origin/main fails closed', (t) => {
   const result = check();
   assert.equal(result.status, 1);
   assert.match(result.stdout, /FAIL changed-crates\nTotal: \d+s/);
+});
+
+test('integration tests outside crates belong to locus-cli', () => {
+  assert.deepEqual(
+    affectedPackages(['tests/integration/phantom_locus.rs'], ['locus-core', 'locus-cli', 'locus-mcp']),
+    ['-p', 'locus-cli'],
+  );
 });
