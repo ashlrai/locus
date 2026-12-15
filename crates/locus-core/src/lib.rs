@@ -29,6 +29,7 @@ pub mod engagement;
 pub mod error;
 pub mod events;
 pub mod forensics;
+pub mod fs_atomic;
 pub mod gateway;
 pub mod graph;
 pub mod http_sessions;
@@ -122,7 +123,8 @@ pub use config::{
 pub use credential::{
     collect_unresolved_phm_refs, credential_metadata, inject_keys_for_provider,
     migrate_legacy_phantom_ref, phantom_on_path, resolve, resolve_binding_secrets,
-    CredentialMetadata, CredentialRef, CredentialResolutionIssue, ResolvedBindingSecrets,
+    safe_provider_label, CredentialMetadata, CredentialRef, CredentialResolutionIssue,
+    ResolvedBindingSecrets,
 };
 pub use doctor::{
     build_doctor_report, control_capability_findings, count_near_misses,

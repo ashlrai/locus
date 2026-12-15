@@ -1928,30 +1928,12 @@ impl Store {
             std::process::id()
         ));
         let _ = fs::remove_file(&tmp);
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
         // 0600 at creation: the session (control seal) is never readable by
         // others, not even between open and a later chmod.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let written = opts
-            .open(&tmp)
-            .and_then(|mut f| {
-                use std::io::Write;
-                f.write_all(serde_json::to_string_pretty(session)?.as_bytes())?;
-                f.sync_all()
-            })
-            .and_then(|()| fs::rename(&tmp, path));
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
+        let bytes = serde_json::to_vec_pretty(session)?;
+        crate::fs_atomic::write_private_atomic(&tmp, path, &bytes)?;
         // Make the rename itself durable.
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        crate::fs_atomic::sync_dir(parent)?;
         Ok(())
     }
 
@@ -3844,7 +3826,7 @@ pub struct RuntimeDrift {
     pub binding_id_match: bool,
     pub tenant_match: bool,
     /// True when binding fingerprint (providers/scopes) still matches pin time.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::config::default_true")]
     pub providers_match: bool,
     /// Session has been frozen after detected drift.
     #[serde(default)]
@@ -3994,10 +3976,6 @@ pub struct ForceLeaveOutcome {
     /// (e.g. `invalid_seal`, `anchor_unavailable`, `unreadable_session`);
     /// empty when the session was healthy.
     pub diagnosis: Vec<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// All-false baseline drift record (shared by active + per-session paths).

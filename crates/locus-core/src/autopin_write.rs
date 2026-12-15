@@ -44,13 +44,7 @@ pub(crate) fn read_locus_toml_nofollow(file: &Path) -> Result<Option<(String, fs
 
 /// Atomically set `default_binding` in a `.locus.toml`, keeping other keys.
 pub(crate) fn write_default_binding(file: &Path, binding: &Binding) -> Result<()> {
-    write_default_binding_with_sync(file, binding, |dir| {
-        #[cfg(unix)]
-        fs::File::open(dir)?.sync_all()?;
-        #[cfg(not(unix))]
-        let _ = dir;
-        Ok(())
-    })
+    write_default_binding_with_sync(file, binding, crate::fs_atomic::sync_dir)
 }
 
 pub(crate) fn write_default_binding_with_sync(
