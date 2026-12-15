@@ -14,7 +14,7 @@ the code.
 
 ## Inspected help
 
-Binary: `locus 0.6.0` (`cargo build -p locus-cli` in this checkout). Method:
+Binary: `locus 0.7.2` (`cargo build -p locus-cli` in this checkout). Method:
 run `locus <form> --help` for every command form in the tree and record
 whether the output contains a `--dry-run` option line.
 

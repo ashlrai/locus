@@ -54,8 +54,8 @@ locus fleet-outcomes
 Read `session_ok` from `fleet-feed` and `exec_ready` from `fleet-preflight`;
 exit zero only means an observation was emitted. `fleet-preflight` checks local
 GitHub CLI launch prerequisites and does not contact GitHub. Its `human_command`
-can name a binding. `fleet-outcomes` requires 0.7.2 or a checkout containing that
-command; the published 0.7.0 packages lack it.
+can name a binding. `fleet-outcomes` was added in 0.7.2; older 0.7.0 packages
+lack it.
 
 For incremental denial polling, pass the previous result's `next_cursor` as
 `locus fleet-denials --cursor <N>` and continue while `has_more` is true. Restart

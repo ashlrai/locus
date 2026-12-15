@@ -119,7 +119,7 @@ locus quickstart                 # sample bindings, control capability, whoami, 
 eval "$(locus hook bash)"        # or zsh; exports the control capability
 locus enter personal             # pin the sample binding (human-only step)
 locus whoami
-locus exec -- env | grep LOCUS_
+locus exec --expect personal --no-resolve -- echo ok
 ```
 
 Step by step instead of `quickstart`: `locus init --with-samples`, then

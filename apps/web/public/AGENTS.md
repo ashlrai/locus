@@ -120,7 +120,7 @@ locus init --with-samples
 eval "$(locus hook bash)"        # control commands need LOCUS_CONTROL_CAPABILITY
 locus pin personal
 locus whoami
-locus exec -- env | grep LOCUS_
+locus exec --expect personal --no-resolve -- echo ok
 ```
 
 ## Layout
