@@ -40,6 +40,12 @@ test('repository SUPPORT.md is linked from the README docs table', async () => {
   assert.match(readme, /\[SUPPORT\.md\]\(\.\/SUPPORT\.md\)/);
 });
 
+test('SUPPORT.md routes usage questions to Locus Discussions and links its API', async () => {
+  const support = await readFile(SUPPORT, 'utf8');
+  assert.match(support, /\bQuestions about using Locus\b[^\n]+\]\(https:\/\/github\.com\/ashlrai\/locus\/discussions\)/);
+  assert.match(support, /\]\(https:\/\/docs\.github\.com\/en\/graphql\/guides\/using-the-graphql-api-for-discussions\)/);
+});
+
 test('SUPPORT.md names the security policy, contributing guide and code of conduct', async () => {
   const support = await readFile(SUPPORT, 'utf8');
   for (const target of ['./SECURITY.md', './CONTRIBUTING.md', './CODE_OF_CONDUCT.md']) {
