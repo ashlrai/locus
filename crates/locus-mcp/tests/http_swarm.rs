@@ -4,11 +4,11 @@
 
 use locus_core::{Binding, BindingBody, McpGrant, Policy, ProviderBinding, Scope, Store};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::{tempdir, TempDir};
@@ -30,6 +30,20 @@ struct Server {
 
 impl Server {
     fn spawn(home: &Path, graph: &Path) -> Self {
+        // A port reserved by bind-then-drop can be taken by a parallel test's
+        // server before this child binds it. A bare TCP connect would then
+        // succeed against the wrong server (which resets our requests), so
+        // readiness is the child's own "HTTP listening on <addr>" line, and a
+        // child that lost the bind race is retried on a fresh port.
+        for _ in 0..8 {
+            if let Some(server) = Self::try_spawn(home, graph) {
+                return server;
+            }
+        }
+        panic!("swarm broker could not bind a free port after 8 attempts");
+    }
+
+    fn try_spawn(home: &Path, graph: &Path) -> Option<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
@@ -48,22 +62,36 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn swarm broker");
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (tx, rx) = mpsc::channel();
+        // Keeps draining after readiness so the child never blocks on a full
+        // stderr pipe; the channel is dropped when the child's stderr closes.
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let marker = format!("HTTP listening on http://{addr}");
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                panic!("swarm broker exited before readiness: {status}");
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+                Ok(line) if line.contains(&marker) => return Some(Self { child, addr }),
+                Ok(_) => {}
+                // stderr closed: the child exited, e.g. "Address already in use".
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = child.wait();
+                    return None;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("swarm broker did not become ready");
+                    }
+                }
             }
-            if TcpStream::connect(addr).is_ok() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("swarm broker did not become ready");
-            }
-            thread::sleep(Duration::from_millis(20));
         }
-        Self { child, addr }
     }
 
     fn request(

@@ -2,10 +2,11 @@
 
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store, UpstreamSpec};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
@@ -51,26 +52,21 @@ impl HttpServer {
         Self::spawn_with_home(token, &home_owned, &[])
     }
 
-    /// `free_port` releases the port before the child binds, so a parallel test
-    /// can take it first. Retry on a bind collision with a fresh port.
+    /// `free_port` releases the port before the child binds, so a parallel
+    /// test can take it first. A bare TCP connect would then succeed against
+    /// the wrong server (which resets our requests), so readiness is the
+    /// child's own "HTTP listening on <addr>" line, and a child that lost
+    /// the bind race is retried on a fresh port.
     fn spawn_with_home(token: &str, home: &std::path::Path, extra_env: &[(&str, &str)]) -> Self {
-        let mut attempts = 0;
-        loop {
-            match Self::try_spawn(token, home, extra_env) {
-                Ok(server) => return server,
-                Err(err) if err.contains("Address already in use") && attempts < 5 => {
-                    attempts += 1;
-                }
-                Err(err) => panic!("{err}"),
+        for _ in 0..8 {
+            if let Some(server) = Self::try_spawn(token, home, extra_env) {
+                return server;
             }
         }
+        panic!("HTTP server could not bind a free port after 8 attempts");
     }
 
-    fn try_spawn(
-        token: &str,
-        home: &std::path::Path,
-        extra_env: &[(&str, &str)],
-    ) -> Result<Self, String> {
+    fn try_spawn(token: &str, home: &std::path::Path, extra_env: &[(&str, &str)]) -> Option<Self> {
         let port = free_port();
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let mut command = Command::new(mcp_bin());
@@ -99,45 +95,42 @@ impl HttpServer {
             command.env(key, value);
         }
         let mut child = command.spawn().expect("spawn locus-mcp --http");
-
-        // Wait until /health responds or timeout.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let stderr = child.stderr.take().expect("piped stderr");
+        let (tx, rx) = mpsc::channel();
+        // Keeps draining after readiness so the child never blocks on a full
+        // stderr pipe; the channel is dropped when the child's stderr closes.
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let marker = format!("HTTP listening on http://{addr}");
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if Instant::now() > deadline {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = e.read_to_string(&mut err);
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left.min(Duration::from_millis(100))) {
+                Ok(line) if line.contains(&marker) => {
+                    return Some(Self {
+                        child,
+                        addr,
+                        token: token.to_string(),
+                    });
                 }
-                let _ = child.kill();
-                panic!("HTTP server did not become ready: {err}");
-            }
-            if let Ok(mut stream) = TcpStream::connect(addr) {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                let _ = stream.write_all(
-                    b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                );
-                let mut buf = String::new();
-                let _ = stream.read_to_string(&mut buf);
-                if buf.contains("200") && buf.contains("\"ok\"") {
-                    break;
+                Ok(_) => {}
+                // stderr closed: the child exited, e.g. "Address already in use".
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = child.wait();
+                    return None;
                 }
-            }
-            thread::sleep(Duration::from_millis(50));
-            // Child still alive?
-            if let Ok(Some(status)) = child.try_wait() {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = e.read_to_string(&mut err);
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        panic!("HTTP server did not become ready");
+                    }
                 }
-                return Err(format!("locus-mcp exited early {status}: {err}"));
             }
         }
-
-        Ok(Self {
-            child,
-            addr,
-            token: token.to_string(),
-        })
     }
 
     fn request(
