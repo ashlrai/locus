@@ -31,6 +31,102 @@ workspace="$(cat "$fixture/workspace-path")"
 [[ ! -e "$workspace" && ! -L "$workspace" && -f "$root/keep" && -d "$root" ]]
 printf 'ok: custom TMPDIR workspace is created and cleaned on exit\n'
 
+# Run the production section-2d rehearsal offline in isolation. The extracted
+# block must allocate the workspace beneath its spaced TMPDIR as one mktemp
+# argument, run the setup command inside that exact directory, and clean the
+# workspace before the block returns.
+workspace_block="$fixture/workspace-section.sh"
+workspace_defs="$fixture/workspace-defs.sh"
+block_begin="$(grep -n '^log "2d\. workspace creation honors a space-containing TMPDIR"' "$script_dir/e2e.sh" | head -1 | cut -d: -f1)"
+[[ -n "$block_begin" ]] || { echo 'FAIL: section 2d start not found in e2e.sh' >&2; exit 1; }
+block_ok="$(grep -n '^ok "workspace creation succeeds beneath a TMPDIR containing spaces"' "$script_dir/e2e.sh" | head -1 | cut -d: -f1)"
+[[ -n "$block_ok" && "$block_ok" -gt "$block_begin" ]] \
+  || { echo 'FAIL: section 2d success marker not found in e2e.sh' >&2; exit 1; }
+sed -n "${block_begin},${block_ok}p" "$script_dir/e2e.sh" >"$workspace_block"
+for name in e2e_cleanup create_workspace; do
+  sed -n "/^${name}() {/,/^}/p" "$script_dir/e2e.sh" >>"$workspace_defs"
+done
+(
+  test_dir="$fixture/workspace-setup"
+  mkdir -p "$test_dir/home"
+
+  cat >"$test_dir/prelude.sh" <<'PRELUDE'
+set -euo pipefail
+log() { :; }
+ok() { printf 'ok %s\n' "$*" >>"$TEST_DIR/ok-log"; }
+die() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
+mktemp() {
+  local created
+  created="$(command mktemp "$@")" || return
+  case "${2:-}" in
+    */locus-ws.XXXXXX)
+      printf '%s' "$#" >"$TEST_DIR/workspace-mktemp-argc"
+      printf '%s' "${2:-}" >"$TEST_DIR/workspace-mktemp-template"
+      printf '%s' "$created" >"$TEST_DIR/workspace-created"
+      ;;
+  esac
+  printf '%s\n' "$created"
+}
+PRELUDE
+  cat >"$test_dir/app" <<'APP'
+#!/usr/bin/env bash
+case "$1" in
+  init)
+    printf 'stub init\n' >"$LOCUS_HOME/init-stamp"
+    exit 0
+    ;;
+  workspace)
+    pwd -P >"$TEST_DIR/workspace-pwd"
+    printf '%s' "$#" >"$TEST_DIR/workspace-setup-argc"
+    printf '%s\n' "$@" >"$TEST_DIR/workspace-setup-argv"
+    printf '# stub workspace config\n' > .locus.toml
+    exit 0
+    ;;
+esac
+printf 'unexpected Locus command: %s\n' "$*" >&2
+exit 91
+APP
+  chmod +x "$test_dir/app"
+
+  status=0
+  env TMPDIR="$root" LOCUS_HOME="$fixture/home" LOCUS_BIN="$test_dir/app" MCP_BIN="$test_dir/app" \
+    TEST_DIR="$test_dir" PRELUDE="$test_dir/prelude.sh" WORKSPACE_DEFS="$workspace_defs" \
+    WORKSPACE_BLOCK="$workspace_block" \
+    bash -c 'source "$PRELUDE"; source "$WORKSPACE_DEFS"; source "$WORKSPACE_BLOCK"' \
+    >"$test_dir/stdout" 2>"$test_dir/stderr" || status=$?
+  [[ "$status" -eq 0 ]] || {
+    echo 'workspace setup rehearsal did not exit successfully' >&2
+    cat "$test_dir/stderr" >&2 || true
+    exit 1
+  }
+
+  canonicalize_path() {
+    printf '%s' "$1" | sed -e 's#^/private##' -e 's#//*#/#g'
+  }
+  workspace="$(cat "$test_dir/workspace-created")"
+  template="$(cat "$test_dir/workspace-mktemp-template")"
+  observed_pwd="$(cat "$test_dir/workspace-pwd")"
+  [[ "$(cat "$test_dir/workspace-mktemp-argc")" == 2 ]] \
+    || { echo 'workspace mktemp did not receive exactly -d and one template argument' >&2; exit 1; }
+  [[ "$workspace" == *" "* ]] || { echo 'workspace path lost its spaces during setup' >&2; exit 1; }
+  [[ "$(cat "$test_dir/workspace-setup-argc")" == 5 ]] \
+    || { echo 'workspace setup command received unexpected arguments' >&2; exit 1; }
+  grep -Fxq 'workspace' "$test_dir/workspace-setup-argv" \
+    || { echo 'workspace setup command was not observed' >&2; exit 1; }
+  grep -Fxq -- '--default' "$test_dir/workspace-setup-argv" \
+    || { echo 'workspace setup command lost --default' >&2; exit 1; }
+  grep -Fxq -- '--allow' "$test_dir/workspace-setup-argv" \
+    || { echo 'workspace setup command lost --allow' >&2; exit 1; }
+  [[ "${workspace%/*}/locus-ws.XXXXXX" == "$template" ]] \
+    || { echo 'workspace template did not stay a single spaced argument' >&2; exit 1; }
+  [[ "$(canonicalize_path "$observed_pwd")" == "$(canonicalize_path "$workspace")" ]] \
+    || { echo 'workspace setup did not run inside the allocated workspace path' >&2; exit 1; }
+  [[ ! -e "$workspace" && ! -L "$workspace" ]] || { echo 'workspace survived setup cleanup' >&2; exit 1; }
+  grep -Fxq 'ok workspace creation succeeds beneath a TMPDIR containing spaces' "$test_dir/ok-log" \
+    || { echo 'section 2d success marker was not reached' >&2; exit 1; }
+)
+printf 'ok: workspace setup under spaced TMPDIR keeps one path argument and cleans up\n'
+
 # Exercise every suite allocator together under a spaced root, and verify the
 # shared exit trap removes each allocation without removing the caller's root.
 for expected_status in 0 42; do
