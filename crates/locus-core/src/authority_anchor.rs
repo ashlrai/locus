@@ -2894,6 +2894,17 @@ mod tests {
     /// now starts a broker, which runs every usual check.
     #[test]
     fn start_after_exiting_lock_holder_does_not_wait_out_the_timeout() {
+        // The start timeout is pinned to its 120s ceiling in a child process
+        // (no shared env mutation), so the elapsed bound below is independent
+        // of host load: a regression that waits out the timeout takes 120s,
+        // while a loaded host only slows the real broker start.
+        if !crate::test_support::run_in_isolated_process_with_env(
+            module_path!(),
+            "start_after_exiting_lock_holder_does_not_wait_out_the_timeout",
+            &[(BROKER_START_TIMEOUT_ENV, "120000")],
+        ) {
+            return;
+        }
         let dir = tempdir().unwrap();
         fs::create_dir_all(runtime_dir(dir.path())).unwrap();
         let held = open_singleton_lock(&broker_lock_path(dir.path())).unwrap();
@@ -2909,15 +2920,8 @@ mod tests {
         release.join().unwrap();
         let endpoint = endpoint.expect("broker must start once the lock frees up");
         ping(dir.path(), &endpoint, &auth()).unwrap();
-        // The bound proves the start did not wait out the broker timeout
-        // (15s under test, 120s under coverage). Instrumented hashing of a
-        // large test binary can cost seconds by itself, so coverage gets
-        // headroom while still catching a full-timeout wait.
-        let bound = if cfg!(coverage) {
-            Duration::from_secs(30)
-        } else {
-            Duration::from_secs(5)
-        };
+        // Well under the 120s timeout, well over any loaded-host start cost.
+        let bound = Duration::from_secs(60);
         assert!(
             elapsed < bound,
             "start waited {elapsed:?} for an endpoint that could not appear"
