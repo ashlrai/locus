@@ -18,6 +18,7 @@ const DOCS: &[&str] = &[
     "CLAUDE.md",
     "AGENTS.md",
     "README.md",
+    "SUPPORT.md",
     "CONTRIBUTING.md",
     "docs/mcp.md",
     "docs/onboarding.md",
@@ -439,7 +440,12 @@ fn documented_clients(doc: &str, prefix: &str) -> Vec<(usize, String)> {
 
 #[test]
 fn docs_mcp_setup_clients_match_the_cli() {
-    let doc = read_doc("docs/mcp.md");
+    let docs = [
+        ("docs/mcp.md", read_doc("docs/mcp.md")),
+        ("README.md", read_doc("README.md")),
+        ("docs/copy-paste.md", read_doc("docs/copy-paste.md")),
+        ("SUPPORT.md", read_doc("SUPPORT.md")),
+    ];
     for (prefix, args) in [
         ("locus setup", &["setup", "--client", "not-a-client"][..]),
         (
@@ -449,20 +455,22 @@ fn docs_mcp_setup_clients_match_the_cli() {
     ] {
         let accepted = accepted_clients(args);
         assert!(accepted.contains("claude"), "parsed {accepted:?}");
-        let documented = documented_clients(&doc, prefix);
-        for (n, c) in &documented {
-            assert!(
-                accepted.contains(c),
-                "docs/mcp.md:{n}: `{prefix} --client {c}` is refused by the CLI (accepts {accepted:?})"
-            );
-        }
-        if prefix == "locus setup" {
-            let named: BTreeSet<String> = documented.into_iter().map(|(_, c)| c).collect();
-            let missing: Vec<&String> = accepted.difference(&named).collect();
-            assert!(
-                missing.is_empty(),
-                "docs/mcp.md: no `locus setup --client <c>` example for accepted clients {missing:?}"
-            );
+        for (name, doc) in &docs {
+            let documented = documented_clients(doc, prefix);
+            for (n, c) in &documented {
+                assert!(
+                    accepted.contains(c),
+                    "{name}:{n}: `{prefix} --client {c}` is refused by the CLI (accepts {accepted:?})"
+                );
+            }
+            if prefix == "locus setup" && *name == "docs/mcp.md" {
+                let named: BTreeSet<String> = documented.into_iter().map(|(_, c)| c).collect();
+                let missing: Vec<&String> = accepted.difference(&named).collect();
+                assert!(
+                    missing.is_empty(),
+                    "docs/mcp.md: no `locus setup --client <c>` example for accepted clients {missing:?}"
+                );
+            }
         }
     }
 }
