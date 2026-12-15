@@ -122,6 +122,7 @@ jobs:
           node scripts/release-version.mjs check
           # Keep generated agent indexes aligned with the current source docs.
           node apps/web/discoverability.mjs --check
+          node --test scripts/check-support-links.test.mjs
           # Exercise the dependency-free public-site contract in the required gate.
           node --test apps/web
           node --test scripts/install-extract.test.mjs
