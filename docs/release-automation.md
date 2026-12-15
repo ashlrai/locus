@@ -55,7 +55,7 @@ installed. It needs, in this order:
 
 A manual `v*` tag still needs a green **full-suite** `workflow_dispatch` CI run
 on the sha. An automatic release accepts the **merge queue's CI Gate run** on
-the sha instead (the full suite runs 6 AM / 6 PM ET and is not per-merge). If
+the sha instead (the full suite runs once a day at 10:00 UTC, 06:00 ET, and is not per-merge). If
 that is too weak, require a dispatch run for both paths by deleting
 `merge_group` from `events=` in the `plan` job.
 
