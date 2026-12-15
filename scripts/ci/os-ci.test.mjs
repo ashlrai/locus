@@ -6,7 +6,7 @@ import test from "node:test";
 import { firstFailure } from "./fail-report.mjs";
 import { parseSha256Sidecar, releaseFromApiBody, releaseShipsArchive, sha256File, verifyBeforeExecute } from "./install-smoke.mjs";
 import { gateProblems } from "./os-gate.mjs";
-import { cargoVerbs, selectPackages } from "./os-cargo.mjs";
+import { cargoArgs, cargoVerbs, selectPackages } from "./os-cargo.mjs";
 import { isInstallerPath, isPlatformPath, plan } from "./os-path-gate.mjs";
 
 test("docs-only diffs skip windows and macos", () => {
@@ -97,6 +97,18 @@ test("macOS skips cargo test and ubuntu runs only test", () => {
   assert.deepEqual(cargoVerbs("test"), ["test"]);
   assert.deepEqual(cargoVerbs(""), ["check", "build", "test"]);
   assert.throws(() => cargoVerbs("bench"), /unknown cargo verb/);
+});
+
+test("the affected test command uses Cargo's default fail-fast behavior", () => {
+  const packages = ["locus-cli", "locus-core", "locus-mcp"];
+  const metadata = { packages: packages.map((name) => ({ name })) };
+  assert.deepEqual(cargoArgs("test", ["locus-cli", "locus-mcp"], metadata), [
+    "test", "-p", "locus-cli", "-p", "locus-mcp", "--locked",
+  ]);
+  assert.deepEqual(cargoArgs("test", packages, metadata), ["test", "--workspace", "--locked"]);
+  for (const verb of ["check", "build"]) {
+    assert.deepEqual(cargoArgs(verb, packages, metadata), [verb, "--workspace", "--locked", "--all-targets"]);
+  }
 });
 
 test("affected crates follow the diff and include dependents", () => {
