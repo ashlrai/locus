@@ -8,7 +8,62 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const source = readFileSync(join(root, 'scripts', 'e2e.sh'), 'utf8');
+const e2e = join(root, 'scripts', 'e2e.sh');
+const source = readFileSync(e2e, 'utf8');
+
+test('e2e.sh stops before security checks when its first security home allocation fails', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-startup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scratch = join(dir, 'scratch with spaces');
+  const inheritedHome = join(dir, 'inherited locus home');
+  const calls = join(dir, 'calls');
+  const hook = join(dir, 'hook');
+  const stub = join(dir, 'locus-stub');
+  mkdirSync(scratch);
+  mkdirSync(inheritedHome);
+  writeFileSync(join(inheritedHome, 'keep'), 'inherited');
+  writeFileSync(stub, `#!/bin/bash
+# Section 2h needs a populated home before the security rehearsal.
+if [[ ! -e "$CALLS" && "$*" == init && "$LOCUS_HOME" == "$TMPDIR"/locus-e2e.* ]]; then
+  touch "$LOCUS_HOME/init-stamp"
+  exit $?
+fi
+printf 'unexpected locus call\\n' >> "$CALLS"
+exit 74
+`, { mode: 0o755 });
+  // Fail inside the first security rehearsal. Any later allocation or CLI
+  // call is observable even if the script eventually fails for another reason.
+  writeFileSync(hook, `cargo() { :; }
+mktemp() {
+  if [[ -e "$CALLS" ]]; then
+    printf 'unexpected allocation\\n' >> "$CALLS"
+  elif [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-security-e2e.XXXXXX" ]]; then
+    printf 'security home allocation failed\\n' > "$CALLS"
+    return 73
+  fi
+  command mktemp "$@"
+}
+`);
+
+  const result = spawnSync('/bin/bash', [e2e], {
+    env: {
+      PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: scratch, LOCUS_HOME: inheritedHome,
+      BASH_ENV: hook, CALLS: calls, LOCUS_BIN: stub, MCP_BIN: stub,
+    },
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.notEqual(result.status, 0, 'the allocation failure must fail the suite');
+  assert.ok(existsSync(calls), 'the stubbed security-home allocation must be reached');
+  assert.equal(readFileSync(calls, 'utf8'), 'security home allocation failed\n',
+    'the failure must prevent further allocations and all security commands');
+  assert.match(result.stderr, /FAIL failed to create security home\s*$/m);
+  assert.deepEqual(readdirSync(scratch), [], 'exit cleanup must remove the suite home');
+  assert.deepEqual(readdirSync(inheritedHome), ['keep']);
+  assert.equal(readFileSync(join(inheritedHome, 'keep'), 'utf8'), 'inherited');
+});
 
 // Use the suite's setup, cleanup, and section 24 probes. The recording mktemp
 // delegates to the real allocator and the locus binary is an offline fixture.
