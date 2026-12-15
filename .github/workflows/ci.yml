@@ -81,6 +81,9 @@ jobs:
         with:
           node-version: 20
 
+      - name: Local merge gate tests
+        run: node --test scripts/fast-check.test.mjs
+
       - name: Affected tests
         env:
           EVENT: ${{ github.event_name }}
@@ -117,14 +120,16 @@ jobs:
           node --check npm/bin/locus.js
           node --check npm-mcp/install.js
           node --check npm-mcp/bin/locus-mcp.js
-          node --test npm/test
+          node --test npm/test/*.test.js
           node --test scripts/release-version.test.mjs scripts/ci/release-workflow.test.mjs
           node scripts/release-version.mjs check
           # Keep generated agent indexes aligned with the current source docs.
           node apps/web/discoverability.mjs --check
           node --test scripts/check-support-links.test.mjs
+          node scripts/check-readme-links.mjs README.md CONTRIBUTING.md
+          node --test scripts/check-readme-links.test.mjs scripts/package-license.test.mjs
           # Exercise the dependency-free public-site contract in the required gate.
-          node --test apps/web
+          node --test apps/web/*.test.mjs
           node --test scripts/install-extract.test.mjs
           node --test scripts/check-crypto.test.mjs
           node --test scripts/install-checksum.test.mjs
@@ -241,7 +246,7 @@ jobs:
           node --check npm/bin/locus.js
           node --check npm-mcp/install.js
           node --check npm-mcp/bin/locus-mcp.js
-          node --test npm/test
+          node --test npm/test/*.test.js
           node --test scripts/install-extract.test.mjs
           node --test scripts/check-crypto.test.mjs
           node --test scripts/install-checksum.test.mjs

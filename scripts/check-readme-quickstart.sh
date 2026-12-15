@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# check-readme-quickstart.sh -- dry rehearsal of the README "Get started".
+# check-readme-quickstart.sh -- replay the README "Get started".
 #
-# Extracts the locus commands from the README quickstart block and replays
-# them verbatim inside a throwaway HOME (mktemp -d), in one shell, the way a
-# first-run user would. Dry mode throughout: nothing touches the real
-# ~/.locus, nothing is installed, no network or credentials are needed, and
-# the temp home is removed on exit. A stale or broken quickstart fails here
-# before it fails a new user.
+# Replays the local commands from the README quickstart block inside a
+# throwaway HOME and in one shell, the way a first-run user would.
+# The temp home is removed on exit. The replay needs only the local binary.
 #
 # Documented expectations are checked, not just exit 0: a step whose README
 # comment says "refused"/"fails" must exit nonzero, "exit N" pins the code,
@@ -29,7 +26,7 @@ README="$ROOT/README.md"
 LOCUS_BIN=""
 DRY=0
 
-usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,10 +58,9 @@ ok()   { printf '  ok  %s\n' "$*"; pass=$((pass + 1)); }
 die()  { printf '  FAIL %s\n' "$*" >&2; exit 1; }
 
 # Extract the fenced bash block under "## Get started": lines between the
-# first ```bash fence after the heading and its closing ```. Keep only lines
-# that invoke locus, including an env-prefixed smoke command, or eval the shell
-# hook (install lines are skipped), with the trailing comment kept for
-# expectation parsing.
+# first ```bash fence after the heading and its closing ```. Keep the local
+# setup, shell hook, and locus steps (skip the npm install). Keep trailing
+# comments for expectation parsing.
 extract_steps() {
   awk '
     /^## Get started/ { in_sec = 1; next }
@@ -72,7 +68,7 @@ extract_steps() {
     in_blk && /^```/       { exit }
     in_blk                 { print }
   ' "$README" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
-    | grep -E '^(locus |env LOCUS_.* locus |eval "\$\(locus )'
+    | grep -E '^(export LOCUS_HOME=|cd "\$LOCUS_HOME"|locus |env LOCUS_.* locus |eval "\$\(locus )'
 }
 
 # Do not echo inline environment assignments when reporting a step.
@@ -125,16 +121,13 @@ echo "readme quickstart check"
 echo "  binary : $LOCUS_BIN"
 echo "  readme : $README (${#STEPS[@]} steps)"
 
-# Throwaway first-run environment. HOME is redirected so the default
-# ~/.locus resolution is exercised exactly as the README documents it; any
-# ambient LOCUS_* state from the caller is scrubbed. The shell that runs the
-# steps is this script, matching the README's single-shell flow, so the pin's
-# supervised broker stays alive for whoami/exec.
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/locus-readme-qs.XXXXXX")"
+# Redirect HOME and TMPDIR so the README's mktemp creates a directory under
+# the same cleanup trap. The broker stays alive in this shell for whoami/exec.
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/locus-readme-qs.XXXXXX")" || die "could not create a throwaway home"
 trap 'rm -rf "$WORK"' EXIT
-for v in $(env | sed -n 's/^\(LOCUS_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-export HOME="$WORK/home"
-mkdir -p "$HOME" "$WORK/ws"
+for v in $(compgen -e LOCUS_); do unset "$v"; done
+export HOME="$WORK/home" TMPDIR="$WORK/tmp"
+mkdir -p "$HOME" "$TMPDIR" "$WORK/ws" || die "could not prepare the throwaway home"
 export NO_COLOR=1 PATH="$(dirname "$LOCUS_BIN"):$PATH"
 cd "$WORK/ws"
 
@@ -195,7 +188,7 @@ ok "exec --expect acme refused: exit 1, pin_mismatch, child never started"
 # commands: a plan is printed and nothing is written.
 SECOND_HOME="$WORK/second"
 mkdir -p "$SECOND_HOME"
-plan="$(HOME="$SECOND_HOME" "$LOCUS_BIN" --json --dry-run quickstart 2>&1)" \
+plan="$(unset LOCUS_HOME; HOME="$SECOND_HOME" "$LOCUS_BIN" --json --dry-run quickstart 2>&1)" \
   || die "quickstart --dry-run failed: $plan"
 grep -q '"schema": *"locus.plan.v1"' <<<"$plan" \
   || die "quickstart --dry-run printed no locus.plan.v1 plan"

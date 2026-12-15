@@ -36,36 +36,22 @@ read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS in
 
 ## Get started
 
-Five steps, about a minute. Use zsh or bash. Step 2 uses a temporary `LOCUS_HOME`, so your real `~/.locus` stays untouched. Other install routes: [Install options](#install-options).
+In a fresh Bash or zsh shell on macOS or Linux, run this block with npm 11. For older npm versions and other platforms, see [Install options](#install-options).
 
 ```bash
-# 1. Install the CLI and the MCP server.
-npm install -g locus-cli @ashlrai/locus-mcp
-
-# 2. Set up a trial home and run the first-run check.
-export LOCUS_HOME="$(mktemp -d)"        # omit this line to use ~/.locus
+npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
+# Start the trial in its own directory.
+export LOCUS_HOME="$(mktemp -d "${TMPDIR:-/tmp}/locus-trial.XXXXXX")"
+cd "$LOCUS_HOME"
 locus quickstart
-
-# 3. Load the hook, then pin personal from this shell.
-eval "$(locus hook zsh)"                # or: eval "$(locus hook bash)"
+eval "$(locus hook bash)"              # use locus hook zsh in zsh
 locus enter personal
-
-# 4. Confirm the pin, and that an allowed command runs.
 locus whoami
 locus exec --expect personal --no-resolve -- echo ok
-
-# 5. Confirm a different account is refused.
 locus exec --expect acme -- echo ok     # refused: exit 1, the child never starts
 ```
 
-npm 11 skips install scripts unless you allow them. The wrappers use `postinstall` to fetch the release binary during install. On npm 11, use the command in [Install options](#install-options). The `npm install -g` line above is enough on npm 10 and earlier.
-
-What you should see:
-
-- **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict. A `phantom_missing` WARN is expected unless you use Phantom Secrets.
-- **Step 3:** a session ID and an expiry time.
-- **Step 4:** a line that starts with the pinned alias and `tenant=personal`, then the providers, then `ok`.
-- **Step 5:** `pin_mismatch: expected binding 'acme' but 'personal' is pinned; nothing was run.` and exit code 1.
+The temporary directory holds the sample bindings and avoids workspace settings from another project. The hook loads the local control capability and `enter` starts a broker for the current shell. Confirm that `whoami` reports `personal`, the first `exec` prints `ok`, and the second exits 1 with `pin_mismatch`.
 
 ### Details
 
@@ -77,27 +63,11 @@ locus status --json
 locus doctor --json
 ```
 
-Step 4 uses `--no-resolve` because the `echo` check needs no credentials. `--no-resolve` refuses bindings whose upstreams would resolve credentials. `quickstart` does not replace bindings you already have. For real provider work, supply credentials outside the agent and replace the sample scopes. See the [sample exec walkthrough](examples/sample-exec-q8.md).
-
-What the extra steps are for:
-
-- **Control capability.** `enter`, `pin`, `leave`, and `exec` need `LOCUS_CONTROL_CAPABILITY`. `locus quickstart` mints it and saves it at `~/.locus/control_capability` (mode 0600, respects `LOCUS_HOME`). `eval "$(locus hook zsh)"` exports it and does not print it. Without it, `locus exec` stops with `LOCUS_CONTROL_CAPABILITY is required for control-plane authority`. `locus capability status` shows the posture and not the value.
-- **Broker.** The shell that pins supervises an authority broker. `locus enter personal` works after `quickstart`, including when quickstart ran in a shell that has already exited.
-- **Recovery.** If the next command says `human re-pin required` or `no current broker endpoint`, use [Recovering after the broker exits](#recovering-after-the-broker-exits).
-
-Step 3 runs `enter` after the hook so the current shell supervises the pin. A broker started by `quickstart` does not survive the process that started it.
+The first `exec` uses `--no-resolve` to run the sample without provider credentials. For real provider work, see the [sample exec walkthrough](examples/sample-exec-q8.md). If the broker exits, follow the [pin recovery steps](#recovering-after-the-broker-exits).
 
 ## For agents
 
-Install the CLI and MCP packages:
-
-```bash
-npm install -g locus-cli @ashlrai/locus-mcp
-```
-
-On npm 11, allow the install scripts or the release binary is not linked until a later run. The exact command is in [Install options](#install-options).
-
-Homebrew and Cargo are in [Install options](#install-options). npm tracks the latest release. The Homebrew tap can lag behind it, so check `locus --version` after `brew install`.
+Use [Get started](#get-started) for npm or [Install options](#install-options) for Homebrew and Cargo.
 
 Read state as JSON. The first key is `schema`. Failures on stderr use `locus.error.v1`. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
 
@@ -288,6 +258,8 @@ Checksums detect corruption, not publisher authenticity. See the
 
 One command on each system. npm 11 skips install scripts unless the packages are named, so the npm lines below include `--allow-scripts`. On npm 10 and earlier, `npm install -g locus-cli @ashlrai/locus-mcp` still runs those scripts. A platform with no release archive (Linux arm64, Windows arm64, and Windows x64 on releases cut before the Windows zip shipped) builds from source with Cargo on first use. That missing archive does not abort `npm install`.
 
+The Bash installer uses the published `locus-<target>.tar.gz` archive for macOS Apple Silicon and Intel and for Linux x86_64 with glibc. It requires the matching `.sha256` sidecar and stops before installation if the checksum is missing or mismatched. Check the [installer platform matrix](./docs/installer-platform-matrix.md) for prerequisites and use the [source install](#install-from-source) if your release or platform has no matching archive.
+
 ### macOS
 
 ```bash
@@ -331,27 +303,6 @@ The same npm command is what that script runs:
 ```powershell
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
-
-### Proposed shell installer
-
-[Issue #169](https://github.com/ashlrai/locus/issues/169) proposes a
-one-command installation path for machines without npm or Rust. The repository
-contains an [installer implementation](./scripts/install.sh), but this proposal
-does not establish that a published one-command installation path or matching
-assets are available for every release. Use the current options above or the
-source install below in the meantime.
-
-The intended installer selects a platform-specific `locus-<target>.tar.gz`
-release archive and its required `.sha256` sidecar, verifies the archive, and
-installs both `locus` and `locus-mcp`. Missing or mismatched checksums must stop
-installation before binaries are replaced; checksums detect corruption but are
-not publisher signatures. The implementation targets macOS Apple Silicon and
-Intel, and Linux x86_64 with glibc. On unsupported platforms, including Linux
-ARM, try a source install. It requires Bash, curl, tar, and `sha256sum` or `shasum`;
-its default destination is `~/.local/bin`, without sudo or shell profile edits.
-Users must add the destination to their `PATH` themselves.
-See the [installer platform matrix](./docs/installer-platform-matrix.md) for
-prerequisites, evidence limits, and unresolved platform decisions.
 
 ### Install from source
 
@@ -551,21 +502,7 @@ For a local preview of the landing page, see the [website source and setup instr
 
 ## Development
 
-```bash
-export PATH="$HOME/.cargo/bin:$PATH"
-git fetch origin && node scripts/fast-check.mjs  # local merge gate: fmt, then clippy and tests for changed crates
-cargo test --workspace
-cargo build --release
-./target/release/locus --help
-```
-
-```bash
-./scripts/e2e.sh                       # end-to-end shell tests against target/release, in temp homes
-./scripts/check-readme-quickstart.sh   # replays "Get started" in a throwaway HOME
-node scripts/check-readme-links.mjs    # README links and anchors resolve
-```
-
-The required PR check is CI Gate; [CONTRIBUTING.md](./CONTRIBUTING.md#contribute-with-an-agent) lists what it runs and the docs checks to run before pushing.
+Follow the [contributor setup](./CONTRIBUTING.md#start-here) to build and test a checkout, then run the local merge gate before opening a PR.
 
 Launch timing for [issue #170](https://github.com/ashlrai/locus/issues/170) is in [docs/exec-latency.md](./docs/exec-latency.md#comparing-launchers-for-issue-170). That page has the same-host procedure. The issue's timing report is not a guarantee about current releases.
 
