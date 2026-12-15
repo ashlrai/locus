@@ -13,6 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI: the Windows and macOS fast checks no longer run on `pull_request` or
+  `merge_group`, so a queued runner cannot hold a merge. They run over the whole
+  workspace on the 10:00 UTC schedule and on dispatch; the install smokes keep
+  the 16:23 UTC schedule and dispatch. `Gate (windows)` and `Gate (macos)` still
+  report from Ubuntu and pass when their jobs are skipped, and `CI Gate` is
+  unchanged. CONTRIBUTING describes the new schedule
+  ([#1194](https://github.com/ashlrai/locus/pull/1194)).
+- CI: the secret-shape scan now diffs with `--text --no-textconv`, so a path git
+  treats as binary (a NUL byte, or `-diff` or `binary` in `.gitattributes`) is
+  scanned instead of passing as "Binary files differ"
+  ([#1196](https://github.com/ashlrai/locus/pull/1196)).
+- Workflow actions bumped in the grouped Dependabot update
+  ([#1195](https://github.com/ashlrai/locus/pull/1195)).
+- `docs/release-automation.md` states the real full-suite schedule (daily at
+  10:00 UTC) instead of 6 AM / 6 PM ET.
+
 ## [0.7.2] - 2026-12-14
 
 Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
