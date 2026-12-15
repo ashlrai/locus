@@ -6,7 +6,7 @@ use crate::approval::{
 };
 use crate::authority_anchor::{self, ValidationMode};
 use crate::autopin::{self, AutoPinTarget};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::autopin_write::write_default_binding_with_sync;
 use crate::autopin_write::{read_locus_toml_nofollow, write_default_binding};
 use crate::binding::{validate_name_component, Binding, BindingSummary, ProviderBinding};
@@ -5942,6 +5942,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(runtime.issues.iter().any(|issue| issue == "invalid_seal"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_binding_never_writes_through_a_symlink() {
         let dir = tempdir().unwrap();

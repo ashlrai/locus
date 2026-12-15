@@ -10885,9 +10885,11 @@ fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value
 
 #[cfg(test)]
 mod setup_merge_tests {
+    #[cfg(unix)]
+    use super::{claude_user_scope_register, claude_user_scope_verify};
     use super::{
-        claude_user_scope_register, claude_user_scope_verify, mcp_verify_failures, merge_codex_mcp,
-        merge_mcp_json, resolve_mcp_bin_with_fallback, validate_explicit_mcp_bin,
+        mcp_verify_failures, merge_codex_mcp, merge_mcp_json, resolve_mcp_bin_with_fallback,
+        validate_explicit_mcp_bin,
     };
     use locus_core::McpRegistered;
     use serde_json::json;
