@@ -13,10 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Changes since 0.7.2 are mostly docs, tests and release plumbing. Binary
-changes: three more `--json` commands now carry a `schema` id, and `locus
-doctor` warns when `$LOCUS_HOME/config.toml` exists but cannot be read or
-parsed.
+## [0.8.0] - 2026-12-13
+
+This release rolls up everything since 0.7.0 (the 0.7.1 and 0.7.2 source
+versions were never tagged, so their entries below ship here too). Binary
+changes: per-OS install commands and a Windows setup path, a GitHub-hosted
+Windows archive, three more `--json` commands that carry a `schema` id, and
+`locus doctor` warns when `$LOCUS_HOME/config.toml` exists but cannot be read
+or parsed. Most other changes are docs, tests and release plumbing.
 
 ### Added
 
