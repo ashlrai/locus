@@ -132,11 +132,6 @@ impl UpstreamSpec {
         self
     }
 
-    pub fn with_recipe(mut self, recipe: impl Into<String>) -> Self {
-        self.recipe = Some(recipe.into());
-        self
-    }
-
     pub fn resolve_secrets(mut self, yes: bool) -> Self {
         self.resolve_secrets = yes;
         self

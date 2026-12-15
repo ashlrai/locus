@@ -213,11 +213,6 @@ impl Session {
         self
     }
 
-    pub fn with_binding_fp(mut self, fp: impl Into<String>) -> Self {
-        self.binding_fp = Some(fp.into());
-        self
-    }
-
     pub fn with_namespaces(mut self, namespaces: Vec<String>, fps: Vec<String>) -> Self {
         self.namespaces = namespaces;
         self.namespace_fps = fps;

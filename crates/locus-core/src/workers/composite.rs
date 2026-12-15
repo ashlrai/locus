@@ -157,11 +157,6 @@ impl CompositeWorkerManager {
         m
     }
 
-    /// Configure idle timeout after construction.
-    pub fn set_idle_timeout(&mut self, timeout: Option<Duration>) {
-        self.idle_timeout = timeout;
-    }
-
     pub fn idle_timeout(&self) -> Option<Duration> {
         self.idle_timeout
     }
@@ -267,11 +262,6 @@ impl CompositeWorkerManager {
         let _ = self.reap_idle_configured()?;
         self.focus_session_unless_multi(&session.session_id)?;
         self.ensure(session, binding, provider)
-    }
-
-    /// Whether the provider uses MCP stdio (has live or declared upstream).
-    pub fn is_upstream_provider(&self, binding: &Binding, provider: &str) -> bool {
-        binding.provider(provider).is_some_and(|p| p.has_upstream())
     }
 
     fn worker_key(session: &Session, binding: &Binding, provider: &str) -> WorkerKey {
