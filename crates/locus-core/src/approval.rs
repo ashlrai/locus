@@ -154,10 +154,6 @@ pub struct ApprovalRecord {
 }
 
 impl ApprovalRecord {
-    pub fn is_pending(&self) -> bool {
-        self.status == ApprovalStatus::Pending
-    }
-
     /// True only for a cryptographically authenticated external grant.
     ///
     /// The external verifier is not implemented in this release, so no local
@@ -191,11 +187,6 @@ impl ApprovalRecord {
     /// Whether `principal` has already granted this approval.
     pub fn has_grant_from(&self, principal: &str) -> bool {
         self.grants.iter().any(|g| g.principal == principal)
-    }
-
-    /// How many distinct advisory labels are still needed for display only.
-    pub fn grants_remaining(&self, required: usize) -> usize {
-        required.saturating_sub(self.grants.len())
     }
 }
 
@@ -886,8 +877,6 @@ mod tests {
         };
         assert!(rec.has_grant_from("alice"));
         assert!(!rec.has_grant_from("bob"));
-        assert_eq!(rec.grants_remaining(2), 1);
-        assert_eq!(rec.grants_remaining(1), 0);
     }
 
     #[test]

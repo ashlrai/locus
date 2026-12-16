@@ -378,28 +378,6 @@ impl CompositeWorkerManager {
         out
     }
 
-    /// Ensure workers for every binding in a (possibly namespaced) session.
-    pub fn ensure_session(
-        &mut self,
-        session: &Session,
-        bindings: &[(String, Binding)],
-    ) -> Result<Vec<WorkerSlot>> {
-        let _ = self.reap_idle_configured()?;
-        self.focus_session_unless_multi(&session.session_id)?;
-        let before = self.slots.keys().cloned().collect::<BTreeSet<_>>();
-        let mut out = Vec::new();
-        for (_, binding) in bindings {
-            match self.ensure_all(session, binding) {
-                Ok(slots) => out.extend(slots),
-                Err(error) => {
-                    self.rollback_new_workers(&before)?;
-                    return Err(error);
-                }
-            }
-        }
-        Ok(out)
-    }
-
     fn rollback_new_workers(&mut self, before: &BTreeSet<WorkerKey>) -> Result<()> {
         let created = self
             .slots
@@ -1603,11 +1581,10 @@ for line in sys.stdin:
             }],
         });
 
-        let mut mgr = CompositeWorkerManager::new();
+        let mgr = CompositeWorkerManager::new();
         let bindings = vec![("acme".into(), acme), ("personal".into(), personal)];
         // Primary binding_alias on session is acme
         session.binding_alias = "acme".into();
-        mgr.ensure_session(&session, &bindings).unwrap();
         let tools = mgr.tools_for_session(&session, &bindings);
         assert!(tools.iter().any(|t| t.name == "acme__supabase.scope"));
         assert!(tools.iter().any(|t| t.name == "acme__github.scope"));
@@ -1706,24 +1683,23 @@ for line in sys.stdin:
             version: "1".into(),
         };
         sign(&mut manifest, signing);
-        ProviderBinding::new(
+        let mut binding = ProviderBinding::new(
             provider,
             "fixture-account",
             format!(
                 "env:LOCUS_COMMUNITY_{}_FIXTURE",
                 provider.to_ascii_uppercase()
             ),
-        )
-        .with_scope(Scope {
+        );
+        binding.scope = Scope {
             extra: [(
                 "workspace".into(),
                 toml::Value::String(format!("tenant-{provider}")),
             )]
             .into(),
             ..Scope::default()
-        })
-        .with_community_adapter(manifest)
-        .unwrap()
+        };
+        binding.with_community_adapter(manifest).unwrap()
     }
 
     fn records(path: &std::path::Path) -> Vec<Value> {

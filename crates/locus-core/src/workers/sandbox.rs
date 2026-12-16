@@ -103,12 +103,6 @@ impl SandboxBackend {
             Self::Path => "path",
         }
     }
-
-    /// True when a kernel/namespace wrapper is used (not the path-only fallback).
-    #[cfg(test)]
-    pub fn is_os_isolation(self) -> bool {
-        matches!(self, Self::SandboxExec | Self::Bwrap)
-    }
 }
 
 /// Selected backend + optional wrapper binary (`sandbox-exec` / `bwrap`).
@@ -950,7 +944,6 @@ mod tests {
         let sel = select_sandbox_backend_with_probe(None, None, false, true).unwrap();
         assert_eq!(sel.backend, SandboxBackend::Path);
         assert_eq!(sel.backend.as_str(), "path");
-        assert!(!sel.backend.is_os_isolation());
         assert!(sel.wrapper.is_none());
     }
 
@@ -963,7 +956,6 @@ mod tests {
             select_sandbox_backend_with_probe(None, Some(bwrap.clone()), false, true).unwrap();
         assert_eq!(sel.backend, SandboxBackend::Bwrap);
         assert_eq!(sel.backend.as_str(), "bwrap");
-        assert!(sel.backend.is_os_isolation());
         assert_eq!(sel.wrapper.as_deref(), Some(bwrap.as_path()));
     }
 
@@ -1013,7 +1005,6 @@ mod tests {
         let canonical = executable.canonicalize().unwrap();
         assert_eq!(spawn.backend, SandboxBackend::Path);
         assert_eq!(spawn.backend.as_str(), "path");
-        assert!(!spawn.backend.is_os_isolation());
         assert!(!spawn.no_network);
         assert_eq!(spawn.program, canonical.display().to_string());
         assert_eq!(spawn.args, custom_args);

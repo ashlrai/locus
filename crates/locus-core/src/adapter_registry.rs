@@ -328,11 +328,6 @@ impl EntryVerifyStatus {
             Self::Malformed => "malformed",
         }
     }
-
-    /// True when the entry is cryptographically trusted.
-    pub fn is_trusted(&self) -> bool {
-        matches!(self, Self::Valid)
-    }
 }
 
 /// Verification report for one catalog entry.
@@ -1326,7 +1321,6 @@ name = "Empty"
 
         let report = verify_entry_with_keys(&entry, &[key]);
         assert_eq!(report.status, EntryVerifyStatus::Valid);
-        assert!(report.status.is_trusted());
     }
 
     #[test]
@@ -1343,7 +1337,6 @@ name = "Empty"
 
         let report = verify_entry_with_keys(&entry, &[trust]);
         assert_eq!(report.status, EntryVerifyStatus::Valid, "{report:?}");
-        assert!(report.status.is_trusted());
     }
 
     #[test]

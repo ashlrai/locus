@@ -6314,7 +6314,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let ap = PathBuf::from(closed.archive_path.as_ref().unwrap());
         assert!(ap.exists());
         let meta = store.load_engagement_meta("acme").unwrap().unwrap();
-        assert!(meta.is_closed());
+        assert_eq!(meta.status, "closed");
         // Binding file kept; vault secrets untouched
         assert!(store.load_binding("acme").is_ok());
         assert!(matches!(
