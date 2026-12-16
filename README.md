@@ -121,7 +121,7 @@ Gate on `session_ok` or `exec_ready`, respectively. See the
 `fleet-outcomes` was added in 0.7.2; check `locus --version` and `locus --help`
 on the installed binary.
 
-Print the MCP entries without writing a client config. Use one path: run `locus setup --client <name>` when Locus knows the client, or `locus setup --client generic` to get the paste-ready block for any other stdio MCP client.
+Print the MCP entries without writing a client config. For a known client, add `--print` to `locus setup --client <name>`. For any other stdio MCP client, run `locus setup --client generic` and paste the printed block into that client's MCP settings.
 
 ```bash
 locus setup --client claude --print
