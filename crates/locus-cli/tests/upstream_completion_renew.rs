@@ -2,6 +2,9 @@
 //! coverage: `locus upstream`, `locus completion` and `locus renew`.
 #![cfg(unix)]
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{stderr as err, stdout as out};
 use serde_json::Value;
 use std::process::{Command, Output};
 
@@ -15,14 +18,6 @@ fn locus(home: &std::path::Path, args: &[&str]) -> Output {
         .current_dir(home)
         .output()
         .unwrap()
-}
-
-fn out(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn err(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 // ------------------------------------------------------------- upstream
