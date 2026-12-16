@@ -3,23 +3,18 @@
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store, UpstreamSpec};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::tempdir;
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::mcp_bin;
-
-/// Bind an ephemeral localhost port and return it (listener dropped so child can bind).
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
+use common::{
+    free_addr, header_lookup, http_exchange, mcp_bin, parse_http_response, rpc_initialize,
+    rpc_tools_call, tool_result_text, wait_until_healthy,
+};
 
 struct HttpServer {
     child: Child,
@@ -41,7 +36,7 @@ impl HttpServer {
         Self::spawn_with_home(token, &home_owned, &[])
     }
 
-    /// `free_port` releases the port before the child binds, so a parallel test
+    /// `free_addr` releases the port before the child binds, so a parallel test
     /// can take it first. Retry on a bind collision with a fresh port.
     fn spawn_with_home(token: &str, home: &std::path::Path, extra_env: &[(&str, &str)]) -> Self {
         let mut attempts = 0;
@@ -61,8 +56,7 @@ impl HttpServer {
         home: &std::path::Path,
         extra_env: &[(&str, &str)],
     ) -> Result<Self, String> {
-        let port = free_port();
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let addr = free_addr();
         let mut command = Command::new(mcp_bin());
         command
             .arg("--http")
@@ -90,38 +84,7 @@ impl HttpServer {
         }
         let mut child = command.spawn().expect("spawn locus-mcp --http");
 
-        // Wait until /health responds or timeout.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if Instant::now() > deadline {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = e.read_to_string(&mut err);
-                }
-                let _ = child.kill();
-                panic!("HTTP server did not become ready: {err}");
-            }
-            if let Ok(mut stream) = TcpStream::connect(addr) {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                let _ = stream.write_all(
-                    b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                );
-                let mut buf = String::new();
-                let _ = stream.read_to_string(&mut buf);
-                if buf.contains("200") && buf.contains("\"ok\"") {
-                    break;
-                }
-            }
-            thread::sleep(Duration::from_millis(50));
-            // Child still alive?
-            if let Ok(Some(status)) = child.try_wait() {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = e.read_to_string(&mut err);
-                }
-                return Err(format!("locus-mcp exited early {status}: {err}"));
-            }
-        }
+        wait_until_healthy(&mut child, addr)?;
 
         Ok(Self {
             child,
@@ -148,47 +111,25 @@ impl HttpServer {
         auth: Option<&str>,
         extra_headers: &[(&str, &str)],
     ) -> (u16, String, String) {
-        let mut stream = TcpStream::connect(self.addr).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
         let body = body.unwrap_or(b"");
-        let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n",
-            body.len()
-        );
+        let bearer = auth.map(|t| format!("Bearer {t}"));
+        let mut headers = Vec::new();
         if !body.is_empty() {
-            req.push_str("Content-Type: application/json\r\n");
+            headers.push(("Content-Type", "application/json"));
         }
-        if let Some(t) = auth {
-            req.push_str(&format!("Authorization: Bearer {t}\r\n"));
+        if let Some(bearer) = &bearer {
+            headers.push(("Authorization", bearer.as_str()));
         }
-        for (k, v) in extra_headers {
-            req.push_str(&format!("{k}: {v}\r\n"));
-        }
-        req.push_str("\r\n");
-        stream.write_all(req.as_bytes()).unwrap();
-        if !body.is_empty() {
-            stream.write_all(body).unwrap();
-        }
-        stream.flush().unwrap();
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        let (status, headers, body) = parse_http_response(&raw);
-        (status, headers, body)
+        headers.extend_from_slice(extra_headers);
+        http_exchange(
+            self.addr,
+            method,
+            path,
+            &headers,
+            body,
+            Duration::from_secs(5),
+        )
     }
-}
-
-fn header_lookup(headers: &str, name: &str) -> Option<String> {
-    let name_l = name.to_ascii_lowercase();
-    for line in headers.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().to_ascii_lowercase() == name_l {
-                return Some(v.trim().to_string());
-            }
-        }
-    }
-    None
 }
 
 impl Drop for HttpServer {
@@ -196,17 +137,6 @@ impl Drop for HttpServer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn parse_http_response(raw: &str) -> (u16, String, String) {
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    (status, head.to_string(), body.to_string())
 }
 
 #[test]
@@ -1179,39 +1109,6 @@ fn anchor_test_bindings(store: &Store) {
         });
         store.save_binding(&binding).unwrap();
     }
-}
-
-fn rpc_initialize(id: i64) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": { "name": "anchor-test", "version": "0" }
-        }
-    }))
-    .unwrap()
-}
-
-fn rpc_tools_call(id: i64, tool: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": { "name": tool, "arguments": {} }
-    }))
-    .unwrap()
-}
-
-fn tool_result_text(body: &str) -> (String, bool) {
-    let v: Value = serde_json::from_str(body).expect("jsonrpc body");
-    let result = v.get("result").unwrap_or(&Value::Null);
-    let is_error = result
-        .get("isError")
-        .and_then(|e| e.as_bool())
-        .unwrap_or(false);
-    let text = result["content"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    (text, is_error)
 }
 
 /// Full pin-swap flow over HTTP: per-session anchoring at initialize; a

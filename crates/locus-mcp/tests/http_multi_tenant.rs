@@ -10,17 +10,19 @@
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::tempdir;
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::mcp_bin;
+use common::{
+    free_addr, header_lookup, http_exchange, mcp_bin, parse_http_response, rpc_initialize,
+    rpc_tools_call, tool_result_text, wait_until_healthy,
+};
 
 /// Pin one control capability for the whole test process (env-derived brokers
 /// stay consistent) and share it with every spawned server.
@@ -51,13 +53,6 @@ fn control_cap() -> &'static str {
     })
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral bind");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
 struct MtServer {
     child: Child,
     addr: SocketAddr,
@@ -67,8 +62,7 @@ struct MtServer {
 impl MtServer {
     fn spawn(home: &std::path::Path, server_token: &str) -> Self {
         let cap = control_cap().to_string();
-        let port = free_port();
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let addr = free_addr();
         let mut child = Command::new(mcp_bin())
             .arg("--http")
             .arg(addr.to_string())
@@ -83,36 +77,7 @@ impl MtServer {
             .spawn()
             .expect("spawn locus-mcp --http --multi-tenant");
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if Instant::now() > deadline {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = e.read_to_string(&mut err);
-                }
-                let _ = child.kill();
-                panic!("MT server did not become ready: {err}");
-            }
-            if let Ok(mut stream) = TcpStream::connect(addr) {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                let _ = stream.write_all(
-                    b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                );
-                let mut buf = String::new();
-                let _ = stream.read_to_string(&mut buf);
-                if buf.contains("200") && buf.contains("\"ok\"") {
-                    break;
-                }
-            }
-            thread::sleep(Duration::from_millis(50));
-            if let Ok(Some(status)) = child.try_wait() {
-                let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    let _ = e.read_to_string(&mut err);
-                }
-                panic!("locus-mcp exited early {status}: {err}");
-            }
-        }
+        wait_until_healthy(&mut child, addr).unwrap_or_else(|err| panic!("{err}"));
         Self {
             child,
             addr,
@@ -130,34 +95,26 @@ impl MtServer {
         tenant_token: Option<&str>,
         session: Option<&str>,
     ) -> (u16, String, String) {
-        let mut stream = TcpStream::connect(self.addr).expect("connect");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
         let body = body.unwrap_or(b"");
-        let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\nAuthorization: Bearer {}\r\n",
-            body.len(),
-            self.token
-        );
+        let bearer = format!("Bearer {}", self.token);
+        let mut headers = vec![("Authorization", bearer.as_str())];
         if !body.is_empty() {
-            req.push_str("Content-Type: application/json\r\n");
+            headers.push(("Content-Type", "application/json"));
         }
         if let Some(t) = tenant_token {
-            req.push_str(&format!("X-Locus-Tenant-Token: {t}\r\n"));
+            headers.push(("X-Locus-Tenant-Token", t));
         }
         if let Some(id) = session {
-            req.push_str(&format!("Mcp-Session-Id: {id}\r\n"));
+            headers.push(("Mcp-Session-Id", id));
         }
-        req.push_str("\r\n");
-        stream.write_all(req.as_bytes()).unwrap();
-        if !body.is_empty() {
-            stream.write_all(body).unwrap();
-        }
-        stream.flush().unwrap();
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        parse_http_response(&raw)
+        http_exchange(
+            self.addr,
+            method,
+            path,
+            &headers,
+            body,
+            Duration::from_secs(10),
+        )
     }
 }
 
@@ -166,29 +123,6 @@ impl Drop for MtServer {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-fn parse_http_response(raw: &str) -> (u16, String, String) {
-    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    (status, head.to_string(), body.to_string())
-}
-
-fn header_lookup(headers: &str, name: &str) -> Option<String> {
-    let name_l = name.to_ascii_lowercase();
-    for line in headers.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().to_ascii_lowercase() == name_l {
-                return Some(v.trim().to_string());
-            }
-        }
-    }
-    None
 }
 
 /// Two bindings on DIFFERENT providers so catalog exclusivity is observable.
@@ -238,28 +172,9 @@ fn seed_bindings(store: &Store) {
     }
 }
 
-fn rpc_initialize(id: i64) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": { "name": "mt-test", "version": "0" }
-        }
-    }))
-    .unwrap()
-}
-
 fn rpc_tools_list(id: i64) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}
-    }))
-    .unwrap()
-}
-
-fn rpc_tools_call(id: i64, tool: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({
-        "jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": { "name": tool, "arguments": {} }
     }))
     .unwrap()
 }
@@ -274,20 +189,6 @@ fn tool_names(body: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn tool_result_text(body: &str) -> (String, bool) {
-    let v: Value = serde_json::from_str(body).expect("jsonrpc body");
-    let result = v.get("result").unwrap_or(&Value::Null);
-    let is_error = result
-        .get("isError")
-        .and_then(|e| e.as_bool())
-        .unwrap_or(false);
-    let text = result["content"][0]["text"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    (text, is_error)
 }
 
 struct MtWorld {
