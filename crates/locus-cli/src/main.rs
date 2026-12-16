@@ -1372,14 +1372,46 @@ fn format_human_error(e: &anyhow::Error, debug: bool) -> String {
     if debug {
         format!("{e:?}")
     } else {
-        format!("{e:#}")
+        error_text(e)
+    }
+}
+
+/// `{e:#}` plus a one-line fix when the root cause is a bare io/toml/json
+/// failure whose text alone does not say what to do next.
+fn error_text(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    match raw_error_hint(e) {
+        Some(hint) => format!("{text}\n  hint: {hint}"),
+        None => text,
+    }
+}
+
+fn raw_error_hint(e: &anyhow::Error) -> Option<&'static str> {
+    use std::io::ErrorKind;
+    match e.downcast_ref::<locus_core::LocusError>()? {
+        locus_core::LocusError::Io(io) => match io.kind() {
+            ErrorKind::NotFound => Some(
+                "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup",
+            ),
+            ErrorKind::PermissionDenied => Some(
+                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`",
+            ),
+            _ => None,
+        },
+        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => Some(
+            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`",
+        ),
+        locus_core::LocusError::Json(_) => Some(
+            "a JSON state file is unreadable; run `locus doctor` to find it",
+        ),
+        _ => None,
     }
 }
 
 /// Machine-readable form of a top-level CLI error, matching the `ok` field the
 /// success payloads carry. Same text as the human `error:` line (never secrets).
 fn json_error_payload(e: &anyhow::Error, code: exit::ExitCode, debug: bool) -> serde_json::Value {
-    let mut envelope = error_envelope(format!("{e:#}"), code);
+    let mut envelope = error_envelope(error_text(e), code);
     if debug {
         if let Some(obj) = envelope.as_object_mut() {
             obj.insert("debug".into(), json!(format!("{e:?}")));
@@ -5263,7 +5295,7 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
     if env::var_os("LOCUS_MCP_UPSTREAM_CHILD").is_some()
         || env::var_os("LOCUS_WORKER_PROVIDER").is_some()
     {
-        bail!("refusing recursive multiplexor launch from an upstream worker");
+        bail!("refusing recursive multiplexor launch from an upstream worker: a provider child cannot start `locus mcp`; remove `locus-mcp`/`locus mcp` from that binding's adapter command and start the multiplexor once from your MCP client config");
     }
     let explicit = mcp_bin.is_some();
     let (bin, bare) = resolve_mcp_bin_with_fallback(mcp_bin);
@@ -7344,11 +7376,13 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
         let provider = b
             .providers
             .first_mut()
-            .ok_or_else(|| anyhow!("binding lacks provider"))?;
+            .ok_or_else(|| anyhow!("binding has no provider to attach the adapter to; re-run with `--provider <name>` or inspect it with `locus binding show <alias>`"))?;
         for selector in &args.scope {
-            let (key, value) = selector
-                .split_once('=')
-                .ok_or_else(|| anyhow!("--scope requires KEY=VALUE"))?;
+            let (key, value) = selector.split_once('=').ok_or_else(|| {
+                anyhow!(
+                    "--scope `{selector}` needs the form KEY=VALUE (e.g. `--scope workspace=acme`)"
+                )
+            })?;
             if !manifest
                 .entry
                 .frozen_selectors
@@ -7367,7 +7401,14 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
                 ]
                 .contains(&key)
             {
-                bail!("--scope must name a custom signed frozen selector; use dedicated flags for built-in selectors");
+                bail!(
+                    "--scope key `{key}` is not a custom frozen selector signed by this adapter (signed: {}); built-in selectors use their dedicated flags (see `locus binding add --help`)",
+                    if manifest.entry.frozen_selectors.is_empty() {
+                        "none".to_string()
+                    } else {
+                        manifest.entry.frozen_selectors.join(", ")
+                    }
+                );
             }
             if value.is_empty()
                 || provider
@@ -7376,7 +7417,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
                     .insert(key.to_owned(), serde_json::from_value(json!(value))?)
                     .is_some()
             {
-                bail!("empty or duplicate custom frozen selector");
+                bail!("--scope `{key}` has an empty value or was given twice; pass each custom selector once as `--scope {key}=<non-empty value>`");
             }
         }
         *provider = provider.clone().with_community_adapter(manifest)?;
@@ -12927,6 +12968,45 @@ mod json_parse_error_tests {
             args(&["exec", "--", "tool", "--debug"]),
             "--debug"
         ));
+    }
+
+    #[test]
+    fn raw_io_toml_json_errors_gain_an_actionable_hint() {
+        use locus_core::LocusError;
+        let missing: anyhow::Error = LocusError::from(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "No such file or directory (os error 2)",
+        ))
+        .into();
+        let text = super::format_human_error(&missing, false);
+        assert!(text.starts_with("io: No such file"), "{text}");
+        assert!(text.contains("`locus doctor`"), "{text}");
+        let denied: anyhow::Error = LocusError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Permission denied (os error 13)",
+        ))
+        .into();
+        assert!(super::format_human_error(&denied, false).contains("$LOCUS_HOME"));
+        let toml: anyhow::Error =
+            LocusError::from(toml::from_str::<toml::Value>("[").unwrap_err()).into();
+        assert!(super::format_human_error(&toml, false).contains("locus binding show"));
+        let json: anyhow::Error =
+            LocusError::from(serde_json::from_str::<u8>("x").unwrap_err()).into();
+        assert!(super::format_human_error(&json, false).contains("`locus doctor`"));
+        // JSON mode carries the same hint; --debug keeps the raw chain only.
+        let v = super::json_error_payload(&missing, crate::exit::ExitCode::Failure, false);
+        assert!(v["error"].as_str().unwrap().contains("`locus quickstart`"));
+        assert!(!super::format_human_error(&missing, true).contains("hint:"));
+        // Errors that already say what to do are left untouched.
+        let pinned: anyhow::Error = LocusError::NotPinned.into();
+        assert!(!super::format_human_error(&pinned, false).contains("hint:"));
+    }
+
+    #[test]
+    fn child_rss_stop_names_the_cap_knob() {
+        let text = locus_core::LocusError::ChildRssStopped.to_string();
+        assert!(text.contains("child_rss_cap_bytes"), "{text}");
+        assert!(text.contains(".locus.toml"), "{text}");
     }
 
     #[test]
