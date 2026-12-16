@@ -8,7 +8,7 @@
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
 
-use common::repo_root;
+use common::{repo_root, text};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -31,14 +31,6 @@ fn run(extra_args: &[&str], readme: Option<&Path>) -> Output {
         cmd.arg("--readme").arg(readme);
     }
     cmd.output().expect("check script runs")
-}
-
-fn text(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
 }
 
 /// The extracted README steps replay clean: quickstart, hook, enter, whoami,
