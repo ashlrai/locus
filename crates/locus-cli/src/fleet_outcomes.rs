@@ -10,7 +10,7 @@
 //! old record) is `"unknown"`; `pending_approvals` is `null` when the
 //! approvals directory cannot be read.
 use locus_core::{
-    audit_events_path, list_approvals_in, locus_home, scan_audit_events, ApprovalStatus, AuditEvent,
+    audit_events_path, list_approvals_in, locus_home, scan_audit_ops, ApprovalStatus, AuditEvent,
 };
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -91,7 +91,7 @@ fn pending_approvals(home: &Path) -> Option<usize> {
 fn scan(path: &Path) -> anyhow::Result<Option<Vec<Outcome>>> {
     let unavailable = || anyhow::anyhow!("outcome feed unavailable");
     let mut recent = VecDeque::with_capacity(WINDOW);
-    let present = scan_audit_events(path, |parsed, event| {
+    let present = scan_audit_ops(path, |parsed, op, line| {
         let floor = parsed.saturating_sub(WINDOW);
         while recent
             .front()
@@ -99,8 +99,13 @@ fn scan(path: &Path) -> anyhow::Result<Option<Vec<Outcome>>> {
         {
             recent.pop_front();
         }
-        if let Some(kind) = kind(&event.op) {
-            let (result, exit) = result_of(&event);
+        // Only the few exec/run lines need their `detail`; everything else
+        // was validated and classified without building a JSON tree.
+        if let Some(kind) = kind(op) {
+            let (result, exit) = match serde_json::from_str::<AuditEvent>(line) {
+                Ok(event) => result_of(&event),
+                Err(_) => (Result::Unknown, None),
+            };
             recent.push_back(Outcome {
                 position: parsed,
                 kind,

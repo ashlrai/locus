@@ -4276,25 +4276,78 @@ pub fn scan_audit_events(
     path: &Path,
     mut visit: impl FnMut(usize, AuditEvent) -> std::ops::ControlFlow<()>,
 ) -> std::io::Result<Option<usize>> {
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<AuditEvent>(line) {
+            Ok(event) => Some(visit(parsed, event)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// [`scan_audit_events`] for observers that classify by `op` and only need
+/// the full record for a few lines: `visit(position, op, line)` gets the
+/// borrowed `op` and the raw trimmed line, and no `detail` tree is built.
+/// A line counts as parsed under exactly the same rule as the full scan
+/// (valid JSON object with string `ts`, `op`, `binding`; any `detail`), so
+/// positions are identical; callers parse `line` as [`AuditEvent`] when they
+/// need the rest. This is the large-log fast path: a full parse allocates a
+/// JSON tree per line, which dominates a 200k-event scan.
+pub fn scan_audit_ops(
+    path: &Path,
+    mut visit: impl FnMut(usize, &str, &str) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<Option<usize>> {
+    #[derive(serde::Deserialize)]
+    struct Light<'a> {
+        #[serde(borrow)]
+        #[allow(dead_code)]
+        ts: std::borrow::Cow<'a, str>,
+        #[serde(borrow)]
+        op: std::borrow::Cow<'a, str>,
+        #[serde(borrow)]
+        #[allow(dead_code)]
+        binding: std::borrow::Cow<'a, str>,
+        #[serde(default)]
+        #[allow(dead_code)]
+        detail: Option<serde::de::IgnoredAny>,
+    }
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<Light>(line) {
+            Ok(light) => Some(visit(parsed, &light.op, line)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// Shared line loop: one reused buffer, blank lines skipped, `each` returns
+/// `None` for a corrupt line (not counted) or `Some(flow)` for a parsed one
+/// (`parsed` is the 1-based count including this line).
+fn for_each_audit_line(
+    path: &Path,
+    mut each: impl FnMut(usize, &str) -> Option<std::ops::ControlFlow<()>>,
+) -> std::io::Result<Option<usize>> {
     use std::io::BufRead as _;
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+    let mut buf = String::new();
     let mut parsed = 0usize;
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line?;
-        let trimmed = line.trim();
+    loop {
+        buf.clear();
+        if reader.read_line(&mut buf)? == 0 {
+            break;
+        }
+        let trimmed = buf.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(event) = serde_json::from_str::<AuditEvent>(trimmed) else {
-            continue;
-        };
-        parsed += 1;
-        if visit(parsed, event).is_break() {
-            break;
+        if let Some(flow) = each(parsed + 1, trimmed) {
+            parsed += 1;
+            if flow.is_break() {
+                break;
+            }
         }
     }
     Ok(Some(parsed))
@@ -5048,6 +5101,61 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let split = full.len() - 2;
         assert!(light[..split].iter().all(|e| e.detail.is_none()));
         assert_eq!(full[split..], light[split..]);
+    }
+
+    #[test]
+    fn scan_audit_ops_positions_and_validity_match_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let raw = concat!(
+            "{\"ts\":\"t\",\"op\":\"a.deny\",\"binding\":\"b\",\"detail\":{\"x\":[1,{\"y\":null}]}}\n",
+            "not json\n",
+            "\n",
+            "{\"ts\":\"t\",\"op\":\"missing-binding\"}\n",
+            "{\"ts\":1,\"op\":\"num-ts\",\"binding\":\"b\"}\n",
+            "{\"ts\":\"t\",\"op\":\"esc\\u0041pe\",\"binding\":\"b\",\"detail\":null}\n",
+            "  {\"ts\":\"t\",\"op\":\"padded\",\"binding\":\"b\"}  \n",
+            "{\"ts\":\"t\",\"op\":\"trailing\",\"binding\":\"b\"} junk\n",
+            "{\"ts\":\"t\",\"op\":\"last\",\"binding\":\"b\"}",
+        );
+        fs::write(&path, raw).unwrap();
+
+        let mut full = Vec::new();
+        let full_count = scan_audit_events(&path, |n, ev| {
+            full.push((n, ev.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let light_count = scan_audit_ops(&path, |n, op, line| {
+            // The raw line is the same record the full scan parsed.
+            assert_eq!(serde_json::from_str::<AuditEvent>(line).unwrap().op, op);
+            light.push((n, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(full, light);
+        assert_eq!(full_count, light_count);
+        assert_eq!(full_count, Some(4));
+        assert_eq!(full[1].1, "escApe");
+
+        // Early break reports the same count; a missing log is `None`.
+        let broke = scan_audit_ops(&path, |n, _, _| {
+            if n == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(broke, Some(2));
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("none"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
     }
 
     #[cfg(unix)]
