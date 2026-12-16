@@ -71,8 +71,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Installer target selection
-        run: python3 -m unittest discover -s scripts/tests -p 'test_installer_target_selection.py'
+      - name: Installer target selection and installer doc
+        run: python3 -m unittest discover -s scripts/tests -p 'test_installer*.py'
 
       # Affected cargo test moved off macos-latest. The 15 minute job cap is the
       # existing fast-job timeout. Scheduled cargo test p95 is 123s (n=15).

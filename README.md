@@ -277,9 +277,9 @@ If a pin kept an agent on the right account, star the repo so the next person ca
 
 ## Install options
 
-Homebrew, npm, and Cargo are the current installation options. npm tracks the
-latest release; the Homebrew tap can lag behind it, so check `locus --version`
-after `brew install`.
+The shell installer, Homebrew, npm, and Cargo are the installation options. The
+shell installer and npm track the latest release; the Homebrew tap can lag
+behind it, so check `locus --version` after `brew install`.
 Since v0.6.1 the npm wrappers fail closed if a release checksum sidecar is missing,
 unparseable, unreachable or mismatched; a checksum failure does not fall back
 to Cargo. Earlier v0.6.0 wrappers could install without verification on a
@@ -317,7 +317,7 @@ curl -fsSL https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
 
-The shell installer supports Linux x86_64. On Linux arm64, use npm or Cargo.
+The shell installer supports Linux x86_64 with glibc. On Linux arm64, use npm or Cargo.
 
 ### Windows
 
@@ -333,26 +333,17 @@ The same npm command is what that script runs:
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
 
-### Proposed shell installer
+### Shell installer
 
-[Issue #169](https://github.com/ashlrai/locus/issues/169) proposes a
-one-command installation path for machines without npm or Rust. The repository
-contains an [installer implementation](./scripts/install.sh), but this proposal
-does not establish that a published one-command installation path or matching
-assets are available for every release. Use the current options above or the
-source install below in the meantime.
-
-The intended installer selects a platform-specific `locus-<target>.tar.gz`
-release archive and its required `.sha256` sidecar, verifies the archive, and
-installs both `locus` and `locus-mcp`. Missing or mismatched checksums must stop
-installation before binaries are replaced; checksums detect corruption but are
-not publisher signatures. The implementation targets macOS Apple Silicon and
-Intel, and Linux x86_64 with glibc. On unsupported platforms, including Linux
-ARM, try a source install. It requires Bash, curl, tar, and `sha256sum` or `shasum`;
-its default destination is `~/.local/bin`, without sudo or shell profile edits.
-Users must add the destination to their `PATH` themselves.
-See the [installer platform matrix](./docs/installer-platform-matrix.md) for
-prerequisites, evidence limits, and unresolved platform decisions.
+The `curl` line for macOS and Linux downloads `locus-<target>.tar.gz` and its `.sha256`
+sidecar from the latest release, verifies the archive, and installs `locus` and
+`locus-mcp` into `~/.local/bin`. It supports macOS (Apple Silicon and Intel)
+and Linux x86_64 with glibc, and needs Bash, curl, tar, and `sha256sum` or
+`shasum`. It uses no npm, Rust, or sudo and does not edit your shell profile:
+add `~/.local/bin` to `PATH` yourself. A missing or mismatched checksum stops
+the install before any binary is replaced. Checksums detect corruption, not
+publisher authenticity. Options, failure messages, and limits:
+[docs/installer.md](./docs/installer.md).
 
 ### Install from source
 

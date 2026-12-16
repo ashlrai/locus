@@ -14,21 +14,22 @@ test('repository README: every link resolves', async () => {
   assert.deepEqual(await checkMarkdown(README), { failures: [], warnings: [] });
 });
 
-test('README distinguishes the proposed shell installer from current options', async () => {
+test('README lists the shell installer among the current install options', async () => {
   const readme = await readFile(README, 'utf8');
   const install = readme.split('## Install options\n')[1].split('\n## ', 1)[0];
-  const [current, proposal] = install.split('### Proposed shell installer\n');
-  assert.ok(proposal, 'installer proposal is missing');
-  assert.match(current, /brew install ashlrai\/tap\/locus/);
-  assert.match(current, /npm install -g locus-cli @ashlrai\/locus-mcp/);
-  assert.match(proposal, /Issue #169/);
-  assert.match(proposal, /does not establish that a published one-command installation path/);
-  assert.match(proposal, /locus-<target>\.tar\.gz/);
-  assert.match(proposal, /\.sha256/);
-  assert.match(proposal, /Missing or mismatched checksums must stop/);
-  assert.match(proposal, /macOS Apple Silicon and\s+Intel, and Linux x86_64 with glibc/);
-  assert.match(proposal, /unsupported platforms, including Linux\s+ARM/);
-  assert.match(proposal, /### Install from source/);
+  // The installer ships: it must not be described as a proposal again.
+  assert.doesNotMatch(install, /Proposed shell installer|proposes a/);
+  assert.match(install, /scripts\/install\.sh \| bash/);
+  assert.match(install, /brew install ashlrai\/tap\/locus/);
+  assert.match(install, /npm install -g locus-cli @ashlrai\/locus-mcp/);
+  const installer = install.split('### Shell installer\n')[1].split('\n### ', 1)[0];
+  assert.match(installer, /locus-<target>\.tar\.gz/);
+  assert.match(installer, /\.sha256/);
+  assert.match(installer, /missing or mismatched checksum stops/);
+  assert.match(installer, /macOS \(Apple Silicon and Intel\)\s+and Linux x86_64 with glibc/);
+  assert.match(installer, /not\s+publisher authenticity/);
+  assert.match(installer, /\(\.\/docs\/installer\.md\)/);
+  assert.match(install, /### Install from source/);
 });
 
 test('contributor install investigation reports only core artifacts', async () => {
