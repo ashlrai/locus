@@ -2,8 +2,8 @@
 //! the caller; private session keys and tenant partitions never leave this API.
 //! Messages attest the registered session, not the truth of client metadata.
 
+use crate::seal::random_hex;
 use base64::{engine::general_purpose, Engine};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use thiserror::Error;
@@ -129,7 +129,7 @@ impl PeerRegistry {
             return Err(PeerError::Capacity);
         }
         let peer = Peer {
-            id: random_id("peer"),
+            id: format!("peer_{}", random_hex(16)),
             engine_id: registration.engine_id,
             task: registration.task,
             cwd: registration.cwd,
@@ -239,7 +239,7 @@ impl PeerRegistry {
         let mut members: Vec<_> = unique.into_iter().collect();
         members.sort();
         let thread = PeerThread {
-            id: random_id("thread"),
+            id: format!("thread_{}", random_hex(16)),
             members,
         };
         self.threads.insert(thread.id.clone(), thread.clone());
@@ -328,12 +328,6 @@ impl PeerRegistry {
             .filter(|thread| thread.members.iter().any(|member| member == peer_id))
             .ok_or(PeerError::Unavailable)
     }
-}
-
-fn random_id(prefix: &str) -> String {
-    let mut bytes = [0_u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    format!("{prefix}_{}", hex::encode(bytes))
 }
 
 fn validate_limit(limit: usize) -> Result<()> {

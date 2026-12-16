@@ -29,7 +29,6 @@ use crate::session::{
 use crate::ticket::{self, CapabilityTicket};
 use crate::workspace::{find_workspace, WorkspaceConfig};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1456,12 +1455,8 @@ impl Store {
         force: bool,
     ) -> Result<(Session, McpGrant, String)> {
         let (session, _ci_path) = self.create_ci_session(alias_or_id, cwd, force, ttl)?;
-        let mut id_bytes = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut id_bytes);
-        let grant_id = hex::encode(id_bytes);
-        let mut secret_bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut secret_bytes);
-        let secret = hex::encode(secret_bytes);
+        let grant_id = crate::seal::random_hex(8);
+        let secret = crate::seal::random_hex(32);
         let token = format!("lmt_{grant_id}.{secret}");
         let token_seal = self
             .seal_key()?
