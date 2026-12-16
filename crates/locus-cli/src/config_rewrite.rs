@@ -216,14 +216,17 @@ pub(crate) const HOME_CONFIGS: [(&str, u8); 3] = [
 pub fn prepare() -> Result<Rewrite> {
     let binary = native_binary()?;
     let binary = binary.to_str().context("locus-mcp path is not UTF-8")?;
-    let home = dirs::home_dir().context("HOME is unavailable")?;
+    let home = dirs::home_dir().context(
+        "cannot find your home directory: `--rewrite-configs` edits client configs under $HOME — \
+         set HOME and re-run `locus pin <alias> --rewrite-configs`, or pin without rewriting (`locus pin <alias>`)",
+    )?;
     let mut changes = Vec::new();
     for (relative, kind) in HOME_CONFIGS {
         let path = home.join(relative);
         let original = match read_config(&path) {
             Ok((data, _)) => data,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+            Err(err) => return Err(read_error(&path, err)),
         };
         let updated = if kind == 0 {
             rewrite_toml(&original, binary)
@@ -249,6 +252,42 @@ pub fn prepare() -> Result<Rewrite> {
     Ok(Rewrite(changes))
 }
 
+const NOT_REGULAR_SYMLINK: &str = "it is a symlink";
+const NOT_REGULAR_FILE: &str = "it is not a regular file";
+const NOT_REGULAR_HARDLINK: &str = "it has multiple hard links";
+
+/// A config read failure, phrased as what to do. Symlinks, hard links and
+/// non-regular files are refused on purpose (the write could land in another
+/// file, such as a client auth file); say so instead of a raw `os error`.
+fn read_error(path: &Path, err: std::io::Error) -> anyhow::Error {
+    #[cfg(unix)]
+    let is_symlink_loop = err.raw_os_error() == Some(libc::ELOOP);
+    #[cfg(not(unix))]
+    let is_symlink_loop = false;
+    let reason = if is_symlink_loop {
+        Some(NOT_REGULAR_SYMLINK)
+    } else if err.kind() == std::io::ErrorKind::InvalidInput {
+        [NOT_REGULAR_SYMLINK, NOT_REGULAR_FILE, NOT_REGULAR_HARDLINK]
+            .into_iter()
+            .find(|r| err.to_string() == *r)
+    } else {
+        None
+    };
+    match reason {
+        Some(reason) => anyhow!(
+            "refusing to rewrite {}: {reason} — Locus only rewrites a regular file with a single link, \
+             so the edit cannot land in another file (such as a client auth file); replace it with a \
+             regular copy of the file it points to, then re-run `locus pin <alias> --rewrite-configs`, \
+             or pin without rewriting (`locus pin <alias>`)",
+            path.display()
+        ),
+        None => anyhow::Error::new(err).context(format!(
+            "cannot read {} for `--rewrite-configs`; check its permissions, or pin without rewriting (`locus pin <alias>`)",
+            path.display()
+        )),
+    }
+}
+
 // Open without following a final symlink, and inspect the opened file before
 // reading it. This also refuses hard links to an unrelated authentication file.
 fn read_config(path: &Path) -> std::io::Result<(String, fs::Metadata)> {
@@ -263,7 +302,7 @@ fn read_config(path: &Path) -> std::io::Result<(String, fs::Metadata)> {
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "config is a symlink",
+            NOT_REGULAR_SYMLINK,
         ));
     }
     let mut file = options.open(path)?;
@@ -271,7 +310,7 @@ fn read_config(path: &Path) -> std::io::Result<(String, fs::Metadata)> {
     if !metadata.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "config is not a regular file",
+            NOT_REGULAR_FILE,
         ));
     }
     #[cfg(unix)]
@@ -280,7 +319,7 @@ fn read_config(path: &Path) -> std::io::Result<(String, fs::Metadata)> {
         if metadata.nlink() != 1 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "config has multiple hard links",
+                NOT_REGULAR_HARDLINK,
             ));
         }
     }
@@ -293,7 +332,8 @@ impl Rewrite {
     pub fn apply(self) -> Result<()> {
         for change in self.0 {
             // Do not overwrite changes made since preparation.
-            let (current, metadata) = read_config(&change.path)?;
+            let (current, metadata) =
+                read_config(&change.path).map_err(|err| read_error(&change.path, err))?;
             if current != change.original {
                 bail!(
                     "config changed during pin: {} — another process modified the file while pinning, \
@@ -404,5 +444,50 @@ mod tests {
             err.contains("`locus pin <alias> --rewrite-configs`"),
             "{err}"
         );
+    }
+
+    /// Symlinked, hard-linked or non-regular configs are refused with the
+    /// reason and the two ways forward, never a raw `os error`.
+    #[cfg(unix)]
+    #[test]
+    fn unsafe_config_shapes_name_the_reason_and_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("auth.json");
+        fs::write(&target, "{}").unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let hard = dir.path().join("hard.json");
+        fs::hard_link(&target, &hard).unwrap();
+        let sub = dir.path().join("dir.json");
+        fs::create_dir(&sub).unwrap();
+        for (path, reason) in [
+            (&link, "it is a symlink"),
+            (&hard, "it has multiple hard links"),
+            (&sub, "it is not a regular file"),
+        ] {
+            let err = read_config(path).unwrap_err();
+            let msg = format!("{:#}", read_error(path, err));
+            assert!(msg.contains("refusing to rewrite"), "{msg}");
+            assert!(msg.contains(reason), "{msg}");
+            assert!(
+                msg.contains("`locus pin <alias> --rewrite-configs`"),
+                "{msg}"
+            );
+            assert!(msg.contains("`locus pin <alias>`"), "{msg}");
+            assert!(!msg.contains("os error"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn other_read_failures_keep_the_cause_and_name_the_fallback() {
+        let path = Path::new("/nonexistent/config.toml");
+        let err = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let msg = format!("{:#}", read_error(path, err));
+        assert!(
+            msg.contains("cannot read /nonexistent/config.toml"),
+            "{msg}"
+        );
+        assert!(msg.contains("permission denied"), "{msg}");
+        assert!(msg.contains("`locus pin <alias>`"), "{msg}");
     }
 }
