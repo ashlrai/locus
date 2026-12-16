@@ -58,3 +58,46 @@ fn locus_help_exits_zero_and_names_subcommands() {
         "locus --help output did not name any subcommand.\nstdout:\n{text}"
     );
 }
+
+/// The `Topics:` line in `locus --help` must name every topic `locus topic`
+/// lists (it once omitted `agent-contract`, which other help text points to).
+#[test]
+fn help_topics_line_names_every_topic() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_locus"))
+            .args(args)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("failed to execute locus");
+        assert!(out.status.success(), "locus {args:?} failed");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let help = run(&["--help"]);
+    let line = help
+        .lines()
+        .find(|l| l.trim_start().starts_with("Topics:"))
+        .expect("locus --help has a Topics: line");
+    let advertised: Vec<&str> = line
+        .split_once(':')
+        .unwrap()
+        .1
+        .split('·')
+        .map(str::trim)
+        .collect();
+    let listing = run(&["topic"]);
+    let topics: Vec<&str> = listing
+        .lines()
+        .skip_while(|l| l.trim() != "Topics:")
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert!(
+        !topics.is_empty(),
+        "locus topic listed no topics:\n{listing}"
+    );
+    assert_eq!(
+        advertised, topics,
+        "locus --help Topics: line drifted from `locus topic`"
+    );
+}

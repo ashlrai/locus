@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus --help` now lists the `agent-contract` topic that other help text
+  already points to, and `locus topic agent` names `integrations/phantom/`
+  instead of the legacy `integrations/ashlr-hub/` copy. Every command and flag
+  in the agent-facing docs (`CLAUDE.md`, `AGENTS.md`, `docs/mcp.md` and the
+  rest of the doc-facts set) is now checked against `--help`, as the README
+  already was.
 - Seventeen more errors now say what happened, why, and the command that
   fixes it: delegated-session refusals in `locus run` and `locus ci run`
   (another binding, `--force`, `--share-pin`), `locus graph export` and

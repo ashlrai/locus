@@ -78,7 +78,7 @@ Commands are grouped (in display order):\n  \
   Local UI      serve · dashboard\n  \
   Maintenance   completion · topic · version\n\n\
 Topic help:  locus topic <name>  or  locus help topic <name>\n  \
-  Topics: dashboard · forensics · serve · goal · verify · agent · mcp · http · upstream · adapter"
+  Topics: dashboard · forensics · serve · goal · verify · agent · mcp · upstream · adapter · http · agent-contract"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -2025,7 +2025,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
                resources: locus://session · locus://doctor · locus://bindings\n\
                prompt:    locus_context\n\
                tools:     locus_whoami first; descriptions tagged [locus:<alias|unpinned>]\n\n\
-             REQUIRED_SERVERS = locus + phantom (integrations/ashlr-hub/).",
+             REQUIRED_SERVERS = locus + phantom (integrations/phantom/).",
         ),
         (
             "mcp",
@@ -8160,7 +8160,7 @@ fn cmd_verify_session(json: bool) -> Result<()> {
     let mut pack = verify_session(&s, &cwd, external)?;
     // Same finding pack as `locus doctor` / `locus watch`: hub consumers treat
     // `verify session --json` and `watch --once --json` as interchangeable
-    // heartbeat probes (integrations/ashlr-hub/locus.ts), so both must agree
+    // heartbeat probes (integrations/phantom/locus.ts), so both must agree
     // on session_ok for identical operator-shell state.
     let cap_status = locus_core::control_capability_status(s.home());
     attach_control_capability_findings(s.home(), &cap_status, &mut pack);

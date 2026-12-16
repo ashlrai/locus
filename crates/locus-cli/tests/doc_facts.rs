@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Docs an agent reads to learn the CLI and MCP surface.
-const DOCS: &[&str] = &[
+pub(super) const DOCS: &[&str] = &[
     "CLAUDE.md",
     "AGENTS.md",
     "README.md",
@@ -35,7 +35,7 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn read_doc(rel: &str) -> String {
+pub(super) fn read_doc(rel: &str) -> String {
     read_doc_from(&repo_root(), rel)
 }
 
