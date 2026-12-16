@@ -64,7 +64,7 @@ What you should see:
 
 - **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict. A `phantom_missing` WARN is expected unless you use Phantom Secrets.
 - **Step 3:** a session ID and an expiry time.
-- **Step 4:** a line that starts with the pinned alias and `tenant=personal`, then the providers, then `ok`.
+- **Step 4:** a whoami header naming `personal` and `tenant=personal`, the providers, an `exec as personal` line, then `ok`.
 - **Step 5:** `pin_mismatch: expected binding 'acme' but 'personal' is pinned; nothing was run.` and exit code 1.
 
 ### Details

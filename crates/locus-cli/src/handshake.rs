@@ -12,10 +12,9 @@ use serde_json::{json, Value};
 
 pub const FLAG: &str = "--ashlr-handshake";
 
-pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
+fn build_body(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
     let status = if home_initialized { "ok" } else { "degraded" };
     json!({
-        "schema": crate::json_out::ASHLR_HANDSHAKE,
         "kind": "ashlr.handshake",
         "schema_version": 1,
         "name": "locus",
@@ -53,14 +52,22 @@ pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Va
     })
 }
 
+#[cfg(test)]
+pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
+    let body = build_body(version, home_initialized, phantom_on_path);
+    crate::json_out::stamp(crate::json_out::ASHLR_HANDSHAKE, &body)
+        .expect("handshake body is an object without schema")
+}
+
 /// Print the handshake when `args` (without argv[0]) contain the flag.
 pub fn answer_if_requested(args: &[String], version: &str) -> bool {
     if !args.iter().any(|a| a == FLAG) {
         return false;
     }
-    let home = locus_core::locus_home().is_ok_and(|h| h.join("seal.key").exists() || h.is_dir());
+    let home = locus_core::locus_home().is_ok_and(|h| h.join("daemon.key").exists() || h.is_dir());
     let phantom = locus_core::find_on_path("phantom").is_some();
-    println!("{}", build(version, home, phantom));
+    let body = build_body(version, home, phantom);
+    let _ = crate::json_out::print_line(crate::json_out::ASHLR_HANDSHAKE, &body);
     true
 }
 
