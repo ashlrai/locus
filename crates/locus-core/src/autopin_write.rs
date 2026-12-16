@@ -6,6 +6,14 @@ use crate::workspace::WorkspaceConfig;
 use rand::RngCore;
 use std::{fs, path::Path};
 
+fn sync_parent_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
 /// Read an existing `.locus.toml` through one `O_NOFOLLOW` fd, checked with
 /// `fstat` to be a regular file, so a symlink swapped in can never be read.
 /// `Ok(None)` when absent.
@@ -44,13 +52,7 @@ pub(crate) fn read_locus_toml_nofollow(file: &Path) -> Result<Option<(String, fs
 
 /// Atomically set `default_binding` in a `.locus.toml`, keeping other keys.
 pub(crate) fn write_default_binding(file: &Path, binding: &Binding) -> Result<()> {
-    write_default_binding_with_sync(file, binding, |dir| {
-        #[cfg(unix)]
-        fs::File::open(dir)?.sync_all()?;
-        #[cfg(not(unix))]
-        let _ = dir;
-        Ok(())
-    })
+    write_default_binding_with_sync(file, binding, sync_parent_dir)
 }
 
 pub(crate) fn write_default_binding_with_sync(

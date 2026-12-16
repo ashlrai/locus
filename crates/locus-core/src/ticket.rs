@@ -42,6 +42,11 @@ impl CapabilityTicket {
     pub fn is_expired(&self) -> bool {
         Utc::now().timestamp() > self.exp
     }
+
+    /// Whether wall-clock now is past `exp` at a given instant (tests).
+    pub fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
+        now.timestamp() > self.exp
+    }
 }
 
 /// Mint a short-lived capability ticket.

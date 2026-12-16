@@ -9,7 +9,7 @@ function git(repo, args, allowed = [0]) {
   return r;
 }
 
-function plan(repo, baseRef, branches) {
+export function plan(repo, baseRef, branches) {
   const sha = (ref) => git(repo, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]).stdout.trim();
   const base = sha(baseRef);
   const entries = branches.map((branch) => {

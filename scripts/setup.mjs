@@ -14,17 +14,17 @@ import { homedir, platform, arch, tmpdir } from 'node:os';
 import path, { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+export const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-function cargoBinName() {
+export function cargoBinName() {
   return platform() === 'win32' ? 'cargo.exe' : 'cargo';
 }
 
-function locusBinName() {
+export function locusBinName() {
   return platform() === 'win32' ? 'locus.exe' : 'locus';
 }
 
-function cargoHomeBin(home = homedir(), paths = path) {
+export function cargoHomeBin(home = homedir(), paths = path) {
   return paths.join(home, '.cargo', 'bin');
 }
 

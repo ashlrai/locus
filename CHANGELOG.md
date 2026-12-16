@@ -28,33 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1196](https://github.com/ashlrai/locus/pull/1196)).
 - Workflow actions bumped in the grouped Dependabot update
   ([#1195](https://github.com/ashlrai/locus/pull/1195)).
-- README: the `locus hook` prompt example is `[locus:enter]` (what
-  `_locus_prompt` prints when unpinned), `locus setup --client generic` is
-  documented as the paste-ready path for any other stdio MCP client, and the
-  roadmap table reflects the 0.7.x releases. `scripts/install.ps1` and
-  `npm/install.js` comments no longer say that no Windows archive is published
-  ([#1206](https://github.com/ashlrai/locus/pull/1206)).
 - `docs/release-automation.md` states the real full-suite schedule (daily at
   10:00 UTC) instead of 6 AM / 6 PM ET.
-
-### Added
-
-- `scripts/check-readme-links.mjs` fails on a dangling `#anchor` written after a
-  Markdown link destination, outside the link
-  ([#1206](https://github.com/ashlrai/locus/pull/1206)).
-- Tests: new `scripts/dogfood.test.sh` and `scripts/e2e.test.sh` cases and a
-  hub-smoke create-failure test, plus stricter temp-resource cleanup checks in
-  the e2e-security and hub-integration scripts
-  ([#1199](https://github.com/ashlrai/locus/pull/1199),
-  [#1201](https://github.com/ashlrai/locus/pull/1201)). A support-links test
-  covers the SUPPORT.md wording
-  ([#1200](https://github.com/ashlrai/locus/pull/1200)).
-
-### Removed
-
-- Stray generated files at the repo root (`results.json`, `RESULT.md`,
-  `eco-prune-20261124.md`). `/results.json`, the output of
-  `eval/env-reachability/redteam.py`, is now git-ignored.
 
 ## [0.7.2] - 2026-12-14
 
