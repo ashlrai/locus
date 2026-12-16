@@ -271,11 +271,9 @@ pub fn gather_doctor_external(
     // An invalid binding file is reported by build_doctor_report as an UNSAFE
     // `binding_invalid` finding; do not abort the diagnostic here (the MCP
     // `locus_doctor` tool reaches doctor through this helper).
-    let unresolved_phm = if store.list_bindings().is_ok() {
-        crate::credential::collect_unresolved_phm_refs(store, phantom)?
-    } else {
-        Vec::new()
-    };
+    // The scan fails only when the binding store cannot be listed.
+    let unresolved_phm =
+        crate::credential::collect_unresolved_phm_refs(store, phantom).unwrap_or_default();
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,

@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus doctor` does less work per run and no longer writes to
+  `$LOCUS_HOME/approvals`. It ran the drift check twice (two broker round
+  trips), created and removed a `.locus_write_probe` file to test the
+  approvals directory, and re-read every binding file for the `phm:` scan it
+  had just parsed. It now checks drift once, asks the kernel whether the
+  directory is writable (Unix), and reads each binding once for that scan.
+  Findings and exit codes are unchanged. The `locus serve` doctor endpoint
+  drops the same duplicate drift check.
 - `config.toml` no longer models the `[daemon]`, `[credential]` and `[audit]`
   tables. Nothing ever read them. Old files still load, and a rewrite such as
   `locus notify on` drops them.

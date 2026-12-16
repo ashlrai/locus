@@ -8585,17 +8585,18 @@ fn gather_doctor_external_with_phantom_status(
 ) -> Result<DoctorExternal> {
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
-    let unresolved_phm = if s.list_bindings().is_ok() {
-        let mut unresolved = locus_core::collect_unresolved_phm_refs(s, phantom)?;
-        // `phantom list` only proves the locator exists; probe the real
-        // resolve path so a refused/failed reveal is not reported as ok.
-        let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
-        unresolved.extend(extra);
-        unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
-        unresolved
-    } else {
-        Vec::new()
-    };
+    // The scan fails only when the binding store cannot be listed.
+    let unresolved_phm =
+        if let Ok(mut unresolved) = locus_core::collect_unresolved_phm_refs(s, phantom) {
+            // `phantom list` only proves the locator exists; probe the real
+            // resolve path so a refused/failed reveal is not reported as ok.
+            let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
+            unresolved.extend(extra);
+            unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
+            unresolved
+        } else {
+            Vec::new()
+        };
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
