@@ -269,16 +269,6 @@ impl ProviderBinding {
         }
     }
 
-    pub fn with_scope(mut self, scope: Scope) -> Self {
-        self.scope = scope;
-        self
-    }
-
-    pub fn with_upstream(mut self, upstream: UpstreamSpec) -> Self {
-        self.upstream = Some(upstream);
-        self
-    }
-
     /// Capture the full signed executable contract; scopes are still supplied by the operator.
     pub fn with_community_adapter(
         mut self,

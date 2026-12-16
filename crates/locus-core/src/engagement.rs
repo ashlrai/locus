@@ -40,10 +40,6 @@ impl EngagementMeta {
         }
     }
 
-    pub fn is_closed(&self) -> bool {
-        self.status == "closed" || self.closed_at.is_some()
-    }
-
     pub fn mark_closed(&mut self, archive_path: Option<String>) {
         self.closed_at = Some(Utc::now().to_rfc3339());
         self.status = "closed".into();
@@ -259,7 +255,8 @@ mod tests {
         let loaded = read_meta(dir.path(), "acme").unwrap().unwrap();
         assert_eq!(loaded.status, "open");
         meta.mark_closed(Some("/tmp/a.jsonl".into()));
-        assert!(meta.is_closed());
+        assert_eq!(meta.status, "closed");
+        assert!(meta.closed_at.is_some());
         write_meta(dir.path(), &meta).unwrap();
         let closed = read_meta(dir.path(), "acme").unwrap().unwrap();
         assert_eq!(closed.status, "closed");

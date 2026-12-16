@@ -8,9 +8,9 @@ use chrono::Duration;
 use locus_core::adapters::freeze_string_arg;
 use locus_core::{
     args_digest, build_isolated_env, call_tool, control_tools, decrypt_graph, encrypt_graph,
-    notifications_enabled, required_grant_count, Binding, BindingBody, GraphEnvelope, GraphMeta,
-    LocusConfig, LocusError, NotifyConfig, PinSource, Policy, ProviderBinding, Scope, SealKey,
-    Session, Store, GRAPH_MAGIC,
+    notifications_enabled, required_grant_count, ApprovalStatus, Binding, BindingBody,
+    GraphEnvelope, GraphMeta, LocusConfig, LocusError, NotifyConfig, PinSource, Policy,
+    ProviderBinding, Scope, SealKey, Session, Store, GRAPH_MAGIC,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -766,12 +766,13 @@ fn inv_dual_control_requires_two_principals() {
             "agent",
         )
         .unwrap();
-    assert!(pending.is_pending());
+    assert_eq!(pending.status, ApprovalStatus::Pending);
     assert!(store.tool_requires_dual_control("acme", "supabase.table.delete"));
 
     let one = store.grant_approval(&pending.id, None, "alice").unwrap();
-    assert!(
-        one.is_pending(),
+    assert_eq!(
+        one.status,
+        ApprovalStatus::Pending,
         "single principal must leave dual-control pending"
     );
     assert_eq!(one.grants.len(), 1);
