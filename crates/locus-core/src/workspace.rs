@@ -136,7 +136,14 @@ impl StagedFile {
     /// destination is replaced itself; its target is never written.
     pub fn commit(mut self) -> Result<PathBuf> {
         fs::rename(&self.tmp, &self.target).map_err(|e| {
-            LocusError::msg(format!("could not write {}: {e}", self.target.display()))
+            LocusError::msg(format!(
+                "could not write {}: {e}; check the directory is writable (`ls -ld {}`) and re-run",
+                self.target.display(),
+                self.target
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .display()
+            ))
         })?;
         self.committed = true;
         Ok(self.target.clone())
@@ -171,7 +178,7 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(LocusError::msg(format!(
-                "could not inspect {}: {e}",
+                "could not inspect {}: {e}; check its permissions, or remove it and re-run",
                 target.display()
             )));
         }

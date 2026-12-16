@@ -285,7 +285,7 @@ impl Store {
         let home = home.into();
         let not_initialized = || {
             LocusError::msg(format!(
-                "{} is not initialized (no seal key)",
+                "{} is not initialized (no seal key): run `locus quickstart` (or `locus init`) to create it, or point LOCUS_HOME at an initialized home",
                 home.display()
             ))
         };
@@ -790,7 +790,7 @@ impl Store {
             || alias_or_id.contains('\0')
         {
             return Err(LocusError::msg(format!(
-                "invalid binding name '{alias_or_id}': path separators and '..' are not allowed"
+                "invalid binding name '{alias_or_id}': path separators and '..' are not allowed; use the alias shown by `locus binding list`"
             )));
         }
         // Prefer alias filename (alias charset validated on save; still constrain join)
@@ -1252,7 +1252,7 @@ impl Store {
         }
         if seen.len() < 2 {
             return Err(LocusError::msg(
-                "namespaced pin requires at least two distinct bindings",
+                "namespaced pin requires at least two distinct bindings: pass them as `--ns <alias1>,<alias2>` (list aliases with `locus binding list`), or pin one with `locus enter <alias>`",
             ));
         }
         let primary = seen[0].clone();
@@ -1479,9 +1479,9 @@ impl Store {
             revoked: false,
         };
         fs::create_dir_all(self.mcp_grants_dir())?;
-        let path = self
-            .mcp_grant_path(&grant_id)
-            .ok_or_else(|| LocusError::msg("invalid grant id"))?;
+        let path = self.mcp_grant_path(&grant_id).ok_or_else(|| {
+            LocusError::msg("invalid grant id: list grants with `locus mcp list`")
+        })?;
         // Fail closed on grant_id collision: never overwrite an existing
         // grant record (create_new / O_EXCL semantics).
         crate::fs_atomic::write_private_new(
@@ -2217,7 +2217,7 @@ impl Store {
         let report = crate::autopin_suggest::suggest(&self.home, cwd)?;
         let Some(alias) = report.suggestion.clone() else {
             return Err(LocusError::msg(format!(
-                "no autopin suggestion to apply ({}); nothing was written",
+                "no autopin suggestion to apply ({}); nothing was written. Pin by hand with `locus enter <alias>`, or re-check with `locus autopin suggest`",
                 report.reason
             )));
         };
@@ -2509,7 +2509,9 @@ impl Store {
     ) -> Result<EngagementInitPlan> {
         validate_name_component("alias", alias)?;
         if tenant.trim().is_empty() {
-            return Err(LocusError::msg("tenant must be non-empty"));
+            return Err(LocusError::msg(
+                "tenant must be non-empty: pass `--tenant <name>`",
+            ));
         }
 
         let binding_path = self.bindings_dir().join(format!("{alias}.toml"));
@@ -3369,7 +3371,7 @@ impl Store {
 
         if rec.has_grant_from(principal) {
             return Err(LocusError::msg(format!(
-                "local advisory label '{principal}' is already recorded for approval {id}"
+                "local advisory label '{principal}' is already recorded for approval {id}; record a different label with `locus approve grant {id} --as <other-name>`, or check state with `locus approve list`"
             )));
         }
 
@@ -3469,7 +3471,7 @@ impl Store {
         let rec = self.load_approval(id)?;
         if !rec.is_valid_grant() {
             return Err(LocusError::msg(format!(
-                "approval {id} is not a valid grant (status={}, expired={})",
+                "approval {id} is not a valid grant (status={}, expired={}); re-run the tool call to open a new request, then find it with `locus approve list`",
                 rec.status.as_str(),
                 rec.expires_at
                     .map(|e| (Utc::now() > e).to_string())
@@ -3479,7 +3481,7 @@ impl Store {
         let digest = args_digest(args);
         if !rec.matches_call(tool, binding, &digest) {
             return Err(LocusError::msg(format!(
-                "approval {id} does not match this call (tool/binding/args_digest)"
+                "approval {id} does not match this call (tool/binding/args_digest); a grant covers exactly one call, so re-run the tool call to open a new request and find it with `locus approve list`"
             )));
         }
         Ok(rec)
@@ -3901,7 +3903,7 @@ pub fn renew_bounds(
     let lifetime_ends_at = session
         .pinned_at
         .checked_add_signed(lifetime)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     if now >= lifetime_ends_at {
         return Err(LocusError::msg(format!(
             "pin reached policy.max_session_lifetime ({lifetime_raw}) at {}; renew refused, \
@@ -3912,7 +3914,7 @@ pub fn renew_bounds(
     }
     let by_ttl = now
         .checked_add_signed(max_ttl)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     let (new_expiry, capped_by) = if by_ttl <= lifetime_ends_at {
         (by_ttl, "max_ttl")
     } else {
@@ -3920,11 +3922,11 @@ pub fn renew_bounds(
     };
     // Round down to whole seconds so the rfc3339 seal tuple is stable.
     let new_expiry = DateTime::<Utc>::from_timestamp(new_expiry.timestamp(), 0)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     let min_extension = session
         .expires_at
         .checked_add_signed(Duration::minutes(1))
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     if new_expiry < min_extension {
         let why = if capped_by == "max_session_lifetime" {
             format!(
@@ -3937,7 +3939,7 @@ pub fn renew_bounds(
             "pin is already at policy.max_ttl; renew again later".to_string()
         };
         return Err(LocusError::msg(format!(
-            "renew would not extend the pin by at least 1m (expires {}): {why}",
+            "renew would not extend the pin by at least 1m (expires {}): {why}; pin fresh with `locus enter <alias>` if it has expired",
             session.expires_at.to_rfc3339()
         )));
     }
@@ -4235,7 +4237,7 @@ fn apply_target(cwd: &Path) -> Result<PathBuf> {
     let root_c = fs::canonicalize(&root)?;
     if !fs::canonicalize(cwd)?.starts_with(&root_c) {
         return Err(LocusError::msg(
-            "git toplevel does not contain the current directory; refusing to write .locus.toml",
+            "git toplevel does not contain the current directory; refusing to write .locus.toml. cd into the repository root and re-run, or write the file by hand",
         ));
     }
     match find_workspace(cwd)? {
@@ -4421,6 +4423,30 @@ pub fn locus_home() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terse_refusals_name_the_command_that_fixes_them() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let err = super::Store::open_existing(&home).unwrap_err().to_string();
+        assert!(err.contains("`locus quickstart`"), "{err}");
+
+        let s = super::Store::open(&home).unwrap();
+        let err = s.load_binding("../x").unwrap_err().to_string();
+        assert!(err.contains("`locus binding list`"), "{err}");
+
+        let err = s
+            .pin_namespaced_with_ttl(&["a".into(), "a".into()], d.path(), None, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--ns <alias1>,<alias2>"), "{err}");
+
+        let err = s
+            .engagement_init_preflight("acme", " ", d.path(), false, false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`--tenant <name>`"), "{err}");
+    }
+
     #[test]
     fn open_existing_never_creates_a_home_or_seal_key() {
         let d = tempfile::tempdir().unwrap();
