@@ -90,12 +90,13 @@ preview without the flag; `--dry-run` produces the plan schema. Combining
 These forms run a child or a server rather than plan changes, so the flag is
 absent from their option list and rejected when given. A top-level
 `locus --dry-run <form>` fails with `unexpected argument '--dry-run' found`
-(exit 2). Placed after the subcommand, `exec`, `run` and `ci run` first fail
-their own argument check — `locus exec --dry-run -- true` exits 1 with
+(exit 2). Where the child command begins, `exec`, `run` and `ci run` fail
+their shared argument check — `locus exec --dry-run -- true` exits 1 with
 "`--dry-run` is not a `locus exec` option, and a command cannot start with
-`-`" — while `serve`, `dashboard` and `mcp` exit 2. `mcp` also lists `mint`,
-`list` and `revoke` subcommands; those are separate forms in the
-documents table above.
+`-`" — while `serve`, `dashboard` and `mcp` exit 2. On `run` / `ci run` a
+flag placed before the required `--binding` reports the missing `--binding`
+(exit 2) instead. `mcp` also lists `mint`, `list` and `revoke` subcommands;
+those are separate forms in the documents table above.
 
 ## Grouping help pages
 
