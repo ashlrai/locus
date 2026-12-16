@@ -1816,9 +1816,16 @@ fn authenticate_server(
     let expected_executable = fs::canonicalize(&endpoint.owner_executable).map_err(|_| {
         LocusError::AuthorityAnchorUnavailable("broker owner executable is unavailable".into())
     })?;
-    let peer_executable = fs::canonicalize(&peer.executable).map_err(|_| {
-        LocusError::AuthorityAnchorUnavailable("broker server executable is unavailable".into())
-    })?;
+    // The peer normally reports the very path the broker recorded; resolving
+    // one string twice cannot disagree, so only a differently spelled peer
+    // path pays its own realpath (once per broker request).
+    let peer_executable = if Path::new(&endpoint.owner_executable) == peer.executable {
+        expected_executable.clone()
+    } else {
+        fs::canonicalize(&peer.executable).map_err(|_| {
+            LocusError::AuthorityAnchorUnavailable("broker server executable is unavailable".into())
+        })?
+    };
     if peer.uid != current_uid
         || peer.pid != endpoint.owner_pid
         || peer_executable != expected_executable
@@ -3190,7 +3197,13 @@ mod platform {
     }
 
     fn socket_parent() -> PathBuf {
-        let base = fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+        // `/tmp` is root-owned system layout (`/private/tmp` on macOS), so its
+        // realpath is resolved once per process instead of on each of the
+        // three uses per broker request. The per-user directory below it is
+        // still checked with O_NOFOLLOW on every use (`secure_socket_parent`).
+        static TMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let base =
+            TMP.get_or_init(|| fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp")));
         // SAFETY: geteuid has no preconditions.
         let uid = unsafe { libc::geteuid() };
         base.join(format!("locus-authority-{uid}"))
