@@ -15,9 +15,9 @@
 use chrono::Duration;
 use locus_core::isolation::build_routed_cli_env;
 use locus_core::{
-    build_ci_env_map, build_isolated_env_opts, ci_secrets_allowed, find_executable_on_path,
-    find_file_in_paths, find_on_path, is_executable_file, is_runtime_env_key, Binding, BindingBody,
-    PinSource, Policy, ProviderBinding, Scope, SealKey, Session,
+    build_ci_env_map, build_isolated_env_opts, ci_secrets_allowed, find_file_in_paths,
+    is_executable_file, is_runtime_env_key, Binding, BindingBody, PinSource, Policy,
+    ProviderBinding, Scope, SealKey, Session,
 };
 use std::ffi::OsStr;
 use std::sync::Mutex;
@@ -191,6 +191,7 @@ fn path_lookup_first_regular_file_wins_and_dirs_are_not_files() {
 #[cfg(unix)]
 #[test]
 fn find_on_path_detects_but_only_executable_variant_skips_non_executables() {
+    use locus_core::{find_executable_on_path, find_on_path};
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let one = tempdir().unwrap();
     let two = tempdir().unwrap();
