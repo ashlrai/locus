@@ -205,17 +205,20 @@ fn rewrite_toml(source: &str, binary: &str) -> Result<String> {
     Ok(doc.to_string())
 }
 
+/// User configs `pin --rewrite-configs` may rewrite, relative to the home
+/// directory, with the entry shape each one uses.
+pub(crate) const HOME_CONFIGS: [(&str, u8); 3] = [
+    (".codex/config.toml", 0),
+    (".claude.json", 1),
+    (".cursor/mcp.json", 2),
+];
+
 pub fn prepare() -> Result<Rewrite> {
     let binary = native_binary()?;
     let binary = binary.to_str().context("locus-mcp path is not UTF-8")?;
     let home = dirs::home_dir().context("HOME is unavailable")?;
-    let paths = [
-        (".codex/config.toml", 0),
-        (".claude.json", 1),
-        (".cursor/mcp.json", 2),
-    ];
     let mut changes = Vec::new();
-    for (relative, kind) in paths {
+    for (relative, kind) in HOME_CONFIGS {
         let path = home.join(relative);
         let original = match read_config(&path) {
             Ok((data, _)) => data,

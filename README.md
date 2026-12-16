@@ -64,7 +64,7 @@ What you should see:
 
 - **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict. A `phantom_missing` WARN is expected unless you use Phantom Secrets.
 - **Step 3:** a session ID and an expiry time.
-- **Step 4:** a line that starts with the pinned alias and `tenant=personal`, then the providers, then `ok`.
+- **Step 4:** a line with the pinned alias and `tenant=personal`, then the providers, then an `exec as personal` line and `ok`.
 - **Step 5:** `pin_mismatch: expected binding 'acme' but 'personal' is pinned; nothing was run.` and exit code 1.
 
 ### Details
@@ -99,7 +99,7 @@ On npm 11, allow the install scripts or the release binary is not linked until a
 
 Homebrew and Cargo are in [Install options](#install-options). npm tracks the latest release. The Homebrew tap can lag behind it, so check `locus --version` after `brew install`.
 
-Read state as JSON. The first key is `schema`. Failures on stderr use `locus.error.v1`. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
+Read state as JSON. The first key is `schema`. A failing command prints a `locus.error.v1` object on stderr, and on stdout too unless it already printed a report. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
 
 ```bash
 locus whoami --json
