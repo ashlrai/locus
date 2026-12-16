@@ -329,7 +329,7 @@ impl Store {
     }
 
     pub fn config_path(&self) -> PathBuf {
-        self.home.join("config.toml")
+        config::config_path(&self.home)
     }
 
     pub fn seal_key_path(&self) -> PathBuf {
@@ -4449,7 +4449,7 @@ mod tests {
             assert_eq!(cfg.default_binding.as_deref(), Some("acme"));
             assert!(cfg.require_pin);
             assert_eq!(fs::read_dir(parent)?.count(), 1, "temp already renamed");
-            fs::File::open(parent)?.sync_all()?;
+            crate::fs_atomic::sync_dir(parent)?;
             synced = true;
             Ok(())
         })

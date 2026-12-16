@@ -1932,6 +1932,26 @@ mod windows_tests {
     }
 }
 
+/// Open `path` read-only without following a final symlink (`O_NOFOLLOW`) or,
+/// on Windows, a reparse point (`FILE_FLAG_OPEN_REPARSE_POINT`). Shared by the
+/// endpoint-record and authority-executable readers, which then `fstat` the
+/// handle themselves.
+fn open_read_no_reparse(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
+    }
+    options.open(path)
+}
+
 fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
     let bytes = serde_json::to_vec(endpoint)?;
     crate::fs_atomic::write_private(&endpoint_path(home), &bytes)?;
@@ -1973,19 +1993,7 @@ fn read_endpoint_file(home: &Path) -> Result<AuthorityAnchorEndpoint> {
             ));
         }
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let file = options.open(&path)?;
+    let file = open_read_no_reparse(&path)?;
     let opened = file.metadata()?;
     #[cfg(not(unix))]
     let _ = &opened;
@@ -2138,19 +2146,7 @@ fn executable_identity(path: &Path) -> Result<ExecutableIdentity> {
             "authority executable is not an unlinked regular file".into(),
         ));
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let mut file = options.open(path)?;
+    let mut file = open_read_no_reparse(path)?;
     let before = file.metadata()?;
     if !before.is_file() {
         return Err(LocusError::AuthorityAnchorUnavailable(
