@@ -3,7 +3,7 @@
 <!-- fresh:begin release -->
 Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 All notable changes to this project will be documented in this file.
