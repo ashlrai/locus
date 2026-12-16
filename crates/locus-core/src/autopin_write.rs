@@ -44,7 +44,6 @@ pub(crate) fn write_default_binding_with_sync(
     binding: &Binding,
     sync_parent: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<()> {
-    use std::io::Write;
     let existing = read_locus_toml_nofollow(file)?;
     // Recheck the policy from the exact read used to build the update: a
     // policy changed since planning must not allow a blocked winner through.
@@ -83,37 +82,13 @@ pub(crate) fn write_default_binding_with_sync(
     let dir = file
         .parent()
         .ok_or_else(|| LocusError::msg("workspace file has no parent"))?;
-    let tmp = dir.join(format!(
-        ".locus.toml.{}.tmp",
-        crate::fs_atomic::temp_nonce()
-    ));
-    let mut o = fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::fs::PermissionsExt;
-        let mode = existing
-            .as_ref()
-            .map(|(_, permissions)| permissions.mode() & 0o777)
-            .unwrap_or(0o644);
-        o.mode(mode).custom_flags(libc::O_NOFOLLOW);
-    }
-    let res = (|| -> std::io::Result<()> {
-        let mut f = o.open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        if let Some((_, permissions)) = existing {
-            // fchmod restores bits removed by umask using the same fd whose
-            // contents are synced below; never chmod through the target path.
-            f.set_permissions(permissions)?;
-        }
-        f.sync_all()?;
-        fs::rename(&tmp, file)?;
-        // File fsync alone does not make its new directory entry durable.
-        sync_parent(dir)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res.map_err(Into::into)
+    crate::fs_atomic::write_replacing(
+        file,
+        text.as_bytes(),
+        existing.as_ref().map(|(_, permissions)| permissions),
+        0o644,
+    )?;
+    // File fsync alone does not make its new directory entry durable.
+    sync_parent(dir)?;
+    Ok(())
 }
