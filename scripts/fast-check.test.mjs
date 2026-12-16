@@ -11,6 +11,8 @@ function fixture(t) {
   const home = join(root, 'home');
   mkdirSync(home);
   const env = { ...process.env, HOME: home,
+    // The assertions match plain Cargo diagnostics, even when CI forces color.
+    CARGO_TERM_COLOR: 'never',
     CARGO_HOME: process.env.CARGO_HOME || join(process.env.HOME, '.cargo'),
     RUSTUP_HOME: process.env.RUSTUP_HOME || join(process.env.HOME, '.rustup') };
   function run(command, args, extraEnv = {}) {
