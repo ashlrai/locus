@@ -35,10 +35,10 @@ pub enum LocusError {
     #[error("binding authority mismatch: {0}; human re-pin required: `locus enter <alias>` (if refused, `locus leave --force` first)")]
     BindingAuthorityMismatch(String),
 
-    #[error("session authority anchor unavailable: {0}; human re-pin required")]
+    #[error("session authority anchor unavailable: {0}; human re-pin required: {fix}", fix = REPIN_FIX)]
     AuthorityAnchorUnavailable(String),
 
-    #[error("session authority generation is stale or unknown; human re-pin required")]
+    #[error("session authority generation is stale or unknown (the shell that pinned exited or the pin was replaced); human re-pin required: {fix}", fix = REPIN_FIX)]
     AuthorityAnchorMismatch,
 
     #[error("executor authority unavailable: {0}; use an explicit supervised `locus exec`, `locus run`, or `locus ci run` boundary")]
@@ -70,17 +70,51 @@ pub enum LocusError {
     #[error("workspace requires an active pin (require_pin = true in .locus.toml); run `locus enter <alias>` (`locus binding list` shows aliases)")]
     PinRequired,
 
+    // The wrapped errors below are deliberately NOT `#[source]`/`#[from]`:
+    // the Display already carries the inner text, and a source would make
+    // anyhow's `{:#}` chain print it twice ("io: Permission denied: Permission
+    // denied"). `From` impls are written out below instead.
     #[error("io: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
 
     #[error("toml: {0}")]
-    TomlDe(#[from] toml::de::Error),
+    TomlDe(toml::de::Error),
 
     #[error("toml serialize: {0}")]
-    TomlSer(#[from] toml::ser::Error),
+    TomlSer(toml::ser::Error),
 
     #[error("json: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(serde_json::Error),
+}
+
+/// Fix for a dead or stale broker generation. `locus enter` replaces such a
+/// pin in place, so the hint is enter-first (no `leave --force`); the CLI
+/// appends an alias- and shell-specific recipe, with the force-clear fallback,
+/// when it knows the active alias. Agents cannot pin: this is operator text.
+const REPIN_FIX: &str = "run `locus enter <alias>` from an operator shell";
+
+impl From<std::io::Error> for LocusError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl From<toml::de::Error> for LocusError {
+    fn from(e: toml::de::Error) -> Self {
+        Self::TomlDe(e)
+    }
+}
+
+impl From<toml::ser::Error> for LocusError {
+    fn from(e: toml::ser::Error) -> Self {
+        Self::TomlSer(e)
+    }
+}
+
+impl From<serde_json::Error> for LocusError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, LocusError>;
@@ -160,6 +194,14 @@ mod tests {
                 "`locus binding show <alias>`",
             ),
             (LocusError::PinRequired, "`locus enter <alias>`"),
+            (
+                LocusError::AuthorityAnchorUnavailable("no supervised broker".into()),
+                "human re-pin required: run `locus enter <alias>` from an operator shell",
+            ),
+            (
+                LocusError::AuthorityAnchorMismatch,
+                "human re-pin required: run `locus enter <alias>` from an operator shell",
+            ),
         ] {
             let text = err.to_string();
             assert!(text.contains(needle), "{text}");
@@ -167,6 +209,22 @@ mod tests {
         assert!(LocusError::LegacySessionSeal
             .to_string()
             .contains("human re-pin required"));
+    }
+
+    #[test]
+    fn wrapped_errors_do_not_repeat_their_cause_in_the_chain() {
+        // anyhow's `{:#}` prints Display then every `source()`; a source here
+        // would print "io: Permission denied: Permission denied".
+        let io = LocusError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Permission denied (os error 13)",
+        ));
+        assert_eq!(io.to_string(), "io: Permission denied (os error 13)");
+        let json = LocusError::from(serde_json::from_str::<u8>("x").unwrap_err());
+        let toml = LocusError::from(toml::from_str::<toml::Value>("[").unwrap_err());
+        for err in [&io, &json, &toml] {
+            assert!(std::error::Error::source(err).is_none(), "{err}");
+        }
     }
 
     #[test]

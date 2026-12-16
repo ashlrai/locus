@@ -106,9 +106,9 @@ pub use approval::{
     EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
 };
 pub use authority_anchor::{
-    control_capability_file, control_capability_status, mint_ephemeral_control_capability,
-    mint_persisted_control_capability, persist_control_capability,
-    read_persisted_control_capability, restrict_validation_to_executor,
+    capability_overwrite_refused, control_capability_file, control_capability_status,
+    mint_ephemeral_control_capability, mint_persisted_control_capability,
+    persist_control_capability, read_persisted_control_capability, restrict_validation_to_executor,
     run_authority_anchor_server_if_requested, unpersist_control_capability,
     ControlCapabilityStatus, CONTROL_CAPABILITY_ENV, EXECUTOR_CAPABILITY_ENV,
 };

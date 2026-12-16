@@ -2303,12 +2303,7 @@ fn cmd_capability(sub: CapabilityCmd, json: bool, dry_run: bool) -> Result<()> {
                 Some(existing) if existing == value.trim() => {
                     plan.note("control capability already persisted — nothing to write");
                 }
-                Some(_) => {
-                    bail!(
-                        "a different control capability is already persisted — the real run refuses \
-                         to overwrite it (export the persisted value or delete the file deliberately)"
-                    );
-                }
+                Some(_) => return Err(locus_core::capability_overwrite_refused(s.home()).into()),
                 None => {
                     plan.write_file(&file, Some("this shell's control capability, 0600".into()));
                 }

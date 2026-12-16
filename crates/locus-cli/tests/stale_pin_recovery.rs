@@ -887,6 +887,17 @@ fn dead_non_local_control_pin_is_refused() {
         "{}",
         stderr(&out)
     );
+    // What it was, and the exact operator fix.
+    assert!(
+        stderr(&out).contains("minted for a CI, run, or delegated session"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("`locus leave --force`, then `locus enter <alias>`"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// (4) Strict posture (`init --no-persist-capability`): no persisted
