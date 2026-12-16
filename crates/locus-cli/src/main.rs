@@ -3924,9 +3924,13 @@ fn cmd_engagement(sub: EngagementCmd, json: bool, dry_run: bool) -> Result<()> {
 
 fn cmd_whoami(json: bool) -> Result<()> {
     let s = store()?;
-    // Detect drift before reporting
-    let _ = s.check_drift_and_freeze();
-    let w = s.whoami().map_err(|e| {
+    // Drift check (may freeze) + whoami in one pass over the pin.
+    let w = match s.check_pin() {
+        Ok(Some(pin)) => pin.whoami,
+        Ok(None) => Err(locus_core::LocusError::NotPinned),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| {
         let alias = active_alias_hint(&s);
         wedged_session_recovery_for(anyhow::Error::new(e), alias.as_deref())
     })?;
@@ -4053,7 +4057,11 @@ struct StatusPinCheck {
 /// whose broker died with the shell that pinned. A missing control
 /// capability is the one gap that is reported as unverified rather than
 /// invalid, matching `agent report`'s `status_oneline`.
-fn status_pin_check(s: &Store, session: &Session, seal_ok: bool) -> StatusPinCheck {
+fn status_pin_check(
+    session: &Session,
+    seal_ok: bool,
+    whoami: locus_core::Result<locus_core::Whoami>,
+) -> StatusPinCheck {
     use locus_core::recovery::{is_stale_pin_error, stale_pin_recovery};
     let alias = Some(session.binding_alias.as_str());
     if !seal_ok {
@@ -4063,7 +4071,7 @@ fn status_pin_check(s: &Store, session: &Session, seal_ok: bool) -> StatusPinChe
             ..Default::default()
         };
     }
-    match s.whoami() {
+    match whoami {
         Ok(_) => StatusPinCheck {
             usable: true,
             verified: true,

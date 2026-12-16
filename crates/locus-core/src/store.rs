@@ -191,6 +191,17 @@ pub struct Store {
     existing_only: bool,
 }
 
+/// One read of the active pin for `status` / `whoami`: see [`Store::check_pin`].
+#[derive(Debug)]
+pub struct PinCheck {
+    /// The pin as stored (after any freeze the drift check wrote).
+    pub session: Session,
+    /// Seal HMAC verifies and the session has not expired.
+    pub seal_ok: bool,
+    /// What [`Store::whoami`] returns for this pin.
+    pub whoami: Result<Whoami>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedSession {
     pub session: Session,
@@ -2648,6 +2659,57 @@ impl Store {
 
     fn whoami_from_session(&self, session: Session) -> Result<Whoami> {
         let binding = self.load_binding(&session.binding_alias)?;
+        Self::whoami_from_parts(session, &binding)
+    }
+
+    /// [`Store::check_drift_and_freeze`] followed by [`Store::whoami`], for
+    /// `locus status` and `locus whoami` (the shell prompt hook runs
+    /// `status --oneline` on every prompt). Same checks and outcomes, but the
+    /// pin is read and parsed once, the broker is asked once and the binding
+    /// is loaded once; the two separate calls did each of those two or three
+    /// times.
+    ///
+    /// `Ok(None)` means unpinned. The drift check runs only when the seal
+    /// (expiry aside) and the broker both accept the session: otherwise it
+    /// can never freeze, and these callers discarded its report anyway. A
+    /// freeze asks the broker again before writing (see
+    /// [`Store::check_drift_and_freeze_fresh`]); the frozen pin is then
+    /// re-read and checked from scratch.
+    pub fn check_pin(&self) -> Result<Option<PinCheck>> {
+        let Some(resolved) = self.resolve_active_session()? else {
+            return Ok(None);
+        };
+        let key = self.seal_key()?;
+        let seal = resolved.session.verify_seal(&key);
+        let seal_ok = seal.is_ok();
+        let seal_usable = matches!(seal, Ok(()) | Err(LocusError::SessionExpired(_)));
+        let authority = self.validate_session_authority(&resolved.session);
+        let binding = self.load_binding(&resolved.session.binding_alias);
+
+        if seal_usable && authority.is_ok() {
+            // Drift-check errors were always ignored here (`let _ =`).
+            let drift = self.check_drift_and_freeze_inner(&resolved, true, binding.as_ref().ok());
+            if drift.is_ok_and(|d| d.frozen) && !resolved.session.frozen {
+                return Ok(self.resolve_active_session()?.map(|fresh| PinCheck {
+                    seal_ok: fresh.session.verify_seal(&key).is_ok(),
+                    whoami: self.whoami_for(&fresh),
+                    session: fresh.session,
+                }));
+            }
+        }
+
+        let whoami = seal
+            .and(authority)
+            .and(binding)
+            .and_then(|binding| Self::whoami_from_parts(resolved.session.clone(), &binding));
+        Ok(Some(PinCheck {
+            session: resolved.session,
+            seal_ok,
+            whoami,
+        }))
+    }
+
+    fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
         let backing = session.backing.as_ref().ok_or(LocusError::InvalidSeal)?;
         Ok(Whoami {
             session_id: session.session_id,
@@ -4904,6 +4966,75 @@ credential_ref = "ghp_UNSAFE/CANARY"
             store.require_active().unwrap_err(),
             LocusError::InvalidSeal
         ));
+    }
+
+    /// `check_pin` must report what `check_drift_and_freeze` + `whoami`
+    /// reported, in every pin state `status` and `whoami` distinguish.
+    #[test]
+    fn check_pin_matches_drift_check_then_whoami() {
+        let _env_guard = lock_session_env();
+        std::env::remove_var("LOCUS_SESSION_ID");
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut acme = sample_binding("acme", "acme-corp", "p1");
+        store.save_binding(&acme).unwrap();
+
+        // Unpinned.
+        assert!(store.check_pin().unwrap().is_none());
+
+        // Healthy pin: same identity as whoami, nothing frozen.
+        let pinned = store.pin("acme", dir.path(), None, false).unwrap();
+        let pin = store.check_pin().unwrap().unwrap();
+        assert!(pin.seal_ok);
+        assert!(!pin.session.frozen);
+        let w = pin.whoami.unwrap();
+        let expected = store.whoami().unwrap();
+        assert_eq!(w.session_id, pinned.session_id);
+        assert_eq!(w.session_id, expected.session_id);
+        assert_eq!(w.binding_alias, expected.binding_alias);
+        assert_eq!(w.seal, expected.seal);
+        assert_eq!(w.providers.len(), expected.providers.len());
+        assert!(!w.frozen);
+
+        // Binding drift under the pin: frozen on disk and reported frozen,
+        // with a freshly verifying seal and an audit event.
+        acme.providers[0].scope.project_ref = Some("drifted".into());
+        store.save_binding(&acme).unwrap();
+        let pin = store.check_pin().unwrap().unwrap();
+        assert!(pin.session.frozen);
+        assert!(pin.seal_ok, "freeze reseals the pin");
+        let w = pin.whoami.unwrap();
+        assert!(w.frozen);
+        assert_eq!(w.frozen_reason.as_deref(), Some("providers_drift"));
+        assert!(store.active_session().unwrap().unwrap().frozen);
+        let freezes = store
+            .read_audit_events()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.op == "session.freeze")
+            .count();
+        assert_eq!(freezes, 1);
+        // A second pass does not freeze (or audit) again.
+        assert!(store.check_pin().unwrap().unwrap().session.frozen);
+        let freezes_after = store
+            .read_audit_events()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.op == "session.freeze")
+            .count();
+        assert_eq!(freezes_after, 1);
+
+        // Tampered seal: not ok, whoami refuses, and nothing is rewritten.
+        let path = store.active_session_path();
+        let mut s: Session = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        s.seal = "deadbeef".into();
+        let tampered = serde_json::to_string(&s).unwrap();
+        fs::write(&path, &tampered).unwrap();
+        let pin = store.check_pin().unwrap().unwrap();
+        assert!(!pin.seal_ok);
+        assert!(matches!(pin.whoami, Err(LocusError::InvalidSeal)));
+        assert!(matches!(store.whoami(), Err(LocusError::InvalidSeal)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), tampered);
     }
 
     #[test]
