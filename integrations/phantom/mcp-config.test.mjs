@@ -26,6 +26,8 @@ for (const [name, locus] of [["phantom", phantom], ["ashlr-hub", legacyHub]]) {
     ["null servers", '{"mcpServers":null,"keep":true}'],
     ["array servers", '{"mcpServers":[{"command":"keep-me"}]}'],
     ["scalar servers", '{"mcpServers":"keep-me"}'],
+    ["scalar server entry", '{"mcpServers":{"other":"keep-me"}}'],
+    ["array server entry", '{"mcpServers":{"other":["keep-me"]}}'],
   ]) {
     test(`${name}: refuses ${shape} without altering the existing config`, (t) => {
       const path = configFile(t, raw);
@@ -75,7 +77,24 @@ for (const [name, locus] of [["phantom", phantom], ["ashlr-hub", legacyHub]]) {
     });
   });
 
+  test(`${name}: preserves non-stdio remote server entries`, (t) => {
+    const existing = { mcpServers: { remote: { type: "http", url: "https://example.invalid/mcp" } } };
+    const path = configFile(t, JSON.stringify(existing));
+    const result = locus.registerLocusInMcpConfig(path, options);
+    assert.equal(result.written, true);
+    assert.deepEqual(result.config.mcpServers.remote, existing.mcpServers.remote);
+    assert.deepEqual(result.config.mcpServers.locus, locus.locusServerSpec(options));
+  });
+
   test(`${name}: forgiving pure parser retains its existing contract`, () => {
     assert.deepEqual(locus.parseMcpConfigJson("not-json"), { mcpServers: {} });
+    assert.deepEqual(locus.parseMcpConfigJson('{"mcpServers":null,"keep":true}'), {
+      keep: true,
+      mcpServers: {},
+    });
+    assert.deepEqual(
+      locus.parseMcpConfigJson('{"mcpServers":{"ok":{"command":"x"},"bad":"drop"}}'),
+      { mcpServers: { ok: { command: "x" } } },
+    );
   });
 }
