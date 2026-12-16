@@ -144,3 +144,52 @@ test("workflow schedule strings match the smoke cron env", () => {
   assert.equal(["0", "57", "59"].includes(minute), false);
   assert.equal(["10", "22"].includes(hour), false);
 });
+
+const ciWorkflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+
+function ciJob(id) {
+  const job = ciWorkflow.match(new RegExp(`^  ${id}:\\n(?:^ {4}.*\\n|^\\n)*`, "m"));
+  assert.ok(job, `missing CI job ${id}`);
+  return job[0];
+}
+
+test("affected Linux tests run beside Clippy on both pre-merge events", () => {
+  const fast = ciJob("fast");
+  const wrappers = ciJob("wrappers");
+  assert.doesNotMatch(fast + wrappers, /^    (needs|if):/m);
+  assert.match(fast, /run: cargo clippy --workspace --all-targets -- -D warnings/);
+  assert.doesNotMatch(fast, /scripts\/ci\/os-cargo\.mjs/);
+  assert.match(wrappers, /fetch-depth: 0/);
+  assert.match(wrappers, /name: Affected tests\n +if: github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
+  assert.match(wrappers, /CARGO_VERBS: test\n +run: node scripts\/ci\/os-cargo\.mjs/);
+});
+
+test("the required fast and wrapper jobs cover checks shared with the Linux full job", () => {
+  const full = ciJob("check");
+  const fast = ciJob("fast");
+  const wrappers = ciJob("wrappers");
+  assert.match(ciJob("gate"), /needs: \[fast, wrappers, sandbox, secret-scan, check, msrv, secret-shape\]/);
+  for (const command of ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]) {
+    assert.ok(fast.includes(command));
+    assert.ok(!full.includes(command));
+  }
+  for (const command of ["node scripts/check-crypto.mjs", "node --test scripts/e2e-workspace-selection.test.mjs", "node --test scripts/e2e-workspace-success-cleanup.test.mjs"]) {
+    assert.ok(wrappers.includes(command));
+    assert.ok(!full.includes(command));
+  }
+  assert.match(full, /cargo nextest run --workspace --no-fail-fast/);
+  assert.match(full, /cargo test --workspace --doc/);
+});
+
+test("only the default-branch Linux full job writes the shared test cache", () => {
+  const restore = ciJob("wrappers").match(/name: Restore Rust test dependencies[\s\S]*?(?=^      - name:)/m)?.[0];
+  const save = ciJob("check").match(/name: Cache Rust test dependencies[\s\S]*?(?=^      - name:)/m)?.[0];
+  assert.ok(restore && save);
+  const cacheConfig = /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n +with:\n +shared-key: linux-tests\n +cache-bin: false/;
+  assert.match(restore, cacheConfig);
+  assert.match(save, cacheConfig);
+  assert.equal(restore.match(cacheConfig)[0], save.match(cacheConfig)[0]);
+  assert.match(restore, /save-if: false/);
+  assert.ok(save.includes("save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"));
+  assert.doesNotMatch(ciJob("fast"), /shared-key: linux-tests/);
+});
