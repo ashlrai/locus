@@ -1591,13 +1591,6 @@ impl Store {
         Ok(Some(revoked))
     }
 
-    /// Load a session by `session_id` from `sessions/*.json` (active, run-*, ci-*).
-    pub fn load_session_by_id(&self, session_id: &str) -> Result<Option<Session>> {
-        Ok(self
-            .load_session_by_id_resolved(session_id)?
-            .map(|resolved| resolved.session))
-    }
-
     pub fn load_session_by_id_resolved(&self, session_id: &str) -> Result<Option<ResolvedSession>> {
         let Some(path) = self.session_path_by_id(session_id)? else {
             return Ok(None);

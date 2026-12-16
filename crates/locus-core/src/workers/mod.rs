@@ -68,19 +68,6 @@ impl WorkerKey {
             provider: provider.into(),
         }
     }
-
-    /// Key for a binding: namespaced when `binding_alias` is non-empty and
-    /// differs from a pure exclusive slot, or when caller opts in.
-    pub fn for_binding(
-        session_id: impl Into<String>,
-        binding_alias: Option<&str>,
-        provider: impl Into<String>,
-    ) -> Self {
-        match binding_alias {
-            Some(a) if !a.is_empty() => Self::namespaced(session_id, a, provider),
-            _ => Self::new(session_id, provider),
-        }
-    }
 }
 
 /// Lifecycle state of a worker slot.
