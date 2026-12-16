@@ -28,7 +28,7 @@
 //! secret, and delete `history.key` to unlink all past hashes from future ones.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
@@ -60,13 +60,9 @@ pub struct HistoryEntry {
     pub remote_hashes: Vec<String>,
 }
 
-fn open_opts(create_new: bool) -> fs::OpenOptions {
+fn lock_opts() -> fs::OpenOptions {
     let mut o = fs::OpenOptions::new();
-    if create_new {
-        o.write(true).create_new(true);
-    } else {
-        o.read(true).write(true).create(true).truncate(false);
-    }
+    o.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -104,12 +100,8 @@ pub fn history_key(home: &Path) -> std::io::Result<Vec<u8>> {
     let mut nonce = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut nonce);
     let tmp = home.join(format!(".{KEY_FILE}.{}.tmp", hex::encode(nonce)));
-    let res = (|| {
-        let mut f = open_opts(true).open(&tmp)?;
-        f.write_all(hex::encode(key).as_bytes())?;
-        f.sync_all()?;
-        fs::hard_link(&tmp, &p)
-    })();
+    let res = crate::fs_atomic::write_private_new(&tmp, hex::encode(key).as_bytes())
+        .and_then(|()| fs::hard_link(&tmp, &p));
     let _ = fs::remove_file(&tmp);
     match res {
         Ok(()) => Ok(key.to_vec()),
@@ -243,7 +235,7 @@ fn try_record(
 }
 
 fn with_lock<T>(home: &Path, f: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
-    let lock = open_opts(false).open(home.join(LOCK_FILE))?;
+    let lock = lock_opts().open(home.join(LOCK_FILE))?;
     lock.lock_exclusive()?;
     f(&path(home))
 }
@@ -693,7 +685,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let repo = git_repo_with_remote("git@github.com:acme-corp/app.git");
         try_record(home.path(), "pin", Some("acme"), None, Some(repo.path())).unwrap();
-        let lock = open_opts(false).open(home.path().join(LOCK_FILE)).unwrap();
+        let lock = lock_opts().open(home.path().join(LOCK_FILE)).unwrap();
         lock.lock_exclusive().unwrap();
         let h = home.path().to_path_buf();
         let leaver = std::thread::spawn(move || record_leave(&h, "acme", None));
