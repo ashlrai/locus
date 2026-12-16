@@ -13,8 +13,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use locus_core::{
-    build_doctor_report, external_approval_authority_enabled, filter_audit_events, find_workspace,
-    parse_ttl, phantom_on_path, DoctorExternal, Store, VERSION,
+    build_doctor_report, external_approval_authority_enabled, find_workspace, parse_ttl,
+    phantom_on_path, DoctorExternal, Store, VERSION,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -431,9 +431,10 @@ async fn api_events(
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
-    let all = s.read_audit_events().map_err(store_err)?;
     let last = q.last.clamp(1, 500);
-    let events = filter_audit_events(&all, last, q.op.as_deref(), q.binding.as_deref());
+    let events = s
+        .tail_audit_events(last, q.op.as_deref(), q.binding.as_deref())
+        .map_err(store_err)?;
     Ok(Json(json!({ "events": events, "last": last })))
 }
 

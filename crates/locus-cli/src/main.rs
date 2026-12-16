@@ -41,7 +41,7 @@ use locus_core::{
     agent_report_from_doctor, all_recipes, build_ci_env_map, build_doctor_report,
     build_isolated_env_opts, build_release_manifest, builtin_manifest, ci_secrets_allowed,
     client_mcp_config, default_export_filename, export_content_type, export_events,
-    export_forensics_pack, filter_audit_events, find_workspace, known_providers, list_adapters,
+    export_forensics_pack, find_workspace, known_providers, list_adapters,
     list_trust_keys_with_origin, load_merged_trust_keys, mcp_agent_env, migrate_legacy_phantom_ref,
     parse_ed25519_signing_key, parse_manifest, parse_release_manifest, parse_ttl, phantom_on_path,
     post_audit_webhook, probe_agent_options, probe_mcp_registered, recipe_toml_snippet,
@@ -10212,8 +10212,7 @@ fn events_filter_hint(
 
 fn cmd_events(last: usize, op: Option<String>, binding: Option<String>, json: bool) -> Result<()> {
     let s = store()?;
-    let all = s.read_audit_events()?;
-    let events = filter_audit_events(&all, last, op.as_deref(), binding.as_deref());
+    let events = s.tail_audit_events(last, op.as_deref(), binding.as_deref())?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&events)?);
@@ -10241,6 +10240,8 @@ fn cmd_events(last: usize, op: Option<String>, binding: Option<String>, json: bo
         // A filter that matches nothing is usually a typo (`--op pinn`,
         // `--binding acmee`): name what the log does hold so the next query
         // can be right without reading the raw file.
+        // Only this empty-result path needs the whole log.
+        let all = s.read_audit_events()?;
         if let Some(hint) = events_filter_hint(&all, op.as_deref(), binding.as_deref()) {
             println!("   {hint}");
         }
