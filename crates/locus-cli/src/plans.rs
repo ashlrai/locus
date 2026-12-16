@@ -578,14 +578,14 @@ pub(super) fn plan_adapter(sub: AdapterCmd, json: bool) -> Result<()> {
         AdapterCmd::Install { id, yes } => {
             let sources = locus_core::marketplace::load_index_sources(home)?;
             if sources.is_empty() {
-                bail!("no community indexes configured; use locus adapter registry index add <HTTPS URL>");
+                bail!("{}", super::NO_INDEXES);
             }
             for source in &sources {
                 locus_core::marketplace::validate_index_url(&source.url)?;
             }
             let keys = load_merged_trust_keys(home);
             if keys.is_empty() {
-                bail!("install requires explicit trusted publisher trust keys (locus adapter trust add)");
+                bail!("{}", super::NO_TRUST_KEYS);
             }
             let mut plan = dry_run::Plan::new(format!("locus adapter install {id}"));
             plan.write_file(

@@ -21,13 +21,13 @@ pub enum LocusError {
     )]
     NotPinned,
 
-    #[error("invalid session seal")]
+    #[error("invalid session seal: the pin file was edited, is unreadable, or was sealed by another key; clear it with `locus leave --force`, then `locus enter <alias>`")]
     InvalidSeal,
 
-    #[error("legacy session seal is incomplete; human re-pin required")]
+    #[error("legacy session seal is incomplete (pinned by an older locus); human re-pin required: `locus leave --force`, then `locus enter <alias>`")]
     LegacySessionSeal,
 
-    #[error("binding authority mismatch: {0}; human re-pin required")]
+    #[error("binding authority mismatch: {0}; human re-pin required: `locus enter <alias>` (if refused, `locus leave --force` first)")]
     BindingAuthorityMismatch(String),
 
     #[error("session authority anchor unavailable: {0}; human re-pin required")]
@@ -45,7 +45,7 @@ pub enum LocusError {
     SessionExpired(String),
 
     /// Active pin was frozen after binding drift — human must re-pin.
-    #[error("session_frozen: re-pin ({0})")]
+    #[error("session_frozen: re-pin ({0}); the binding changed under the active pin. Review it with `locus binding show <alias>`, then `locus enter <alias>`")]
     SessionFrozen(String),
 
     /// The workspace's `.locus.toml` `allowed_bindings` excludes this binding.
@@ -62,7 +62,7 @@ pub enum LocusError {
         allowed: Vec<String>,
     },
 
-    #[error("workspace requires an active pin (require_pin = true)")]
+    #[error("workspace requires an active pin (require_pin = true in .locus.toml); run `locus enter <alias>` (`locus binding list` shows aliases)")]
     PinRequired,
 
     #[error("io: {0}")]
@@ -125,6 +125,35 @@ mod tests {
     fn binding_not_allowed_with_empty_list_says_none() {
         let err = LocusError::binding_not_allowed("x", Path::new("/w/.locus.toml"), &[]);
         assert!(err.to_string().contains("allows: none"), "{err}");
+    }
+
+    #[test]
+    fn pin_errors_name_the_command_that_fixes_them() {
+        for (err, needle) in [
+            (
+                LocusError::InvalidSeal,
+                "`locus leave --force`, then `locus enter <alias>`",
+            ),
+            (
+                LocusError::LegacySessionSeal,
+                "`locus leave --force`, then `locus enter <alias>`",
+            ),
+            (
+                LocusError::BindingAuthorityMismatch("x".into()),
+                "`locus enter <alias>` (if refused, `locus leave --force` first)",
+            ),
+            (
+                LocusError::SessionFrozen("drift".into()),
+                "`locus binding show <alias>`",
+            ),
+            (LocusError::PinRequired, "`locus enter <alias>`"),
+        ] {
+            let text = err.to_string();
+            assert!(text.contains(needle), "{text}");
+        }
+        assert!(LocusError::LegacySessionSeal
+            .to_string()
+            .contains("human re-pin required"));
     }
 
     #[test]

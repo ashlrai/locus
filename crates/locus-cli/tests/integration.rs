@@ -38,6 +38,8 @@ mod dry_run_no_side_effects;
 mod dry_run_review_matrix;
 #[path = "dry_run_snapshot_scope.rs"]
 mod dry_run_snapshot_scope;
+#[path = "errmsg_actionable.rs"]
+mod errmsg_actionable;
 #[path = "exec_exit_codes.rs"]
 mod exec_exit_codes;
 #[path = "exec_expect.rs"]
