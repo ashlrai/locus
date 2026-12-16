@@ -51,11 +51,14 @@ security measure.
 | `serve` | Starts a server. |
 | `dashboard` | Starts a dashboard server. |
 
-These forms have no Locus plan. `locus exec --dry-run -- env` exits 1 from
-exec's argument check; other placements and the other listed commands reject
-the flag as a usage error (exit 2). A `--dry-run` after `--` belongs to the
-child, not to Locus. Subcommands such as `mcp mint` are classified separately
-in the table above.
+These forms have no Locus plan. On `exec`, `run` and `ci run` a `--dry-run`
+that lands where the child command begins exits 1 from the shared argument
+check (`locus exec --dry-run -- env`, `locus run -b a --dry-run -- env`);
+other placements and the other listed commands reject the flag as a usage
+error (exit 2) — on `run` / `ci run` a flag placed before the required
+`--binding` reports the missing `--binding`. A `--dry-run` after `--`
+belongs to the child, not to Locus. Subcommands such as `mcp mint` are
+classified separately in the table above.
 
 - `doctor --fix --apply --dry-run` and `offboard <alias> --apply --dry-run` are usage
   errors (exit 2). `agent setup
