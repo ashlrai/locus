@@ -636,12 +636,10 @@ fn supervised_mcp_fallback_on_dead_pin_names_the_recovery() {
 
     // Stub locus-mcp that exits at once; only locus's own stderr is asserted.
     let stub = cwd.path().join("fake-locus-mcp");
-    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    common::write_executable_script(&stub, "#!/bin/sh\nexit 0\n", 0o755);
+    #[cfg(not(unix))]
+    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
 
     let out = locus_fail_closed(
         home.path(),

@@ -1,19 +1,7 @@
 //! Test-only helpers shared across `locus-core` unit tests.
 
-use std::path::PathBuf;
-
 /// Env var naming the single test a re-executed child process must run.
 const ISOLATED_TEST_ENV: &str = "LOCUS_TEST_ISOLATED_CHILD";
-
-/// A named scratch dir under the system temp dir, cleaned then created.
-/// `tag` namespaces the dir (`locus-{tag}-test-{name}`) so parallel test
-/// modules never share one path.
-pub(crate) fn tmp_home(tag: &str, name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("locus-{tag}-test-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// Run the calling test in a fresh, single-threaded child process.
 ///
@@ -73,4 +61,34 @@ pub(crate) fn run_in_isolated_process_with_env(
         "isolated test {name} did not run exactly one test:\n{stdout}"
     );
     false
+}
+
+/// Write an executable script via a short-lived `/bin/sh` child so this
+/// multi-threaded test process never holds an open writable fd to `path`.
+///
+/// On Linux, if a sibling test thread calls `fork()`/`clone()` while this
+/// thread holds a writable fd to a script, the child inherits that fd until
+/// `execve` completes and this thread's immediate `execve(path)` fails with
+/// `ETXTBSY` ("Text file busy"). Delegating the write and `chmod` to a reaped
+/// child guarantees `i_writecount == 0` before returning.
+#[cfg(unix)]
+pub(crate) fn write_executable_script(path: &std::path::Path, body: &str, mode: u32) {
+    let mode_octal = format!("{mode:o}");
+    let status = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "umask 077 && rm -f -- \"$1\" && printf '%s' \"$2\" > \"$1\" && chmod \"$3\" \"$1\"",
+            "sh",
+        ])
+        .arg(path)
+        .arg(body)
+        .arg(&mode_octal)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("spawn /bin/sh to write executable test script");
+    assert!(
+        status.success(),
+        "failed to write executable script {}: {status}",
+        path.display()
+    );
 }

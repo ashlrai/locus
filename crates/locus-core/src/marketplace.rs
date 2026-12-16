@@ -741,8 +741,11 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use std::io::Write;
 
-    fn tmp_home(name: &str) -> PathBuf {
-        crate::test_support::tmp_home("marketplace", name)
+    fn tmp_home(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("locus-marketplace-test-{name}-"))
+            .tempdir()
+            .unwrap()
     }
 
     fn test_keypair() -> (SigningKey, RegistryTrustKey) {
@@ -790,37 +793,38 @@ mod tests {
     #[test]
     fn install_verifies_signature_fail_closed() {
         let home = tmp_home("sig");
+        let home = home.path();
         let (signing, trust) = test_keypair();
 
         // Unsigned → refused.
         let mut unsigned = signed_manifest("linear", &["linear.issue"], &signing);
         unsigned.entry.signature = None;
         unsigned.entry.signed_by = None;
-        assert!(install_adapter(&home, &unsigned, std::slice::from_ref(&trust), true).is_err());
+        assert!(install_adapter(home, &unsigned, std::slice::from_ref(&trust), true).is_err());
 
         // Signed by an unknown key → refused.
         let other = SigningKey::from_bytes(&[9u8; 32]);
         let wrong_key = signed_manifest("linear", &["linear.issue"], &other);
-        assert!(install_adapter(&home, &wrong_key, std::slice::from_ref(&trust), true).is_err());
+        assert!(install_adapter(home, &wrong_key, std::slice::from_ref(&trust), true).is_err());
 
         // Tampered after signing → refused.
         let mut tampered = signed_manifest("linear", &["linear.issue"], &signing);
         tampered.entry.tools.push("linear.admin".to_string());
-        assert!(install_adapter(&home, &tampered, std::slice::from_ref(&trust), true).is_err());
+        assert!(install_adapter(home, &tampered, std::slice::from_ref(&trust), true).is_err());
 
         // Valid → installed.
         let good = signed_manifest("linear", &["linear.issue"], &signing);
-        let report = install_adapter(&home, &good, std::slice::from_ref(&trust), true).unwrap();
+        let report = install_adapter(home, &good, std::slice::from_ref(&trust), true).unwrap();
         assert_eq!(report.id, "linear");
         assert!(!report.updated);
         assert_eq!(report.added_tools, vec!["linear.issue".to_string()]);
-        let recs = load_installed(&home).unwrap();
+        let recs = load_installed(home).unwrap();
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].signed_by.as_deref(), Some("test-publisher"));
         // Manifest persisted with mode-safe write; ledger has digest.
         assert!(!recs[0].digest.is_empty());
         let loaded =
-            load_installed_manifest_with_keys(&home, "linear", std::slice::from_ref(&trust))
+            load_installed_manifest_with_keys(home, "linear", std::slice::from_ref(&trust))
                 .unwrap();
         assert_eq!(loaded.credential_env.as_deref(), Some("LINEAR_API_KEY"));
     }
@@ -828,20 +832,22 @@ mod tests {
     #[test]
     fn install_rejects_path_traversal_ids() {
         let home = tmp_home("traversal");
+        let home = home.path();
         let (signing, trust) = test_keypair();
         let mut m = signed_manifest("../evil", &["x"], &signing);
         // sign_entry covers the id, so re-sign after mutating.
         m.entry.signature = Some(sign_entry_material_ed25519(&m.signing_material(), &signing));
-        assert!(install_adapter(&home, &m, &[trust], true).is_err());
+        assert!(install_adapter(home, &m, &[trust], true).is_err());
         assert!(!home.join(ADAPTERS_DIR).join("evil.json").exists());
     }
 
     #[test]
     fn update_widening_requires_explicit_approval() {
         let home = tmp_home("widen");
+        let home = home.path();
         let (signing, trust) = test_keypair();
         install_adapter(
-            &home,
+            home,
             &signed_manifest("notion", &["notion.read"], &signing),
             std::slice::from_ref(&trust),
             true,
@@ -850,16 +856,16 @@ mod tests {
 
         // Narrowing is always allowed.
         let narrower = signed_manifest("notion", &[], &signing);
-        let r = install_adapter(&home, &narrower, std::slice::from_ref(&trust), true).unwrap();
+        let r = install_adapter(home, &narrower, std::slice::from_ref(&trust), true).unwrap();
         assert!(r.updated);
         assert_eq!(r.removed_tools, vec!["notion.read".to_string()]);
 
         // Widening without approval → refused.
         let wider = signed_manifest("notion", &["notion.read", "notion.write"], &signing);
-        let err = install_adapter(&home, &wider, std::slice::from_ref(&trust), false).unwrap_err();
+        let err = install_adapter(home, &wider, std::slice::from_ref(&trust), false).unwrap_err();
         assert!(err.to_string().contains("without explicit approval"));
         // …and with approval → accepted, diff reported.
-        let r2 = install_adapter(&home, &wider, std::slice::from_ref(&trust), true).unwrap();
+        let r2 = install_adapter(home, &wider, std::slice::from_ref(&trust), true).unwrap();
         assert_eq!(
             r2.added_tools,
             vec!["notion.read".to_string(), "notion.write".to_string()]
@@ -869,17 +875,18 @@ mod tests {
     #[test]
     fn uninstall_removes_manifest_and_ledger() {
         let home = tmp_home("uninstall");
+        let home = home.path();
         let (signing, trust) = test_keypair();
         install_adapter(
-            &home,
+            home,
             &signed_manifest("customfigma", &["customfigma.file"], &signing),
             &[trust],
             true,
         )
         .unwrap();
-        assert!(uninstall_adapter(&home, "customfigma").unwrap());
-        assert!(!uninstall_adapter(&home, "customfigma").unwrap());
-        assert!(load_installed(&home).unwrap().is_empty());
+        assert!(uninstall_adapter(home, "customfigma").unwrap());
+        assert!(!uninstall_adapter(home, "customfigma").unwrap());
+        assert!(load_installed(home).unwrap().is_empty());
     }
 
     #[test]
@@ -916,16 +923,17 @@ mod tests {
     #[test]
     fn index_sources_round_trip() {
         let home = tmp_home("indexes");
-        assert!(load_index_sources(&home).unwrap().is_empty());
+        let home = home.path();
+        assert!(load_index_sources(home).unwrap().is_empty());
         save_index_sources(
-            &home,
+            home,
             &[IndexSource {
                 name: "curated".into(),
                 url: "https://adapters.example.com/index.json".into(),
             }],
         )
         .unwrap();
-        let back = load_index_sources(&home).unwrap();
+        let back = load_index_sources(home).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].name, "curated");
     }
@@ -1041,19 +1049,20 @@ mod tests {
     #[test]
     fn installed_envelope_rechecks_current_trust_and_ledger() {
         let home = tmp_home("installed-recheck");
+        let home = home.path();
         let (signing, trust) = test_keypair();
         let good = signed_manifest("linear", &["linear.read"], &signing);
-        install_adapter(&home, &good, std::slice::from_ref(&trust), true).unwrap();
-        assert!(load_installed_manifest_with_keys(&home, "linear", &[]).is_err());
+        install_adapter(home, &good, std::slice::from_ref(&trust), true).unwrap();
+        assert!(load_installed_manifest_with_keys(home, "linear", &[]).is_err());
         let mut tampered = good.clone();
         tampered.upstream.as_mut().unwrap().command = "attacker".into();
         std::fs::write(
-            manifest_path(&home, "linear"),
+            manifest_path(home, "linear"),
             serde_json::to_vec(&tampered).unwrap(),
         )
         .unwrap();
         assert!(
-            load_installed_manifest_with_keys(&home, "linear", std::slice::from_ref(&trust))
+            load_installed_manifest_with_keys(home, "linear", std::slice::from_ref(&trust))
                 .is_err()
         );
         tampered.entry.signature = Some(sign_entry_material_ed25519(
@@ -1061,12 +1070,12 @@ mod tests {
             &signing,
         ));
         std::fs::write(
-            manifest_path(&home, "linear"),
+            manifest_path(home, "linear"),
             serde_json::to_vec(&tampered).unwrap(),
         )
         .unwrap();
         assert!(
-            load_installed_manifest_with_keys(&home, "linear", &[trust]).is_err(),
+            load_installed_manifest_with_keys(home, "linear", &[trust]).is_err(),
             "valid signature cannot replace ledger-bound bytes silently"
         );
     }
@@ -1132,14 +1141,15 @@ mod tests {
     #[test]
     fn installed_manifest_symlinks_are_refused() {
         let home = tmp_home("no-follow");
+        let home = home.path();
         let (signing, trust) = test_keypair();
         let manifest = signed_manifest("linear", &["linear.read"], &signing);
-        install_adapter(&home, &manifest, std::slice::from_ref(&trust), true).unwrap();
-        let path = manifest_path(&home, "linear");
+        install_adapter(home, &manifest, std::slice::from_ref(&trust), true).unwrap();
+        let path = manifest_path(home, "linear");
         let outside = home.join("outside.json");
         std::fs::rename(&path, &outside).unwrap();
         std::os::unix::fs::symlink(&outside, &path).unwrap();
-        assert!(load_installed_manifest_with_keys(&home, "linear", &[trust]).is_err());
+        assert!(load_installed_manifest_with_keys(home, "linear", &[trust]).is_err());
     }
     #[test]
     fn weak_ed25519_key_cannot_authorize_an_arbitrary_executable_envelope() {

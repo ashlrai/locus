@@ -671,6 +671,12 @@ mod tests {
 
     #[test]
     fn resolve_webhook_url_explicit_and_env() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "resolve_webhook_url_explicit_and_env",
+        ) {
+            return;
+        }
         assert_eq!(
             resolve_audit_webhook_url(Some(" http://example.test/hook ")).as_deref(),
             Some("http://example.test/hook")
@@ -678,7 +684,6 @@ mod tests {
         assert_eq!(resolve_audit_webhook_url(Some("  ")), None);
         assert_eq!(resolve_audit_webhook_url(Some("")), None);
 
-        let prev = std::env::var_os(AUDIT_WEBHOOK_URL_ENV);
         std::env::remove_var(AUDIT_WEBHOOK_URL_ENV);
         assert_eq!(resolve_audit_webhook_url(None), None);
         std::env::set_var(AUDIT_WEBHOOK_URL_ENV, "https://siem.example/ingest");
@@ -688,10 +693,6 @@ mod tests {
         );
         std::env::set_var(AUDIT_WEBHOOK_URL_ENV, "   ");
         assert_eq!(resolve_audit_webhook_url(None), None);
-        match prev {
-            Some(v) => std::env::set_var(AUDIT_WEBHOOK_URL_ENV, v),
-            None => std::env::remove_var(AUDIT_WEBHOOK_URL_ENV),
-        }
     }
 
     #[test]

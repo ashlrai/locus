@@ -11437,14 +11437,25 @@ mod setup_merge_tests {
     // ── claude user scope: CLI-managed registration (mock PATH shim) ────
 
     /// Executable `claude` stand-in recording its argv; unix-only (shebang).
+    ///
+    /// Written via a short-lived `/bin/sh` child so this multi-threaded test
+    /// binary never holds an open writable fd to `claude` while sibling tests
+    /// concurrently `fork()`/`clone()`, eliminating Linux `ETXTBSY`.
     #[cfg(unix)]
     fn write_claude_shim(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let p = dir.join("claude");
-        std::fs::write(&p, body).unwrap();
-        let mut perms = std::fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&p, perms).unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "umask 077 && rm -f -- \"$1\" && printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+                "sh",
+            ])
+            .arg(&p)
+            .arg(body)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .expect("spawn /bin/sh to write claude test shim");
+        assert!(status.success(), "write claude shim failed: {status}");
         p
     }
 
@@ -12402,21 +12413,41 @@ mod touchid_tests {
     /// Serialize env-var mutations across tests in this binary.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn touchid_mock_ok_allows_grant_confirm() {
-        let _g = ENV_LOCK.lock().unwrap();
-        std::env::set_var("LOCUS_TOUCHID_MOCK", "ok");
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _var = EnvVarGuard::set("LOCUS_TOUCHID_MOCK", "ok");
         let r = confirm_grant_touchid("alice", "appr_aabbccddeeff001122334455", "t", "b");
-        std::env::remove_var("LOCUS_TOUCHID_MOCK");
         assert!(r.is_ok(), "mock ok should allow: {r:?}");
     }
 
     #[test]
     fn touchid_mock_cancel_fails_closed() {
-        let _g = ENV_LOCK.lock().unwrap();
-        std::env::set_var("LOCUS_TOUCHID_MOCK", "cancel");
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _var = EnvVarGuard::set("LOCUS_TOUCHID_MOCK", "cancel");
         let r = confirm_grant_touchid("alice", "appr_aabbccddeeff001122334455", "t", "b");
-        std::env::remove_var("LOCUS_TOUCHID_MOCK");
         assert!(r.is_err(), "mock cancel must fail closed");
         let msg = r.unwrap_err().to_string();
         assert!(
@@ -12428,10 +12459,9 @@ mod touchid_tests {
 
     #[test]
     fn touchid_mock_deny_fails_closed() {
-        let _g = ENV_LOCK.lock().unwrap();
-        std::env::set_var("LOCUS_TOUCHID_MOCK", "deny");
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _var = EnvVarGuard::set("LOCUS_TOUCHID_MOCK", "deny");
         let r = confirm_grant_touchid("bob", "appr_aabbccddeeff001122334455", "t", "b");
-        std::env::remove_var("LOCUS_TOUCHID_MOCK");
         assert!(r.is_err());
     }
 
@@ -13479,9 +13509,18 @@ mod agent_contract_tests {
 
     #[test]
     fn json_and_env_force_non_interactive() {
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(v) => std::env::set_var(crate::dry_run::NON_INTERACTIVE_ENV, v),
+                    None => std::env::remove_var(crate::dry_run::NON_INTERACTIVE_ENV),
+                }
+            }
+        }
         assert!(!crate::dry_run::interactive(true));
+        let _restore = Restore(std::env::var_os(crate::dry_run::NON_INTERACTIVE_ENV));
         std::env::set_var(crate::dry_run::NON_INTERACTIVE_ENV, "1");
         assert!(!crate::dry_run::interactive(false));
-        std::env::remove_var(crate::dry_run::NON_INTERACTIVE_ENV);
     }
 }

@@ -8,7 +8,41 @@ use locus_core::{
     find_workspace, stage_file_replace, Binding, BindingBody, Policy, ProviderBinding, Scope,
     Store,
 };
+use std::ffi::OsString;
+use std::sync::{Mutex, MutexGuard};
 use tempfile::tempdir;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    saved: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    fn acquire() -> Self {
+        Self {
+            _lock: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+            saved: Vec::new(),
+        }
+    }
+
+    fn set(&mut self, key: &'static str, value: &str) {
+        self.saved.push((key, std::env::var_os(key)));
+        std::env::set_var(key, value);
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
 
 #[test]
 fn empty_workspace_initializes_without_affecting_another_workspace() {
@@ -158,6 +192,7 @@ fn binding(
 
 #[test]
 fn pin_acme_vs_personal_exclusive_credential_refs() {
+    let _env = EnvGuard::acquire();
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
 
@@ -243,7 +278,8 @@ fn pin_acme_vs_personal_exclusive_credential_refs() {
 
 #[test]
 fn production_library_rejects_test_credentials_even_with_env_opt_in() {
-    std::env::set_var("LOCUS_ALLOW_TEST_CREDS", "1");
+    let mut env = EnvGuard::acquire();
+    env.set("LOCUS_ALLOW_TEST_CREDS", "1");
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let binding = binding(
@@ -257,13 +293,13 @@ fn production_library_rejects_test_credentials_even_with_env_opt_in() {
     );
 
     let error = store.save_binding(&binding).unwrap_err().to_string();
-    std::env::remove_var("LOCUS_ALLOW_TEST_CREDS");
     assert!(error.contains("invalid credential_ref"));
     assert!(!error.contains("RELEASE_CANARY"));
 }
 
 #[test]
 fn resolution_failures_and_child_env_never_expose_locator_names() {
+    let _env = EnvGuard::acquire();
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let binding = binding(
@@ -290,6 +326,7 @@ fn resolution_failures_and_child_env_never_expose_locator_names() {
 
 #[test]
 fn provider_worker_gets_only_its_named_provider_credential_and_scope() {
+    let mut env = EnvGuard::acquire();
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let mut scoped = binding(
@@ -304,8 +341,8 @@ fn provider_worker_gets_only_its_named_provider_credential_and_scope() {
     scoped.providers.retain(|p| p.provider != "vercel");
     store.save_binding(&scoped).unwrap();
     let session = store.pin("scoped", dir.path(), None, false).unwrap();
-    std::env::set_var("LOCUS_TEST_GITHUB_CANARY", "github-secret-canary");
-    std::env::set_var("LOCUS_TEST_SUPABASE_CANARY", "supabase-secret-canary");
+    env.set("LOCUS_TEST_GITHUB_CANARY", "github-secret-canary");
+    env.set("LOCUS_TEST_SUPABASE_CANARY", "supabase-secret-canary");
 
     let github =
         build_isolated_env_for_provider_opts(&session, &scoped, &scoped.providers[0], true);
@@ -335,9 +372,6 @@ fn provider_worker_gets_only_its_named_provider_credential_and_scope() {
         supabase.vars.get("LOCUS_PROVIDERS").map(String::as_str),
         Some("supabase")
     );
-
-    std::env::remove_var("LOCUS_TEST_GITHUB_CANARY");
-    std::env::remove_var("LOCUS_TEST_SUPABASE_CANARY");
 }
 
 #[test]
@@ -392,6 +426,7 @@ fn call_tool_github_and_vercel_scope_under_pin() {
 
 #[test]
 fn gateway_and_proxy_variables_from_the_parent_never_reach_the_child() {
+    let mut env_guard = EnvGuard::acquire();
     // docs/gateway-base-urls.md says `locus exec` rebuilds the child env from an
     // allowlist, so a gateway URL or proxy exported in the parent shell is dropped.
     // This pins that behaviour: loosening the allowlist must be a deliberate change.
@@ -418,7 +453,7 @@ fn gateway_and_proxy_variables_from_the_parent_never_reach_the_child() {
         ("NO_PROXY", "localhost"),
     ];
     for (k, v) in dropped {
-        std::env::set_var(k, v);
+        env_guard.set(k, v);
     }
 
     let env = build_isolated_env(&session, &binding);
@@ -433,9 +468,5 @@ fn gateway_and_proxy_variables_from_the_parent_never_reach_the_child() {
     // The allowlist still passes what a command needs to run.
     if std::env::var_os("PATH").is_some() {
         assert!(env.vars.contains_key("PATH"));
-    }
-
-    for (k, _) in dropped {
-        std::env::remove_var(k);
     }
 }

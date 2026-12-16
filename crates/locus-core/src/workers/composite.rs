@@ -873,6 +873,12 @@ for line in sys.stdin:
 
     #[test]
     fn partial_multi_provider_startup_rolls_back_earlier_credential_child() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "partial_multi_provider_startup_rolls_back_earlier_credential_child",
+        ) {
+            return;
+        }
         if Command::new("python3").arg("--version").output().is_err() {
             return;
         }
@@ -951,8 +957,6 @@ for line in sys.stdin:
                 "earlier credential-bearing child {_pid} survived rollback"
             );
         }
-        std::env::remove_var("LOCUS_ROLLBACK_GITHUB");
-        std::env::remove_var("LOCUS_ROLLBACK_SUPABASE");
     }
 
     #[test]

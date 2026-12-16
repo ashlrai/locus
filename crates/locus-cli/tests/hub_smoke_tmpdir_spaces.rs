@@ -8,19 +8,30 @@
 //! needed. The stub records what the script allocated while it is running.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::write_executable_script;
+
 const STUB: &str = r#"#!/usr/bin/env bash
 case "$1 $2" in
+  "pin personal")
+    # `hub-smoke.sh` redirects stderr of `locus pin personal` to `$SMOKE_ERR`;
+    # stamping a per-run marker lets us identify our own error file even when
+    # another test run shares `/tmp`.
+    printf '%s\n' "$STUB_MARKER" >&2
+    ;;
   "agent report")
     if [[ "${3:-}" == "--json" ]]; then
       {
         printf 'home=%s\n' "$LOCUS_HOME"
         printf 'cwd=%s\n' "$(pwd -P)"
         for f in "${TMPDIR:-/tmp}"/locus-hub-smoke-err.*; do
-          [[ -f "$f" ]] && printf 'err=%s\n' "$f"
+          if [[ -f "$f" ]] && grep -qxF "$STUB_MARKER" "$f" 2>/dev/null; then
+            printf 'err=%s\n' "$f"
+          fi
         done
       } >>"$STUB_LOG"
     fi
@@ -63,16 +74,21 @@ fn run_smoke(tmpdir: Option<&Path>, fixture_root: &Path) -> Run {
     std::fs::create_dir_all(root.join("target/debug")).unwrap();
     std::fs::copy(script_path(), root.join("scripts/hub-smoke.sh")).unwrap();
     let stub = root.join("target/debug/locus");
-    std::fs::write(&stub, STUB).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_script(&stub, STUB, 0o755);
 
     let log = fixture_root.join("stub.log");
     let home = fixture_root.join("home");
     std::fs::create_dir(&home).unwrap();
+    let marker = format!(
+        "hub-smoke-err-marker-{}-{}",
+        std::process::id(),
+        fixture_root.display()
+    );
 
     let mut cmd = Command::new("bash");
     cmd.arg(root.join("scripts/hub-smoke.sh"))
         .env("STUB_LOG", &log)
+        .env("STUB_MARKER", &marker)
         .env("HOME", &home)
         .env_remove("LOCUS_HOME")
         .env_remove("LOCUS_SESSION_ID");

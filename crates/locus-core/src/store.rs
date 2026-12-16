@@ -5185,7 +5185,12 @@ mod tests {
 
     #[test]
     fn whoami_credential_presence_tracks_environment_resolution() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "whoami_credential_presence_tracks_environment_resolution",
+        ) {
+            return;
+        }
         const VAR: &str = "LOCUS_TEST_WHOAMI_CREDENTIAL";
         std::env::remove_var(VAR);
 
@@ -6348,6 +6353,13 @@ credential_ref = "ghp_UNSAFE/CANARY"
         use crate::approval::ApprovalStatus;
         use serde_json::json;
 
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "dual_control_one_grant_insufficient",
+        ) {
+            return;
+        }
+
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let mut b = sample_binding("acme", "acme-corp", "p1");
@@ -6388,13 +6400,8 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(hint.contains(&id), "hint must include approval id: {hint}");
 
         // One grant → still pending (partial notify is opt-in; LOCUS_NOTIFY off stays silent)
-        let prev_notify = std::env::var_os("LOCUS_NOTIFY");
         std::env::set_var("LOCUS_NOTIFY", "0");
         let partial = store.grant_approval(&id, None, "alice").unwrap();
-        match prev_notify {
-            Some(v) => std::env::set_var("LOCUS_NOTIFY", v),
-            None => std::env::remove_var("LOCUS_NOTIFY"),
-        }
         assert_eq!(partial.status, ApprovalStatus::Pending);
         assert_eq!(partial.grants.len(), 1);
         assert!(!partial.is_valid_grant());
@@ -7457,7 +7464,12 @@ allowed_bindings = ["acme"]
 
     #[test]
     fn create_ci_session_does_not_touch_active() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "create_ci_session_does_not_touch_active",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_SESSION_ID");
 
         let dir = tempdir().unwrap();
@@ -8233,7 +8245,12 @@ allowed_bindings = ["acme"]
 
     #[test]
     fn exact_ci_drift_freezes_ci_file_without_replacing_global_pin() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "exact_ci_drift_freezes_ci_file_without_replacing_global_pin",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_SESSION_ID");
 
         let dir = tempdir().unwrap();
@@ -8270,7 +8287,12 @@ allowed_bindings = ["acme"]
 
     #[test]
     fn locus_session_id_missing_does_not_fallthrough() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "locus_session_id_missing_does_not_fallthrough",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_SESSION_ID");
 
         let dir = tempdir().unwrap();

@@ -12,10 +12,13 @@
 
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::write_executable_script;
 
 const CANARY: &str = "sk-canary-phm-names";
 
@@ -71,8 +74,7 @@ fn setup(body: &str, phantom_project: bool) -> Env {
         log = log.display()
     );
     let p = bin.path().join("phantom");
-    fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_script(&p, "#!/bin/sh\nexit 0\n", 0o755);
     let phantom_exec = Command::new(&p)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -80,8 +82,7 @@ fn setup(body: &str, phantom_project: bool) -> Env {
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    fs::write(&p, script).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_script(&p, &script, 0o755);
     Env {
         home,
         proj,
