@@ -25,13 +25,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocusConfig {
     #[serde(default)]
-    pub daemon: DaemonConfig,
-    #[serde(default)]
     pub clients: ClientsConfig,
-    #[serde(default)]
-    pub credential: CredentialConfig,
-    #[serde(default)]
-    pub audit: AuditConfig,
     /// Opt-in git-remote → binding auto-pin rules.
     #[serde(default)]
     pub autopin: AutopinConfig,
@@ -185,18 +179,6 @@ pub struct NotifyConfig {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DaemonConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_start: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_ttl: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_can_pin: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_timeout: Option<String>,
-}
-
 /// Client / shell pin behaviour.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClientsConfig {
@@ -204,21 +186,6 @@ pub struct ClientsConfig {
     /// Used by shell hooks / `LOCUS_AUTO_ENTER` guidance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_pin: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CredentialConfig {
-    /// `phantom` | `keychain` — preference only; resolution still uses CredentialRefs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preferred: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AuditConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
 }
 
 /// `[autopin]` — git remote substring → binding alias (opt-in).
@@ -430,9 +397,38 @@ binding = "acme"
 "#;
         let cfg = LocusConfig::parse(raw).unwrap();
         assert_eq!(cfg.clients.auto_pin.as_deref(), Some("cwd"));
-        assert_eq!(cfg.daemon.default_ttl.as_deref(), Some("8h"));
         assert!(cfg.autopin.enabled);
         assert_eq!(cfg.autopin.remotes[0].binding, "acme");
+    }
+
+    /// `[daemon]`, `[credential]` and `[audit]` were never read and are gone.
+    /// Older config files that still carry them must keep loading, and a
+    /// rewrite (`locus notify on`) drops them.
+    #[test]
+    fn retired_tables_still_parse_and_are_dropped_on_rewrite() {
+        let raw = r#"
+[daemon]
+auto_start = true
+default_ttl = "8h"
+agent_can_pin = true
+approval_timeout = "5m"
+
+[credential]
+preferred = "keychain"
+
+[audit]
+enabled = true
+path = "/tmp/audit.jsonl"
+
+[notify]
+enabled = true
+"#;
+        let cfg = LocusConfig::parse(raw).unwrap();
+        assert!(cfg.notify.enabled);
+        let rewritten = cfg.to_toml().unwrap();
+        for gone in ["daemon", "agent_can_pin", "preferred", "[audit]"] {
+            assert!(!rewritten.contains(gone), "{gone} survived: {rewritten}");
+        }
     }
 
     #[test]

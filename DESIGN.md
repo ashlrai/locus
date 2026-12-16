@@ -1104,9 +1104,8 @@ Directory binding is the `.locus.toml` `default_binding` used by a bare
 Shipped layout: `$LOCUS_HOME` (default `~/.locus`) holds `config.toml`,
 `daemon.key`, `bindings/*.toml`, `sessions/`, `audit/events.jsonl` and
 `approvals/`; there is no `tenants/` directory, because the tenant is a field
-on each binding. `locus init` writes the `config.toml` below. The `[daemon]`,
-`[credential]` and `[audit]` tables are parsed but not used, so they are
-omitted; `[clients] auto_pin` is shown by `locus doctor` only.
+on each binding. `locus init` writes the `config.toml` below;
+`[clients] auto_pin` is shown by `locus doctor` only.
 
 ```toml
 # ~/.locus/config.toml (no secrets)
