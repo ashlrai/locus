@@ -1522,6 +1522,11 @@ fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
         "setup" => "locus setup --client claude   (claude|cursor|codex|grok|gemini|generic; --print previews)",
         "agent setup" => "locus agent setup --dry-run   (then --apply to write; --client claude|cursor|codex|grok|gemini|generic|all)",
         "approve" | "approve grant" | "approve deny" => "locus approve list   (then `locus approve grant <id> --as <label>` or `locus approve deny <id>`)",
+        "renew" => "locus renew   (takes no flags; for a different TTL re-enter: `locus enter <alias> --ttl 2h`)",
+        "leave" => "locus leave   (`--force` tears down a pin that no longer verifies)",
+        "serve" => "locus serve --port 8750   (127.0.0.1 only; `--open` launches a browser)",
+        "adapter trust add" => "locus adapter trust add --id <id> --ed25519-pub <base64-key>",
+        "adapter registry index add" => "locus adapter registry index add <https-url> --name <name>",
         "mcp mint" => "locus mcp mint --binding <alias>   (`locus binding list` shows aliases)",
         "mcp revoke" => "locus mcp revoke <grant-id>",
         "graph export" => "LOCUS_GRAPH_PASSPHRASE=\"<passphrase>\" locus graph export --out <file>",
@@ -1534,13 +1539,18 @@ fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
         _ => "",
     };
     if example.is_empty() {
-        format!("run `locus {} --help` for usage", path.join(" "))
-    } else {
-        format!(
-            "try `{example}`; `locus {} --help` has the rest",
-            path.join(" ")
-        )
+        return format!("run `locus {} --help` for usage", path.join(" "));
     }
+    // "cmd   (note)": quote only the command so a note's own `...` commands
+    // are not nested inside the outer backticks.
+    let (command, note) = match example.split_once("   (") {
+        Some((command, note)) => (command, format!(" ({note}")),
+        None => (example, String::new()),
+    };
+    format!(
+        "try `{command}`{note}; `locus {} --help` has the rest",
+        path.join(" ")
+    )
 }
 
 /// Exit for a failed parse with clap's own exit code (2 for usage errors),
@@ -4622,6 +4632,9 @@ fn cmd_exec(
                 if let Some(want) = expect {
                     check_expected_alias(&s, None, want)?;
                 }
+                // The store's "no active pin" text already names
+                // `locus enter <alias>`; a context prefix would repeat it.
+                return Err(wedged_session_recovery(anyhow::Error::new(e)));
             } else if !exact_session_selected() {
                 return Err(e).context("verify selected session authority");
             }
@@ -13154,6 +13167,17 @@ mod json_parse_error_tests {
             (&["agent", "setup"], "locus agent setup --dry-run"),
             (&["approve", "nope"], "locus approve list"),
             (&["approve", "deny"], "locus approve deny <id>"),
+            (&["renew", "--ttl", "2h"], "locus enter <alias> --ttl 2h"),
+            (&["leave", "--nope"], "locus leave"),
+            (&["serve", "--nope"], "locus serve --port 8750"),
+            (
+                &["adapter", "trust", "add", "zz"],
+                "--id <id> --ed25519-pub",
+            ),
+            (
+                &["adapter", "registry", "index", "add"],
+                "index add <https-url>",
+            ),
             (&["mcp", "mint"], "locus mcp mint --binding <alias>"),
             (&["graph", "import"], "locus graph import <file>"),
             (&["graph", "export"], "locus graph export --out <file>"),
@@ -13167,6 +13191,13 @@ mod json_parse_error_tests {
         ] {
             let hint = super::usage_hint(argv);
             assert!(hint.contains(needle), "{argv:?}: {hint}");
+            // Every command in the hint is its own `...` span: the note
+            // after the example sits outside the quoted command.
+            assert_eq!(hint.matches('`').count() % 2, 0, "{argv:?}: {hint}");
+            assert!(!hint.contains("   ("), "{argv:?}: {hint}");
+            for (i, span) in hint.split('`').enumerate() {
+                assert!(i % 2 == 0 || !span.contains(" ("), "{argv:?}: {hint}");
+            }
         }
     }
 

@@ -196,6 +196,18 @@ fn not_pinned_names_what_why_and_fix_commands() {
     assert!(err.contains("`locus enter <alias>`"), "{err}");
     assert!(err.contains("`locus binding list`"), "{err}");
     assert!(err.contains("`locus quickstart`"), "{err}");
+
+    // exec says the same once, not "need active pin for exec: no active pin: ...".
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        None,
+        &[],
+        &["exec", "--", "true"],
+    ));
+    assert!(err.starts_with("error: no active pin"), "{err}");
+    assert!(!err.contains("need active pin"), "{err}");
+    assert!(err.contains("`locus enter <alias>`"), "{err}");
 }
 
 #[test]
@@ -1397,6 +1409,15 @@ fn usage_errors_end_with_a_hint_naming_the_command_to_type() {
         (&["workspace", "init"], "locus workspace --default <alias>"),
         (&["binding", "show"], "locus binding show <alias>"),
         (&["bogus"], "locus --help"),
+        (&["renew", "--ttl", "2h"], "locus enter <alias> --ttl 2h"),
+        (
+            &["adapter", "trust", "add", "zz"],
+            "locus adapter trust add --id <id> --ed25519-pub",
+        ),
+        (
+            &["approve", "nope"],
+            "`locus approve list` (then `locus approve grant <id>",
+        ),
     ] {
         let out = run_locus(home.path(), cwd.path(), None, &[], args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
