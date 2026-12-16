@@ -1,6 +1,6 @@
-use super::{freeze_string_arg, AdapterTool, ProviderAdapter, ToolCallResult};
+use super::{freeze_string_arg, scope_freeze_error, AdapterTool, ProviderAdapter, ToolCallResult};
 use crate::binding::{Binding, ProviderBinding};
-use crate::error::{LocusError, Result};
+use crate::error::Result;
 use serde_json::{json, Value};
 
 pub struct VercelAdapter;
@@ -19,8 +19,8 @@ fn freeze_env_target(args: &Value, allowlist: &[String]) -> Result<Option<String
             None | Some(Value::Null) => continue,
             Some(Value::String(s)) => s.trim(),
             Some(other) if !allowlist.is_empty() => {
-                return Err(LocusError::msg(format!(
-                    "scope freeze: refusing non-string {key} ({other}); binding freezes env={allowlist:?}"
+                return Err(scope_freeze_error(format_args!(
+                    "refusing non-string {key} ({other}); binding freezes env={allowlist:?}"
                 )));
             }
             Some(_) => continue,
@@ -33,14 +33,14 @@ fn freeze_env_target(args: &Value, allowlist: &[String]) -> Result<Option<String
                 .iter()
                 .any(|a| a.eq_ignore_ascii_case(m) || a == "*")
         {
-            return Err(LocusError::msg(format!(
-                "scope freeze: refusing {key}={m:?}; binding freezes env={allowlist:?}"
+            return Err(scope_freeze_error(format_args!(
+                "refusing {key}={m:?}; binding freezes env={allowlist:?}"
             )));
         }
         match &chosen {
             Some(prev) if !prev.eq_ignore_ascii_case(m) => {
-                return Err(LocusError::msg(format!(
-                    "scope freeze: refusing conflicting env={prev:?} and target={m:?}; name one env target"
+                return Err(scope_freeze_error(format_args!(
+                    "refusing conflicting env={prev:?} and target={m:?}; name one env target"
                 )));
             }
             Some(_) => {}

@@ -26,7 +26,10 @@ impl Routes {
                 .bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
         {
-            bail!("--route requires a lowercase provider name (letters, digits, _ or -; max 64 bytes)");
+            bail!(
+                "--route requires a lowercase provider name (letters, digits, _ or -; max 64 bytes) — \
+                 e.g. `locus-mcp --route github` (list binding providers with `locus binding list`)"
+            );
         }
         self.providers.insert(provider.to_owned());
         Ok(())
@@ -106,7 +109,9 @@ pub(crate) fn check_upstream(binding: &Binding, provider: &str) -> Result<()> {
         || (matches!(name, "locus" | "locus.exe") && expanded.args.iter().any(|arg| arg == "mcp"))
     {
         bail!(
-            "refusing recursive multiplexor launch: an upstream cannot be locus-mcp or locus mcp"
+            "refusing recursive multiplexor launch: an upstream cannot be locus-mcp or locus mcp — \
+             remove `locus-mcp`/`locus mcp` from that binding's `[binding.providers.upstream]` table \
+             (inspect with `locus binding show <alias>`)"
         );
     }
     Ok(())
@@ -206,5 +211,20 @@ mod tests {
         }
         binding.providers[0].upstream = None;
         assert!(check_upstream(&binding, "github").is_ok());
+
+        let mut routes = Routes::default();
+        let route_err = routes.insert("UPPER").unwrap_err().to_string();
+        assert!(
+            route_err.contains("`locus-mcp --route github`"),
+            "{route_err}"
+        );
+        assert!(route_err.contains("`locus binding list`"), "{route_err}");
+
+        binding.providers[0].upstream = Some(UpstreamSpec::new("/trusted/locus-mcp"));
+        let rec_err = check_upstream(&binding, "github").unwrap_err().to_string();
+        assert!(
+            rec_err.contains("`locus binding show <alias>`"),
+            "{rec_err}"
+        );
     }
 }

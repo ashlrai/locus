@@ -316,9 +316,12 @@ pub fn apply(store: &Store, alias: &str) -> Result<OffboardOutcome> {
             Err(strict) => match store.force_leave("client offboard", false) {
                 Ok(outcome) => outcome.cleared,
                 Err(force) => {
+                    let safe_alias = crate::recovery::alias_or_placeholder(alias);
                     return Err(LocusError::msg(format!(
-                        "cannot drop the active pin for {alias}: {force} (strict leave: {strict})"
-                    )))
+                        "cannot drop the active pin for {alias}: {force} (strict leave: {strict}) — \
+                         run `eval \"$(locus hook bash)\"` in your operator shell, clear the pin with `locus leave --force`, \
+                         then retry `locus offboard {safe_alias} --apply`"
+                    )));
                 }
             },
         }

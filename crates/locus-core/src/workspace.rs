@@ -97,9 +97,12 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
+                let dir = candidate.parent().unwrap_or(&cur);
                 return Err(LocusError::msg(format!(
-                    "workspace policy discovery failed at {}: {e}",
-                    candidate.display()
+                    "workspace policy discovery failed at {}: {e} — \
+                     Locus fails closed when `.locus.toml` cannot be inspected; check permissions with `ls -la {}`",
+                    candidate.display(),
+                    dir.display()
                 )));
             }
         }
@@ -160,7 +163,8 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
         Ok(_) => {
             return Err(LocusError::msg(format!(
-                "{} exists and is not a regular file; refusing to replace it",
+                "{} exists and is not a regular file; refusing to replace it — \
+                 remove or move it aside, then re-run `locus workspace --default <alias>`",
                 target.display()
             )));
         }
@@ -390,6 +394,18 @@ require_pin = true
 
         let err = find_workspace(&nested).unwrap_err().to_string();
         assert!(err.contains("unreadable"), "{err}");
+    }
+
+    #[test]
+    fn stage_file_replace_on_directory_names_fix_command() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join(".locus.toml");
+        fs::create_dir(&target).unwrap();
+        let err = stage_file_replace(&target, b"version = 1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
     }
 }
 
