@@ -5,6 +5,7 @@ use locus_core::peers::{Peer, PeerRegistry, Registration};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr};
 
 const MANIFEST_LIMIT: u64 = 256 * 1024;
 static RELAY: OnceLock<Mutex<Relay>> = OnceLock::new();

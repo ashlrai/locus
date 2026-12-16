@@ -38,10 +38,20 @@ struct AppState {
     home: Option<PathBuf>,
 }
 
+/// `--port 0` refusal shared by `locus serve` and `locus serve --swarm`:
+/// a random port would leave clients unable to find the server.
+pub(crate) fn port_zero_msg(swarm: bool) -> String {
+    let swarm = if swarm { " --swarm <graph.json>" } else { "" };
+    format!(
+        "--port 0 is not allowed: clients need a fixed port to connect; omit --port for the \
+         default ({DEFAULT_PORT}) or pick one, for example `locus serve{swarm} --port {DEFAULT_PORT}`"
+    )
+}
+
 /// Run the local dashboard HTTP server (blocks until Ctrl-C / fatal error).
 pub async fn run_serve(port: u16, token: Option<String>, open_browser: bool) -> Result<()> {
     if port == 0 {
-        bail!("port must be non-zero");
+        bail!("{}", port_zero_msg(false));
     }
 
     let state = AppState {

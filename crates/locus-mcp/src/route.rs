@@ -48,15 +48,33 @@ impl Routes {
             return Ok(());
         }
         if session.is_namespaced() || bindings.len() != 1 {
-            bail!("--route requires one exclusively pinned binding");
+            bail!(
+                "--route requires one exclusively pinned binding, but the current pin is \
+                 namespaced or spans several bindings; pin a single binding with \
+                 `locus enter <alias>`, then restart the MCP server"
+            );
         }
-        let binding = &bindings[0].1;
+        let (label, binding) = &bindings[0];
+        let alias = if locus_core::recovery::is_plain_alias(label) {
+            label.as_str()
+        } else {
+            "<alias>"
+        };
         for provider in &self.providers {
             let Some(bound) = binding.provider(provider) else {
-                bail!("routed provider `{provider}` is absent from the pinned binding");
+                bail!(
+                    "routed provider `{provider}` is absent from the pinned binding; list its \
+                     providers with `locus binding show {alias}` and drop that `--route`, or pin \
+                     a binding that includes it with `locus enter <alias>`"
+                );
             };
             if !bound.has_upstream() {
-                bail!("routed provider `{provider}` has no upstream MCP configured in the pinned binding");
+                bail!(
+                    "routed provider `{provider}` has no upstream MCP configured in the pinned \
+                     binding; add a `[binding.providers.upstream]` table to \
+                     `$LOCUS_HOME/bindings/{alias}.toml` (recipes: `locus topic upstream`), then re-pin \
+                     with `locus enter {alias}` and restart the MCP server"
+                );
             }
         }
         Ok(())
@@ -134,7 +152,8 @@ mod tests {
         assert!(routes.validate(&session, &[]).is_ok());
         routes.insert("github").unwrap();
         assert!(routes.validate(&session, &bindings).is_ok());
-        assert!(routes.validate(&session, &[]).is_err());
+        let none = routes.validate(&session, &[]).unwrap_err().to_string();
+        assert!(none.contains("`locus enter <alias>`"), "{none}");
         assert!(routes
             .validate(&session, &[bindings[0].clone(), bindings[0].clone()])
             .is_err());
@@ -145,9 +164,23 @@ mod tests {
         assert!(routes.validate(&namespaced, &bindings).is_err());
         binding.providers[0].upstream = None;
         let unconfigured = [("route".into(), binding)];
-        assert!(routes.validate(&session, &unconfigured).is_err());
+        let err = routes
+            .validate(&session, &unconfigured)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`$LOCUS_HOME/bindings/route.toml`"), "{err}");
+        assert!(err.contains("`locus enter route`"), "{err}");
         routes.insert("supabase").unwrap();
-        assert!(routes.validate(&session, &bindings).is_err());
+        let err = routes
+            .validate(&session, &bindings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`supabase`"), "{err}");
+        assert!(err.contains("`locus binding show route`"), "{err}");
+        let hostile = [("$(id)".to_string(), bindings[0].1.clone())];
+        let err = routes.validate(&session, &hostile).unwrap_err().to_string();
+        assert!(err.contains("`locus binding show <alias>`"), "{err}");
+        assert!(!err.contains("$(id)"), "{err}");
     }
 
     #[test]

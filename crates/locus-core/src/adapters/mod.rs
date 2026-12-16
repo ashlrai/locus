@@ -858,6 +858,17 @@ fn check_require_approval(
     Ok(None)
 }
 
+/// A tool whose `provider.` prefix is not in the pinned binding. The tool
+/// name is caller-supplied, so it is quoted as data and never placed in a
+/// suggested command.
+fn no_provider_for_tool_msg(tool_name: &str) -> String {
+    format!(
+        "no provider for tool '{tool_name}' in the pinned binding: tool names are \
+         `<provider>.<action>` and only the pinned binding's providers are served; list them \
+         with `locus whoami`, or pin the binding that has this provider with `locus enter <alias>`"
+    )
+}
+
 fn dispatch_tool(
     binding: &Binding,
     tool_name: &str,
@@ -868,7 +879,7 @@ fn dispatch_tool(
     let provider_name = tool_name.split('.').next().unwrap_or("");
     let p = binding
         .provider(provider_name)
-        .ok_or_else(|| LocusError::msg(format!("no provider for tool '{tool_name}' in binding")))?;
+        .ok_or_else(|| LocusError::msg(no_provider_for_tool_msg(tool_name)))?;
 
     // Known adapters run enforce_call (scope freeze). Unknown providers get a
     // generic identity response for `*.scope` only.
@@ -1070,6 +1081,14 @@ pub fn validate_control_args(tool_name: &str, args: &Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_tool_provider_names_the_fix() {
+        let err = super::no_provider_for_tool_msg("nope.list");
+        assert!(err.contains("'nope.list'"), "{err}");
+        assert!(err.contains("`locus whoami`"), "{err}");
+        assert!(err.contains("`locus enter <alias>`"), "{err}");
+    }
+
     use super::*;
     use crate::binding::{BindingBody, Policy, Scope};
     use std::collections::BTreeMap;

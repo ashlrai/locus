@@ -507,25 +507,46 @@ impl OnboardPlan {
                 ..Default::default()
             });
         }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| LocusError::msg(format!("read onboard plan {}: {e}", path.display())))?;
-        serde_json::from_str(&text).map_err(|e| LocusError::msg(format!("parse onboard plan: {e}")))
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read onboard plan {} ({e}); check its permissions, or discard it with \
+                 `locus onboard --reset`",
+                path.display()
+            ))
+        })?;
+        serde_json::from_str(&text).map_err(|e| {
+            LocusError::msg(format!(
+                "onboard plan {} is not valid JSON ({e}); it was edited or truncated: discard \
+                 it with `locus onboard --reset` and run `locus onboard` again",
+                path.display()
+            ))
+        })
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| LocusError::msg(format!("serialize onboard plan: {e}")))?;
-        crate::fs_atomic::write_private(&path, text.as_bytes())
-            .map_err(|e| LocusError::msg(format!("write onboard plan: {e}")))?;
+        crate::fs_atomic::write_private(&path, text.as_bytes()).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot write onboard plan {} ({e}); check that `$LOCUS_HOME` is writable \
+                     (`locus doctor`), then retry",
+                path.display()
+            ))
+        })?;
         Ok(())
     }
 
     pub fn reset(home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| LocusError::msg(format!("remove onboard plan: {e}")))?;
+            std::fs::remove_file(&path).map_err(|e| {
+                LocusError::msg(format!(
+                    "cannot remove onboard plan {} ({e}); delete that file by hand, then \
+                         run `locus onboard`",
+                    path.display()
+                ))
+            })?;
         }
         Ok(())
     }
@@ -551,6 +572,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn corrupt_plan_names_the_file_and_the_reset_command() {
+        let home = tmp_home("corrupt-plan");
+        let path = OnboardPlan::plan_path(&home);
+        std::fs::write(&path, "{").unwrap();
+        let err = OnboardPlan::load(&home).unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("`locus onboard --reset`"), "{err}");
     }
 
     #[test]
