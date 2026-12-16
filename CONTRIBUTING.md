@@ -33,7 +33,7 @@ cargo test --workspace
 
 Docs checks, wrapper checks, and the local merge gate are in [Test](#test).
 
-Pick a small task from the open [`good first issue`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) list, or from [`help wanted`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Read the issue, then follow the pull request flow below.
+Pick a small task from the open [`good first issue`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) list, or from [`help wanted`](https://github.com/ashlrai/locus/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). New issues should go through the bug or feature template instead of a blank issue. Read the issue, then follow the pull request flow below.
 
 ### Pull request flow
 
@@ -72,7 +72,9 @@ and others), and a human's PR passes the same gate. This path works for both:
    fork, keep your `origin/main` in sync with upstream first. CI runs clippy
    on the whole workspace, so if you change a `locus-core` API, also run
    `cargo clippy --workspace --all-targets -- -D warnings`.
-5. For docs changes, run the [docs checks](#test). CI also runs
+5. For docs changes, run the [docs checks](#test). That set includes
+   the contributor metadata check for the issue and PR templates, ignored
+   root scratch/build outputs, and published `LICENSE` copies. CI also runs
    `node apps/web/discoverability.mjs --check`, which fails when `llms.txt`,
    `llms-full.txt`, `apps/web/public/*` or the `disc:` regions of
    `apps/web/public/index.html` are stale. They are built from `AGENTS.md`;
@@ -237,6 +239,7 @@ bash scripts/check-support-links.sh   # every relative link in SUPPORT.md resolv
 node --test scripts/check-support-links.test.mjs
 node scripts/freshness/check.mjs      # generated release blocks are in sync
 node --test scripts/devin-wiki.test.mjs  # .devin/wiki.json stays valid and its paths resolve
+node --test scripts/contributor-metadata.test.mjs  # issue and PR templates, root hygiene, and published LICENSE files stay in sync
 node apps/web/discoverability.mjs --check  # llms.txt, llms-full.txt and apps/web/public are fresh (CI Gate)
 node --test apps/web/*.test.mjs            # public-site tests (CI Gate)
 ```
