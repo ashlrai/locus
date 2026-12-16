@@ -29,7 +29,6 @@ chacha20poly1305 = { workspace = true }
 argon2 = { workspace = true }
 base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
-libc = { workspace = true }
 fs2 = "0.4"
 ureq = { workspace = true }
 url = "2.5"
@@ -42,6 +41,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+
+# libc is only referenced from cfg(unix) code; declaring it unconditionally trips
+# cargo's unused-dependency lint (-D warnings) on Windows.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
