@@ -146,7 +146,7 @@ enum Commands {
     /// Register locus-mcp with an AI client config
     #[command(next_help_heading = "Setup")]
     Setup {
-        /// Client: claude | cursor | codex | grok | gemini (generic: print-only paste entry)
+        /// Client: claude | cursor | codex | grok | gemini | generic (generic prints an entry to paste)
         #[arg(long, default_value = "claude")]
         client: String,
         /// Print config JSON instead of writing
@@ -658,7 +658,7 @@ enum AgentCmd {
     /// Requires `--apply` or `--dry-run`. Registers locus-mcp with
     /// `LOCUS_AUTO_PIN=cwd` + `LOCUS_CLIENT=<client>` (never `LOCUS_NOTIFY=1`).
     Setup {
-        /// Client: claude | cursor | codex | grok | gemini | all (generic: print-only paste entry)
+        /// Client: claude | cursor | codex | grok | gemini | all | generic (generic prints an entry to paste)
         #[arg(long, default_value = "all")]
         client: String,
         /// Claude Code scope: project (.mcp.json) | user (all projects, via the
@@ -2118,7 +2118,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
             "agent",
             "AI-native setup + hub readiness.\n\n\
              Commands:\n\
-               locus agent setup --apply|--dry-run [--client all|claude|cursor|codex|grok|gemini]\n\
+               locus agent setup --apply|--dry-run [--client all|claude|cursor|codex|grok|gemini|generic]\n\
                locus agent setup --apply --client claude --claude-scope user  # via claude CLI\n\
                locus agent report --json       # hub gate (exit ready=0 protected=1 unsafe=2)\n\
                locus agent doctor              # human-readable ladder\n\n\
@@ -2135,7 +2135,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
                locus mcp --supervised   # pinned provider tools (needs pin + control capability)\n\
                locus mcp                # control tools only\n\
                locus-mcp\n\
-               locus setup --client claude|cursor|codex|grok|gemini\n\
+               locus setup --client claude|cursor|codex|grok|gemini|generic\n\
                locus agent setup --apply\n\n\
              HTTP (CI / remote agents, loopback by default):\n\
                LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742\n\
