@@ -36,9 +36,9 @@ use http_session::{
 };
 use locus_core::{
     build_doctor_report, call_tool_gated, compute_safe_next, control_tools, enforce_policy,
-    find_workspace, gather_doctor_external, load_config, split_namespaced_tool, tools_for_binding,
-    validate_control_args, verify_claim, verify_session, AdapterTool, ApprovalGate, Binding,
-    Session, Store, WorkerManager, VERSION,
+    find_workspace, gather_doctor_external, load_config, locus_home, split_namespaced_tool,
+    tools_for_binding, validate_control_args, verify_claim, verify_session, AdapterTool,
+    ApprovalGate, Binding, Session, Store, WorkerManager, VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -2708,7 +2708,23 @@ fn handle_initialize(params: &Value, scope: &RequestScope) -> Value {
 }
 
 fn store() -> Result<Store> {
-    Store::open_default().context("open locus store")
+    // `Store::open` re-pays canonicalize + private-home checks + nine
+    // directory probes + a seal-key read on every call, and handlers call
+    // this per RPC — some paths more than once. One process serves one
+    // home, so cache the opened store keyed by the resolved LOCUS_HOME; a
+    // changed home (test envs) re-opens. The store holds no pin state —
+    // sessions, pins and grants are still read from disk per request.
+    static STORE: Mutex<Option<(PathBuf, Store)>> = Mutex::new(None);
+    let home = locus_home().context("open locus store")?;
+    let mut guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_home, cached)) = guard.as_ref() {
+        if *cached_home == home {
+            return Ok(cached.clone());
+        }
+    }
+    let opened = Store::open(home.clone()).context("open locus store")?;
+    *guard = Some((home, opened.clone()));
+    Ok(opened)
 }
 
 /// Agent rules for a tenant session — identity comes from the grant only.

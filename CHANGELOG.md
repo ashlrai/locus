@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus-mcp` serves each request about a third faster. Every request used
+  to re-open the store — re-canonicalizing `LOCUS_HOME`, re-checking its
+  permissions, probing nine subdirectories and re-reading `daemon.key` —
+  often more than once per request. The store and its seal key are now
+  resolved once per process; pins, sessions, grants and the authority
+  broker check still hit disk (or the broker) on every request. `locus
+  whoami`/`status`/`exec` also read `daemon.key` once instead of three
+  times. `--dry-run` keeps its strict per-call seal-key check.
 - `locus --ashlr-handshake` now lists every fixed path a command can write in
   `edits`. It left out the project `.cursor/mcp.json`, `.gemini/settings.json`
   and `.locus/AGENT.md` that `locus agent setup --apply` writes, and the
