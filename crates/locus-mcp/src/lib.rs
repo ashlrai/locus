@@ -199,7 +199,7 @@ impl AnchorScope {
 /// never secrets. Best-effort (anchor enforcement never depends on audit IO).
 fn audit_anchor_event(op: &str, alias: &str, detail: Value) {
     if let Ok(s) = store() {
-        let _ = s.audit(op, alias, Some(detail));
+        let _ = s.audit_deferred(op, alias, Some(detail));
     }
 }
 
@@ -1369,7 +1369,7 @@ fn verify_session_tenant(id: &str, t: &TenantCtx) -> Option<(u16, Value)> {
         Some(rec) if rec.grant_id == t.grant_id => None,
         _ => {
             if let Ok(s) = store() {
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.tenant_mismatch",
                     &t.binding_alias,
                     Some(json!({
@@ -1425,7 +1425,7 @@ fn mint_tenant_http_session(t: &TenantCtx) -> std::result::Result<String, (u16, 
     match minted {
         Ok(id) => {
             if let Ok(s) = store() {
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.tenant_session_bound",
                     &t.binding_alias,
                     Some(json!({
@@ -1502,7 +1502,7 @@ fn sweep_dead_grant_sessions(grant_id: &str) {
         }
     }
     if let Ok(s) = store() {
-        let _ = s.audit(
+        let _ = s.audit_deferred(
             "mcp.grant_expired_swept",
             removed
                 .first()
@@ -2866,6 +2866,46 @@ fn scope_whoami(s: &Store, scope: &RequestScope) -> locus_core::Result<locus_cor
     }
 }
 
+/// [`Store::whoami`] for a session + bindings the request's drift check
+/// already proved (`checked`): skips the session re-read, seal verify,
+/// broker round trip and binding parse. When the pin is not `checked`
+/// (unhealthy / unpinned) a fresh [`scope_whoami`] keeps the error surface
+/// identical to running it directly.
+fn checked_whoami(
+    s: &Store,
+    scope: &RequestScope,
+    checked: Option<&ActiveBindings>,
+) -> locus_core::Result<locus_core::Whoami> {
+    match checked.and_then(|(session, bindings)| primary_binding(bindings).map(|b| (session, b))) {
+        Some((session, binding)) => Store::whoami_from_parts(session.clone(), binding),
+        None => scope_whoami(s, scope),
+    }
+}
+
+/// Lazily shared `whoami` for a `call_control` request — computed at most
+/// once, from the request's checked pin when available.
+fn shared_whoami<'a>(
+    s: &Store,
+    scope: &RequestScope,
+    checked: &Option<ActiveBindings>,
+    cache: &'a mut Option<locus_core::Result<locus_core::Whoami>>,
+) -> &'a locus_core::Result<locus_core::Whoami> {
+    cache.get_or_insert_with(|| checked_whoami(s, scope, checked.as_ref()))
+}
+
+/// The request's shared drift heartbeat when the preflight produced one;
+/// otherwise `scope_drift` now, so an error still surfaces as before.
+fn take_drift(
+    s: &Store,
+    scope: &RequestScope,
+    cache: &mut Option<locus_core::RuntimeDrift>,
+) -> locus_core::Result<locus_core::RuntimeDrift> {
+    match cache.take() {
+        Some(drift) => Ok(drift),
+        None => scope_drift(s, scope),
+    }
+}
+
 /// Scope-aware current identity observation for health surfaces (the
 /// tenantless branch is [`current_identity_observation`] verbatim).
 fn scope_identity_observation(s: &Store, scope: &RequestScope) -> Option<SessionAnchor> {
@@ -3039,7 +3079,7 @@ fn maybe_mcp_auto_pin() -> Option<String> {
             // Unreachable today: pin_auto_delegated always refuses. Kept so a
             // future operator-delegation design slots in with the audit trail
             // already wired.
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "session.auto_pin",
                 &session.binding_alias,
                 Some(json!({
@@ -3061,7 +3101,7 @@ fn maybe_mcp_auto_pin() -> Option<String> {
             // Honest fail-closed: leave unpinned, audit the refusal, and point
             // agents at control tools + locus_request_pin.
             let advisory_alias = advisory.as_ref().map(|t| t.alias.as_str());
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "session.auto_pin_denied",
                 advisory_alias.unwrap_or("-"),
                 Some(json!({
@@ -4197,14 +4237,14 @@ fn audit_tool_call(
             detail["http_session_id"] = json!(id);
         }
     }
-    let _ = s.audit("mcp.tools_call", alias, Some(detail));
+    let _ = s.audit_deferred("mcp.tools_call", alias, Some(detail));
 }
 
 fn audit_tool_block(s: &Store, alias: &str, tool: &str, content: &Value) {
     // Never log raw tool args — digests + meta only (secrets stay out of audit).
     if let Some(err) = content.get("error").and_then(|v| v.as_str()) {
         if err == "requires_approval" {
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.require_approval",
                 alias,
                 Some(json!({
@@ -4234,7 +4274,7 @@ fn scope_or_err(
     let msg = e.to_string();
     if msg.contains("scope freeze") {
         // Digest only — raw args may contain secrets or PII
-        let _ = s.audit(
+        let _ = s.audit_deferred(
             "mcp.scope_freeze",
             alias,
             Some(json!({
@@ -4265,8 +4305,15 @@ fn call_control(
         ));
     }
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;
-    // Heartbeat: detect drift and freeze when identity control tools are polled.
-    if matches!(
+    // One pin verification per request: the heartbeat below (detect drift and
+    // freeze when identity control tools are polled) also hands back, on a
+    // healthy pin, the exact session + bindings the whoami / anchor
+    // observation / status bodies would each re-resolve, re-seal,
+    // re-validate and re-parse — up to four independent pin passes per
+    // anchored `locus_whoami`. `drift` and `who` stay lazily-shared so arms
+    // that need a verdict reuse it and the rest never pay for it; anything
+    // the checked pin can't prove falls back to the call the arm made before.
+    let preflight = matches!(
         name,
         "locus_whoami"
             | "locus_status"
@@ -4274,8 +4321,15 @@ fn call_control(
             | "locus_heartbeat"
             | "locus_safe_next"
             | "locus_verify_session"
-    ) {
-        let _ = scope_drift(&s, scope);
+    );
+    let mut drift: Option<locus_core::RuntimeDrift> = None;
+    let mut checked: Option<ActiveBindings> = None;
+    let mut who: Option<locus_core::Result<locus_core::Whoami>> = None;
+    if preflight {
+        if let Ok((d, c)) = scope_drift_checked(&s, scope) {
+            drift = Some(d);
+            checked = c;
+        }
     }
     // Additive `mcp_anchor` block for identity-reporting control tools —
     // omitted entirely when this MCP session has no anchor (keeps unpinned
@@ -4289,9 +4343,12 @@ fn call_control(
             | "locus_verify_session"
     ) {
         scope.anchor.get().map(|a| {
-            let who = scope_whoami(&s, scope).ok();
-            let current = scope_identity_observation(&s, scope);
-            mcp_anchor_report(&a, who.as_ref(), current.as_ref())
+            let who = shared_whoami(&s, scope, &checked, &mut who).as_ref().ok();
+            let current = checked
+                .as_ref()
+                .map(|(session, bindings)| anchor::observation(session, bindings))
+                .or_else(|| scope_identity_observation(&s, scope));
+            mcp_anchor_report(&a, who, current.as_ref())
         })
     } else {
         None
@@ -4319,7 +4376,8 @@ fn call_control(
             if let Some(t) = &scope.tenant {
                 // Tenant-scoped: derived from this grant's drift only — never
                 // the operator store's global safe_next.
-                let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+                let drift = take_drift(&s, scope, &mut drift)
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?;
                 let dead = drift
                     .issues
                     .iter()
@@ -4369,8 +4427,9 @@ fn call_control(
                 body["command"] = json!(format!("locus enter {anchored_alias}"));
                 is_err = true;
             } else if next.action != "re_pin" {
-                if let Some(issues) = scope_drift(&s, scope)
-                    .ok()
+                if let Some(issues) = drift
+                    .take()
+                    .or_else(|| scope_drift(&s, scope).ok())
                     .map(|d| d.issues)
                     .filter(|issues| !next.ready && has_executor_authority_issue(issues))
                 {
@@ -4387,7 +4446,7 @@ fn call_control(
             // Informational: isError only when not ready so agents notice the gate.
             Ok(tool_text(body, is_err))
         }
-        "locus_whoami" => match scope_whoami(&s, scope) {
+        "locus_whoami" => match shared_whoami(&s, scope, &checked, &mut who) {
             Ok(w) => {
                 let mut body = serde_json::to_value(w).unwrap_or(json!({}));
                 if let Some(t) = &scope.tenant {
@@ -4395,11 +4454,12 @@ fn call_control(
                 }
                 Ok(tool_text(attach_report(body), false))
             }
-            Err(e) => Ok(tool_text(attach_report(whoami_error_body(&e)), true)),
+            Err(e) => Ok(tool_text(attach_report(whoami_error_body(e)), true)),
         },
         "locus_status" => {
             if let Some(t) = &scope.tenant {
-                let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+                let drift = take_drift(&s, scope, &mut drift)
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?;
                 let body = attach_report(json!({
                     "pinned": drift.pinned,
                     "scope": "tenant",
@@ -4414,23 +4474,33 @@ fn call_control(
                 }));
                 return Ok(tool_text(body, false));
             }
-            let active = s
-                .active_session()
-                .map_err(|e| rpc_error(-32000, e.to_string()))?;
+            let active = match &checked {
+                Some((session, _)) => Some(session.clone()),
+                None => s
+                    .active_session()
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?,
+            };
             match active {
                 None => Ok(tool_text(
                     attach_report(json!({ "pinned": false, "status": "unpinned" })),
                     false,
                 )),
                 Some(session) => {
-                    let key = s.seal_key().map_err(|e| rpc_error(-32000, e.to_string()))?;
-                    let seal_ok = session.verify_seal(&key).is_ok();
+                    // A checked pin already proved the seal inside the drift
+                    // check; only the fallback path pays for `seal_key` again.
+                    let seal_ok = if checked.is_some() {
+                        true
+                    } else {
+                        let key = s.seal_key().map_err(|e| rpc_error(-32000, e.to_string()))?;
+                        session.verify_seal(&key).is_ok()
+                    };
                     // The HMAC seal alone does not make a pin usable: its
                     // authority anchor (broker) may be retired or unobservable
                     // from this process. Report the same runtime verdict the
                     // provider gate uses so `pinned: true, seal_ok: true`
                     // never reads as "ready" when every provider call refuses.
-                    let drift = scope_drift(&s, scope).ok();
+                    // Reuse the preflight's verdict when it produced one.
+                    let drift = drift.take().or_else(|| scope_drift(&s, scope).ok());
                     let ok = drift.as_ref().is_some_and(|d| d.ok);
                     let issues = drift.as_ref().map(|d| d.issues.clone()).unwrap_or_default();
                     let hint = if ok {
@@ -4464,7 +4534,8 @@ fn call_control(
         }
         "locus_heartbeat" => {
             // Doctor-lite: full RuntimeDrift + operator hint. Never secrets.
-            let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+            let drift =
+                take_drift(&s, scope, &mut drift).map_err(|e| rpc_error(-32000, e.to_string()))?;
             let hint = if drift.ok {
                 None
             } else if !drift.pinned {
@@ -4518,7 +4589,7 @@ fn call_control(
             };
             let exists = alias.map(|a| s.load_binding(a).is_ok());
             if let Some(a) = alias {
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.enter_hint",
                     a,
                     Some(json!({ "binding_exists": exists })),
@@ -4563,7 +4634,7 @@ fn call_control(
         }
         "locus_request_pin" if scope.tenant.is_some() => {
             let t = scope.tenant.as_ref().expect("guarded");
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.request_pin",
                 &t.binding_alias,
                 Some(json!({ "refused": "tenant_fixed_by_grant", "grant_id": t.grant_id })),
@@ -4594,7 +4665,7 @@ fn call_control(
             }
             // Verify binding exists
             let exists = s.load_binding(alias).is_ok();
-            let _ = s.audit("mcp.request_pin", alias, Some(json!({ "exists": exists })));
+            let _ = s.audit_deferred("mcp.request_pin", alias, Some(json!({ "exists": exists })));
             if !exists {
                 // Audited above for forensics, but there is nothing to pin:
                 // no request is pending and no `locus enter` would succeed.
@@ -4623,11 +4694,11 @@ fn call_control(
                 false,
             ))
         }
-        "locus_providers" => match scope_whoami(&s, scope) {
-            Ok(w) => Ok(tool_text(json!({ "providers": w.providers }), false)),
+        "locus_providers" => match shared_whoami(&s, scope, &checked, &mut who) {
+            Ok(w) => Ok(tool_text(json!({ "providers": &w.providers }), false)),
             // Same body as locus_whoami so an unobservable pin names the
             // supervised launch instead of a bare error string.
-            Err(e) => Ok(tool_text(whoami_error_body(&e), true)),
+            Err(e) => Ok(tool_text(whoami_error_body(e), true)),
         },
         "locus_verify_claim" => {
             let text = args
@@ -4648,7 +4719,7 @@ fn call_control(
                 .as_ref()
                 .map(|w| w.binding_alias.as_str())
                 .unwrap_or("-");
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.verify_claim",
                 binding,
                 Some(json!({
@@ -4670,8 +4741,9 @@ fn call_control(
                 // Tenant-scoped pack: this grant's drift + whoami only. The
                 // full operator pack (global doctor / global pin) must never
                 // reach a tenant session.
-                let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
-                let who = scope_whoami(&s, scope).ok();
+                let drift = take_drift(&s, scope, &mut drift)
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?;
+                let who = shared_whoami(&s, scope, &checked, &mut who).as_ref().ok();
                 let session_ok = drift.ok && who.is_some();
                 let body = attach_report(json!({
                     "scope": "tenant",
@@ -4687,7 +4759,7 @@ fn call_control(
                         },
                     },
                 }));
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.verify_session",
                     &t.binding_alias,
                     Some(json!({
@@ -4709,7 +4781,7 @@ fn call_control(
                 .as_ref()
                 .map(|w| w.binding_alias.as_str())
                 .unwrap_or("-");
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.verify_session",
                 binding,
                 Some(json!({

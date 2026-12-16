@@ -2721,7 +2721,12 @@ impl Store {
         }))
     }
 
-    fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
+    /// Build a [`Whoami`] from a session + its binding already verified by a
+    /// caller-side check ([`Store::check_drift_and_freeze_checked`]): skips
+    /// the second session read, seal verify, broker round trip and binding
+    /// parse [`Store::whoami`] would repeat. `binding` must be
+    /// `session.binding_alias`'s — the pair is trusted as already proven.
+    pub fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
         let backing = session.backing.as_ref().ok_or(LocusError::InvalidSeal)?;
         Ok(Whoami {
             session_id: session.session_id,
@@ -3156,6 +3161,32 @@ impl Store {
     fn audit_line_direct(&self, line: &str) -> Result<()> {
         let file = append_audit_line(&self.home, line)?;
         file.sync_all()?;
+        Ok(())
+    }
+
+    /// [`Store::audit`] for long-running request loops (locus-mcp): the line
+    /// is still appended under the audit file lock before returning — the
+    /// same ack point [`Store::audit_via_broker`] uses — but the durability
+    /// `sync_all` runs on a dedicated flusher thread instead of the request
+    /// path. A crash between append and fsync can lose the line, the same
+    /// window the broker path already accepts; the write ordering and the
+    /// record are unchanged. Short-lived CLI calls keep the inline fsync.
+    pub fn audit_deferred(
+        &self,
+        op: &str,
+        binding: &str,
+        detail: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let file = append_audit_line(&self.home, &audit_event_line(op, binding, detail, None))?;
+        // Release the file lock before queueing — the flusher owns the File
+        // until it fsyncs, and a still-held lock would stall the next append.
+        if file.unlock().is_err() {
+            // Lock could not be released for the flusher; pay the sync here
+            // rather than leave the record under a held lock.
+            file.sync_all()?;
+            return Ok(());
+        }
+        let _ = audit_sync_queue().send(file);
         Ok(())
     }
 
@@ -3608,6 +3639,26 @@ pub(crate) fn append_audit_line(home: &Path, line: &str) -> Result<fs::File> {
     f.write_all(line.as_bytes())?;
     f.write_all(b"\n")?;
     Ok(f)
+}
+
+/// Process-wide fsync worker for [`Store::audit_deferred`]: receives each
+/// appended (and unlocked) audit file and `sync_all`s it off the request
+/// path. One lazily-started thread per process; the queue is never closed.
+fn audit_sync_queue() -> &'static std::sync::mpsc::Sender<fs::File> {
+    static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<fs::File>> =
+        std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<fs::File>();
+        std::thread::Builder::new()
+            .name("locus-audit-fsync".into())
+            .spawn(move || {
+                while let Ok(file) = rx.recv() {
+                    let _ = file.sync_all();
+                }
+            })
+            .expect("locus audit fsync thread");
+        tx
+    })
 }
 
 fn sanitize_audit_value(value: serde_json::Value) -> serde_json::Value {
@@ -5122,6 +5173,25 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(ops.contains(&"probe2"), "{ops:?}");
         let event = events.iter().find(|event| event.op == "probe").unwrap();
         assert_eq!(event.binding, "fallback");
+        assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
+    }
+
+    #[test]
+    fn audit_deferred_appends_under_the_same_lock_and_stays_readable() {
+        // Only the fsync is deferred — the line is appended under the audit
+        // lock before returning, so it must read back identically to `audit`
+        // and compose with later direct writes.
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .audit_deferred("probe", "deferred", Some(serde_json::json!({"exit": 0})))
+            .unwrap();
+        store.audit("probe2", "direct", None).unwrap();
+        let events = store.read_audit_events().unwrap();
+        let ops: Vec<_> = events.iter().map(|event| event.op.as_str()).collect();
+        assert_eq!(ops[..2], ["probe", "probe2"], "{ops:?}");
+        let event = events.iter().find(|event| event.op == "probe").unwrap();
+        assert_eq!(event.binding, "deferred");
         assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
     }
 
