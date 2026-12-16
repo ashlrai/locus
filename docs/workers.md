@@ -244,7 +244,7 @@ export LOCUS_WORKER_SANDBOX=1       # platform backend (sandbox-exec / bwrap / p
 - Unset or `0` → never idle-reap (default).
 - On `ensure_*`, the manager reaps slots whose last use exceeds the timeout, then ensures the active pin.
 - `call_tool` and successful `ensure` **touch** last-used time so busy workers stay alive.
-- Programmatic: `CompositeWorkerManager::with_idle_timeout`, `reap_idle`.
+- Programmatic: `CompositeWorkerManager::with_idle_timeout`, `reap_idle`, `set_idle_timeout`.
 
 ## Capability tickets
 

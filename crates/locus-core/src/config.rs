@@ -74,7 +74,8 @@ impl Default for HistoryConfig {
     }
 }
 
-fn default_true() -> bool {
+/// Serde `default = ...` for fields that default to `true` (shared crate-wide).
+pub(crate) fn default_true() -> bool {
     true
 }
 

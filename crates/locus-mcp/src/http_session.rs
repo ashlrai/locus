@@ -9,7 +9,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -711,19 +711,7 @@ fn write_http_session_atomic(
     let mut nonce = [0u8; 4];
     rand::thread_rng().fill_bytes(&mut nonce);
     let tmp = dir.join(format!(".{}.{}.tmp", rec.id, hex::encode(nonce)));
-    {
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, final_path)?;
+    locus_core::fs_atomic::write_private_atomic(&tmp, final_path, &bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

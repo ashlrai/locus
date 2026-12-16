@@ -416,7 +416,7 @@ locus serve --swarm <graph.json>      # operator: grant-scoped swarm MCP broker 
 locus forensics export                # shareable pack (no secrets)
 locus verify session                  # verification plane: session pack
 locus verify claim --text "…"         # claim score
-locus approve list|pending|grant|status|wait|deny  # advisory labels only; require_approval calls stay blocked
+locus approve list|pending|grant|status|wait|deny  # require_approval / dual-control
 locus notify status|on|off            # desktop banners OFF by default
 locus events --last N · events export # audit tail / fleet pulse / SIEM / OTLP
 locus graph list|export|import        # encrypted binding graph share (no secrets)

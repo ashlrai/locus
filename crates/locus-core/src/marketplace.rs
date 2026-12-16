@@ -23,7 +23,7 @@ use crate::error::{LocusError, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use url::Url;
@@ -232,23 +232,8 @@ fn atomic_metadata_write(path: &Path, bytes: &[u8]) -> Result<()> {
         ));
     }
     let tmp = parent.join(format!(".community-{:016x}.tmp", rand::random::<u64>()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|_| LocusError::msg("community metadata persistence failed"))
+    crate::fs_atomic::write_private_atomic(&tmp, path, bytes)
+        .map_err(|_| LocusError::msg("community metadata persistence failed"))
 }
 
 fn parse_community_manifest(bytes: &[u8]) -> Result<CommunityAdapterManifest> {
@@ -786,6 +771,7 @@ mod tests {
         ed25519_public_key_b64, sign_entry_ed25519, sign_entry_material_ed25519, RegistryTrustKey,
     };
     use ed25519_dalek::SigningKey;
+    use std::io::Write;
 
     fn tmp_home(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("locus-marketplace-test-{name}"));

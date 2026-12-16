@@ -8309,7 +8309,7 @@ fn gather_doctor_external_with_phantom_status(
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
     let unresolved_phm = if s.list_bindings().is_ok() {
-        let mut unresolved = collect_unresolved_phm_refs(s, phantom)?;
+        let mut unresolved = locus_core::collect_unresolved_phm_refs(s, phantom)?;
         // `phantom list` only proves the locator exists; probe the real
         // resolve path so a refused/failed reveal is not reported as ok.
         let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
@@ -9444,15 +9444,6 @@ fn format_credential_issues(issues: &[CredentialResolutionIssue]) -> String {
         .join(", ")
 }
 
-/// Report unsupported Phantom integration using safe provider/source metadata.
-/// Delegates to core without invoking Phantom or inspecting vault contents.
-fn collect_unresolved_phm_refs(
-    s: &Store,
-    phantom_on_path: bool,
-) -> Result<Vec<CredentialResolutionIssue>> {
-    Ok(locus_core::collect_unresolved_phm_refs(s, phantom_on_path)?)
-}
-
 fn cmd_hook(shell: &str) -> Result<()> {
     println!("{}", hook_script(shell)?);
     Ok(())
@@ -10186,7 +10177,8 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
                 store()?
             };
             let phantom = phantom_on_path();
-            let unresolved = collect_unresolved_phm_refs(&s, phantom).unwrap_or_default();
+            let unresolved =
+                locus_core::collect_unresolved_phm_refs(&s, phantom).unwrap_or_default();
             let pack = export_forensics_pack(
                 &s,
                 ForensicsExportOptions {

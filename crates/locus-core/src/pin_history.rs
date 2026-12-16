@@ -297,20 +297,11 @@ fn rewrite_locked(home: &Path, p: &Path, lines: &[String]) -> std::io::Result<()
     let mut nonce = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut nonce);
     let tmp = home.join(format!(".{FILE_NAME}.{}.tmp", hex::encode(nonce)));
-    let res = (|| {
-        let mut f = open_opts(true).open(&tmp)?;
-        if !lines.is_empty() {
-            let mut buf = lines.join("\n");
-            buf.push('\n');
-            f.write_all(buf.as_bytes())?;
-        }
-        f.sync_all()?;
-        fs::rename(&tmp, p)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
+    let mut buf = lines.join("\n");
+    if !lines.is_empty() {
+        buf.push('\n');
     }
-    res
+    crate::fs_atomic::write_private_atomic(&tmp, p, buf.as_bytes())
 }
 
 /// Remove every entry naming `alias` (as the pinned or the expected alias).
