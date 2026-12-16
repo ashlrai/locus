@@ -3272,7 +3272,10 @@ fn cmd_pin(
         dry_run,
     } = options;
     if rewrite_configs && dry_run {
-        bail!("--rewrite-configs cannot be combined with --dry-run");
+        bail!(
+            "`--rewrite-configs` cannot be combined with `--dry-run`: rewriting client configs is a write and a dry run writes nothing — \
+             preview the pin with `locus pin <alias> --dry-run`, then apply with `locus pin <alias> --rewrite-configs`"
+        );
     }
     let requested_ttl = ttl.as_deref().map(parse_pin_ttl).transpose()?;
     let ns_aliases = ns
@@ -4349,6 +4352,24 @@ fn delegated_resolve_refused(command: &str) -> anyhow::Error {
     )
 }
 
+/// A delegated session is bound to one binding and cannot select another.
+fn delegated_binding_refused(command: &str, requested: &str, bound: &str) -> anyhow::Error {
+    let bound = safe_alias_hint(bound);
+    anyhow!(
+        "locus {command} cannot select binding `{}`: this delegated session (child or explicit `LOCUS_SESSION_ID`) is bound to `{bound}` and cannot switch bindings — \
+         re-run with `locus {command} -b {bound} -- <command>`, or run from an operator shell after `unset LOCUS_SESSION_ID`",
+        safe_alias_hint(requested)
+    )
+}
+
+/// `--force` / `--share-pin` would widen a delegated session's authority.
+fn delegated_flag_refused(command: &str, flag: &str) -> anyhow::Error {
+    anyhow!(
+        "locus {command} {flag} is unavailable inside a delegated session: child or explicit `LOCUS_SESSION_ID` sessions cannot widen their own authority — \
+         re-run without `{flag}`, or run from an operator shell after `unset LOCUS_SESSION_ID`"
+    )
+}
+
 fn strict_creds_refused(alias: &str, cred_lines: &[String]) -> anyhow::Error {
     let safe = safe_alias_hint(alias);
     anyhow!(
@@ -4749,13 +4770,14 @@ fn cmd_ci_run(
     let s = store()?;
     if let Some(session) = delegated_child_session(&s)? {
         if binding_alias != session.binding_alias && binding_alias != session.binding_id {
-            bail!(
-                "locus ci run cannot select binding `{binding_alias}` from exact session bound to `{}`",
-                session.binding_alias
-            );
+            return Err(delegated_binding_refused(
+                "ci run",
+                &binding_alias,
+                &session.binding_alias,
+            ));
         }
         if force {
-            bail!("locus ci run --force is unavailable inside a delegated session");
+            return Err(delegated_flag_refused("ci run", "--force"));
         }
         if resolve_secrets {
             return Err(delegated_resolve_refused("ci run"));
@@ -4885,16 +4907,17 @@ fn cmd_run(
     let s = store()?;
     if let Some(session) = delegated_child_session(&s)? {
         if binding_alias != session.binding_alias && binding_alias != session.binding_id {
-            bail!(
-                "locus run cannot select binding `{binding_alias}` from exact session bound to `{}`",
-                session.binding_alias
-            );
+            return Err(delegated_binding_refused(
+                "run",
+                &binding_alias,
+                &session.binding_alias,
+            ));
         }
         if force {
-            bail!("locus run --force is unavailable inside a delegated session");
+            return Err(delegated_flag_refused("run", "--force"));
         }
         if share_pin {
-            bail!("locus run --share-pin is unavailable inside a delegated session");
+            return Err(delegated_flag_refused("run", "--share-pin"));
         }
         if resolve_secrets {
             return Err(delegated_resolve_refused("run"));
@@ -7197,6 +7220,9 @@ fn binding_target_exists(path: &std::path::Path) -> Result<bool> {
 /// `locus client add` (guided_default=true). The write path is exactly
 /// `Store::save_binding` — validation, bindings lock, reserved-alias check,
 /// audit `binding.save`.
+const SCOPE_NEEDS_ADAPTER: &str = "`--scope` requires `--from-adapter`: custom frozen selectors come from an installed community adapter's signed contract — \
+     add `--from-adapter <id>` (install one with `locus adapter install <id>`), or drop `--scope`";
+
 fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -> Result<()> {
     // A dry run against an uninitialized home validates flags only: opening
     // the store would create the home and its seal key.
@@ -7204,12 +7230,13 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
     if args.dry_run && !home.join("daemon.key").exists() {
         if args.from_adapter.is_some() {
             bail!(
-                "{} is not initialized — --from-adapter needs an installed adapter",
+                "{} is not initialized: `--from-adapter` needs an installed community adapter and none can exist yet — \
+                 run `locus init`, then `locus adapter install <id>`",
                 home.display()
             );
         }
         if !args.scope.is_empty() {
-            bail!("--scope requires --from-adapter");
+            bail!("{SCOPE_NEEDS_ADAPTER}");
         }
         let answers = resolve_add_answers(&args)?;
         let toml = binding_from_answers(&answers).to_toml()?;
@@ -7251,7 +7278,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
         None
     };
     if community.is_none() && !args.scope.is_empty() {
-        bail!("--scope requires --from-adapter");
+        bail!("{SCOPE_NEEDS_ADAPTER}");
     }
     let guided = guided_default || args.guided;
     let can_prompt = !args.non_interactive && dry_run::interactive(json);
@@ -8628,16 +8655,16 @@ fn cmd_agent_setup(
     }
     if apply && dry_run {
         // Exit 1, as before the global `--dry-run`: callers match on it.
-        bail!("pass only one of --apply or --dry-run");
+        bail!(
+            "pass only one of --apply or --dry-run: one writes AI client configs and the other only previews them — \
+             preview with `locus agent setup --dry-run`, then write with `locus agent setup --apply`"
+        );
     }
     if apply {
         require_local_control_boundary("locus agent setup --apply")?;
     }
-    let claude_user_scope = match claude_scope {
-        "project" => false,
-        "user" => true,
-        other => bail!("unknown --claude-scope '{other}' (use project|user)"),
-    };
+    // clap restricts `--claude-scope` to project|user.
+    let claude_user_scope = claude_scope == "user";
     let clients: Vec<&str> = match client {
         // `all` covers clients with a known on-disk config path — including
         // Grok Build (`~/.grok/config.toml`, Codex-style TOML). `generic`
@@ -9307,10 +9334,13 @@ fn parse_watch_interval(s: &str) -> Result<std::time::Duration> {
         return Ok(std::time::Duration::from_secs(5));
     }
     let secs = parse_duration_secs(s)
-        .ok_or_else(|| anyhow!("invalid watch interval '{s}' (use e.g. 5s, 30s, 1m)"))?;
-    if secs == 0 {
-        bail!("invalid watch interval '{s}': must be at least 1s (use e.g. 5s, 30s, 1m)");
-    }
+        .filter(|secs| *secs > 0)
+        .ok_or_else(|| {
+            anyhow!(
+                "invalid --interval '{s}': the poll interval must be a duration of at least 1s — \
+                 use 5s / 30s / 1m, e.g. `locus watch --interval 30s`"
+            )
+        })?;
     Ok(std::time::Duration::from_secs(secs))
 }
 
@@ -10745,7 +10775,8 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                             println!("{}", serde_json::to_string_pretty(&v)?);
                         }
                         bail!(
-                            "approval {} denied (tool={} binding={})",
+                            "approval {} was denied (tool={} binding={}): a denied approval is final and cannot be granted — \
+                             re-run the tool call to open a new request, then find it with `locus approve list`",
                             rec.id,
                             rec.tool,
                             rec.binding
@@ -10766,11 +10797,11 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                                 println!("{}", serde_json::to_string_pretty(&v)?);
                             }
                             bail!(
-                                "timeout after {}s waiting for approval {} (status=pending, grants {}/{})",
-                                timeout,
-                                rec.id,
+                                "timeout after {timeout}s waiting for approval {id} (status=pending, grants {}/{required}): nobody granted or denied it in time — \
+                                 review it with `locus approve status {id}`, grant it with `locus approve grant {id}`, \
+                                 or wait longer with `locus approve wait {id} --timeout 10m`",
                                 rec.grants.len(),
-                                required
+                                id = rec.id
                             );
                         }
                         thread::sleep(interval);
@@ -12421,7 +12452,12 @@ mod watch_heartbeat_tests {
     fn parse_watch_interval_errors_carry_hint() {
         for bad in ["30sec", "nope", "5x", "1.5m", "s"] {
             let err = format!("{:#}", parse_watch_interval(bad).unwrap_err());
-            assert!(err.contains("use e.g. 5s, 30s, 1m"), "{bad}: {err}");
+            assert!(
+                err.contains(&format!("invalid --interval '{bad}'")),
+                "{err}"
+            );
+            assert!(err.contains("use 5s / 30s / 1m"), "{bad}: {err}");
+            assert!(err.contains("`locus watch --interval 30s`"), "{bad}: {err}");
         }
     }
 

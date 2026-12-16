@@ -1002,7 +1002,8 @@ impl Store {
         }
         if bindings.is_empty() {
             return Err(LocusError::msg(
-                "no bindings to export — add bindings first or pass --bindings",
+                "no bindings to export: this store has no bindings yet — add one with \
+                 `locus binding add <alias>` (or `locus init --with-samples`), then re-run `locus graph export`",
             ));
         }
 
@@ -1065,8 +1066,13 @@ impl Store {
         force: bool,
         write: bool,
     ) -> Result<GraphImportResult> {
-        let file_bytes = fs::read(path)
-            .map_err(|e| LocusError::msg(format!("read graph file {}: {e}", path.display())))?;
+        let file_bytes = fs::read(path).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read graph file {}: {e} — pass the path of a file written by \
+                     `locus graph export --out <file>`",
+                path.display()
+            ))
+        })?;
         let plain = decrypt_graph(&file_bytes, passphrase)?;
         let envelope = GraphEnvelope::from_json_bytes(&plain)?;
 
@@ -2483,7 +2489,9 @@ impl Store {
         let binding_path = self.bindings_dir().join(format!("{alias}.toml"));
         if binding_path.exists() && !force {
             return Err(LocusError::msg(format!(
-                "binding '{alias}' already exists — use --force to overwrite"
+                "binding '{alias}' already exists; nothing written — inspect it with \
+                 `locus binding show {alias}`, overwrite it with \
+                 `locus engagement init {alias} --tenant <tenant> --force`, or choose another alias"
             )));
         }
 
@@ -3278,7 +3286,8 @@ impl Store {
         let mut rec = self.load_approval(id)?;
         if rec.status == ApprovalStatus::Denied {
             return Err(LocusError::msg(format!(
-                "approval {id} was denied — request a new one"
+                "approval {id} was denied: a denied approval is final and cannot be granted — \
+                 re-run the tool call to open a new request, then find it with `locus approve list`"
             )));
         }
         if rec.status == ApprovalStatus::Approved {

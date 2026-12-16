@@ -733,3 +733,407 @@ fn delegated_session_credential_refusal_names_exact_fix_commands() {
     assert!(err.contains("`--no-resolve`"), "{err}");
     assert!(err.contains("`unset LOCUS_SESSION_ID`"), "{err}");
 }
+
+#[test]
+fn delegated_session_binding_and_flag_refusals_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    let minted = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["ci", "mint", "-b", "personal", "--ttl", "15m"],
+    );
+    assert!(
+        minted.status.success(),
+        "ci mint failed: {}",
+        String::from_utf8_lossy(&minted.stderr)
+    );
+    let minted_doc: Value = serde_json::from_slice(&minted.stdout).unwrap();
+    let session_id = minted_doc["session_id"].as_str().unwrap();
+    let delegated = |args: &[&str]| {
+        stderr_str(&run_locus(
+            home.path(),
+            cwd.path(),
+            Some(&cap),
+            &[("LOCUS_SESSION_ID", session_id)],
+            args,
+        ))
+    };
+
+    // Another binding than the one the delegated session is bound to.
+    for (command, args) in [
+        (
+            "run",
+            &["run", "-b", "acme", "--no-resolve", "--", "/usr/bin/true"][..],
+        ),
+        (
+            "ci run",
+            &[
+                "ci",
+                "run",
+                "-b",
+                "acme",
+                "--no-resolve",
+                "--",
+                "/usr/bin/true",
+            ][..],
+        ),
+    ] {
+        let err = delegated(args);
+        assert!(
+            err.contains(&format!("locus {command} cannot select binding `acme`")),
+            "{err}"
+        );
+        assert!(err.contains("is bound to `personal`"), "{err}");
+        assert!(
+            err.contains(&format!("`locus {command} -b personal -- <command>`")),
+            "{err}"
+        );
+        assert!(err.contains("`unset LOCUS_SESSION_ID`"), "{err}");
+    }
+
+    // Flags that would widen the delegated session's authority.
+    for (command, flag, args) in [
+        (
+            "run",
+            "--force",
+            &[
+                "run",
+                "-b",
+                "personal",
+                "--no-resolve",
+                "--force",
+                "--",
+                "/usr/bin/true",
+            ][..],
+        ),
+        (
+            "run",
+            "--share-pin",
+            &[
+                "run",
+                "-b",
+                "personal",
+                "--no-resolve",
+                "--share-pin",
+                "--",
+                "/usr/bin/true",
+            ][..],
+        ),
+        (
+            "ci run",
+            "--force",
+            &[
+                "ci",
+                "run",
+                "-b",
+                "personal",
+                "--no-resolve",
+                "--force",
+                "--",
+                "/usr/bin/true",
+            ][..],
+        ),
+    ] {
+        let err = delegated(args);
+        assert!(
+            err.contains(&format!(
+                "locus {command} {flag} is unavailable inside a delegated session"
+            )),
+            "{err}"
+        );
+        assert!(err.contains("cannot widen their own authority"), "{err}");
+        assert!(err.contains(&format!("re-run without `{flag}`")), "{err}");
+        assert!(err.contains("`unset LOCUS_SESSION_ID`"), "{err}");
+    }
+}
+
+#[test]
+fn flag_conflicts_and_bad_flag_values_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run =
+        |args: &[&str]| stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), &[], args));
+
+    let rewrite = run(&["pin", "personal", "--rewrite-configs", "--dry-run"]);
+    assert!(
+        rewrite.contains("`--rewrite-configs` cannot be combined with `--dry-run`"),
+        "{rewrite}"
+    );
+    assert!(rewrite.contains("a dry run writes nothing"), "{rewrite}");
+    assert!(
+        rewrite.contains("`locus pin <alias> --dry-run`"),
+        "{rewrite}"
+    );
+    assert!(
+        rewrite.contains("`locus pin <alias> --rewrite-configs`"),
+        "{rewrite}"
+    );
+
+    let both = run(&["agent", "setup", "--apply", "--dry-run"]);
+    assert!(
+        both.contains("pass only one of --apply or --dry-run: one writes AI client configs"),
+        "{both}"
+    );
+    assert!(both.contains("`locus agent setup --dry-run`"), "{both}");
+    assert!(both.contains("`locus agent setup --apply`"), "{both}");
+
+    for bad in ["0s", "soon"] {
+        let interval = run(&["watch", "--once", "--interval", bad]);
+        assert!(
+            interval.contains(&format!("invalid --interval '{bad}'")),
+            "{interval}"
+        );
+        assert!(interval.contains("at least 1s"), "{interval}");
+        assert!(
+            interval.contains("`locus watch --interval 30s`"),
+            "{interval}"
+        );
+    }
+
+    // `--scope` without a community adapter, against both an initialized
+    // home and (dry run) an uninitialized one.
+    let fresh = tempfile::tempdir().unwrap();
+    let fresh_home = fresh.path().join("home");
+    let add = [
+        "binding",
+        "add",
+        "scoped",
+        "--tenant",
+        "t",
+        "--provider",
+        "github",
+        "--account",
+        "a",
+        "--credential-ref",
+        "env:SCOPED_TOKEN",
+        "--non-interactive",
+        "--scope",
+        "team=core",
+    ];
+    let mut add_dry = add.to_vec();
+    add_dry.push("--dry-run");
+    for err in [
+        run(&add),
+        stderr_str(&run_locus(&fresh_home, cwd.path(), None, &[], &add_dry)),
+    ] {
+        assert!(err.contains("`--scope` requires `--from-adapter`"), "{err}");
+        assert!(err.contains("signed contract"), "{err}");
+        assert!(err.contains("`--from-adapter <id>`"), "{err}");
+        assert!(err.contains("`locus adapter install <id>`"), "{err}");
+    }
+
+    let mut from_adapter = add_dry[..add_dry.len() - 3].to_vec();
+    from_adapter.extend(["--from-adapter", "community-x", "--dry-run"]);
+    let uninit_adapter = stderr_str(&run_locus(
+        &fresh_home,
+        cwd.path(),
+        None,
+        &[],
+        &from_adapter,
+    ));
+    assert!(
+        uninit_adapter.contains("is not initialized"),
+        "{uninit_adapter}"
+    );
+    assert!(uninit_adapter.contains("`locus init`"), "{uninit_adapter}");
+    assert!(
+        uninit_adapter.contains("`locus adapter install <id>`"),
+        "{uninit_adapter}"
+    );
+
+    // A dry run never bootstraps the home, so it says how to create one.
+    let uninit = stderr_str(&run_locus(
+        &fresh_home,
+        cwd.path(),
+        None,
+        &[],
+        &["binding", "rm", "personal", "--dry-run"],
+    ));
+    assert!(uninit.contains("is not initialized"), "{uninit}");
+    assert!(uninit.contains("no Locus home to plan against"), "{uninit}");
+    assert!(uninit.contains("run `locus init` first"), "{uninit}");
+    assert!(uninit.contains("`locus init --dry-run`"), "{uninit}");
+    assert!(!fresh_home.exists(), "dry run created the home");
+}
+
+#[test]
+fn graph_export_and_import_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let init = run_locus(home.path(), cwd.path(), None, &[], &["init"]);
+    assert!(init.status.success(), "{init:?}");
+    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = cap.trim();
+    let graph = |home: &Path, cap: &str, passphrase: &str, args: &[&str]| {
+        run_locus(
+            home,
+            cwd.path(),
+            Some(cap),
+            &[("LOCUS_GRAPH_PASSPHRASE", passphrase)],
+            args,
+        )
+    };
+
+    let empty = stderr_str(&graph(home.path(), cap, "pw-one", &["graph", "export"]));
+    assert!(empty.contains("no bindings to export"), "{empty}");
+    assert!(empty.contains("`locus binding add <alias>`"), "{empty}");
+    assert!(empty.contains("`locus graph export`"), "{empty}");
+
+    let missing = stderr_str(&graph(
+        home.path(),
+        cap,
+        "pw-one",
+        &["graph", "import", "absent.locusgraph"],
+    ));
+    assert!(
+        missing.contains("cannot read graph file absent.locusgraph"),
+        "{missing}"
+    );
+    assert!(
+        missing.contains("`locus graph export --out <file>`"),
+        "{missing}"
+    );
+
+    std::fs::write(cwd.path().join("notes.txt"), "not a graph").unwrap();
+    let foreign = stderr_str(&graph(
+        home.path(),
+        cap,
+        "pw-one",
+        &["graph", "import", "notes.txt"],
+    ));
+    assert!(foreign.contains("not a Locus graph file"), "{foreign}");
+    assert!(
+        foreign.contains("`locus graph export --out <file>`"),
+        "{foreign}"
+    );
+
+    // A real export, imported with the wrong passphrase.
+    let source = tempfile::tempdir().unwrap();
+    let source_cap = init_samples(source.path(), cwd.path());
+    let exported = graph(
+        source.path(),
+        &source_cap,
+        "pw-one",
+        &["graph", "export", "--out", "team.locusgraph"],
+    );
+    assert!(
+        exported.status.success(),
+        "graph export failed: {}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let wrong = stderr_str(&graph(
+        home.path(),
+        cap,
+        "pw-two",
+        &["graph", "import", "team.locusgraph"],
+    ));
+    assert!(
+        wrong.contains("graph decrypt failed: wrong passphrase or corrupt file"),
+        "{wrong}"
+    );
+    assert!(wrong.contains("LOCUS_GRAPH_PASSPHRASE"), "{wrong}");
+    assert!(wrong.contains("`locus graph import <file>`"), "{wrong}");
+    assert!(
+        !wrong.contains("pw-one") && !wrong.contains("pw-two"),
+        "{wrong}"
+    );
+}
+
+#[test]
+fn approval_wait_grant_and_engagement_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |args: &[&str]| run_locus(home.path(), cwd.path(), Some(&cap), &[], args);
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    for id in ["appr_pending", "appr_denied"] {
+        let rec = serde_json::json!({
+            "id": id,
+            "tool": "github.delete_repo",
+            "binding": "personal",
+            "args_digest": "00".repeat(32),
+            "created_at": "2024-01-01T00:00:00Z",
+            "status": "pending",
+            "session_id": "ses_fixture",
+        });
+        std::fs::write(
+            approvals.join(format!("{id}.json")),
+            serde_json::to_string_pretty(&rec).unwrap(),
+        )
+        .unwrap();
+    }
+
+    let timeout = stderr_str(&run(&[
+        "approve",
+        "wait",
+        "appr_pending",
+        "--timeout",
+        "1",
+        "--interval-ms",
+        "50",
+    ]));
+    assert!(
+        timeout.contains("timeout after 1s waiting for approval appr_pending"),
+        "{timeout}"
+    );
+    assert!(timeout.contains("status=pending, grants 0/"), "{timeout}");
+    assert!(
+        timeout.contains("`locus approve status appr_pending`"),
+        "{timeout}"
+    );
+    assert!(
+        timeout.contains("`locus approve grant appr_pending`"),
+        "{timeout}"
+    );
+    assert!(
+        timeout.contains("`locus approve wait appr_pending --timeout 10m`"),
+        "{timeout}"
+    );
+
+    let denied = run(&["approve", "deny", "appr_denied"]);
+    assert!(
+        denied.status.success(),
+        "approve deny failed: {}",
+        String::from_utf8_lossy(&denied.stderr)
+    );
+    for args in [
+        &["approve", "wait", "appr_denied", "--timeout", "1"][..],
+        &["approve", "grant", "appr_denied", "--as", "reviewer"][..],
+    ] {
+        let err = stderr_str(&run(args));
+        assert!(err.contains("approval appr_denied was denied"), "{err}");
+        assert!(
+            err.contains("a denied approval is final and cannot be granted"),
+            "{err}"
+        );
+        assert!(err.contains("`locus approve list`"), "{err}");
+    }
+
+    let engagement = stderr_str(&run(&[
+        "engagement",
+        "init",
+        "personal",
+        "--tenant",
+        "someone",
+        "--no-readme",
+    ]));
+    assert!(
+        engagement.contains("binding 'personal' already exists; nothing written"),
+        "{engagement}"
+    );
+    assert!(
+        engagement.contains("`locus binding show personal`"),
+        "{engagement}"
+    );
+    assert!(
+        engagement.contains("`locus engagement init personal --tenant <tenant> --force`"),
+        "{engagement}"
+    );
+}
