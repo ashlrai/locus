@@ -170,6 +170,11 @@ fn all_cli_integration_files_are_registered() {
                 harness.contains(&declaration) || standalone,
                 "missing {declaration} or explicit Cargo test target"
             );
+            assert!(
+                !(harness.contains(&declaration) && standalone),
+                "{} is registered in both integration.rs and Cargo.toml",
+                path.file_name().unwrap().to_str().unwrap()
+            );
         }
     }
 }

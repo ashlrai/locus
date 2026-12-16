@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const VERSION_TIMEOUT_MS = 120_000;
@@ -166,6 +166,25 @@ function hostTarget() {
   return "x86_64-unknown-linux-gnu";
 }
 
+// Reuse `${cwd}/target` so `cargo install` shares compiled release dependencies
+// from `installCommit` and `Swatinem/rust-cache` instead of rebuilding crates.io
+// deps from scratch into a disposable temp target directory.
+export function releaseInstallArgs(repo, tag, cwd) {
+  return [
+    "install",
+    "--git",
+    `https://github.com/${repo}`,
+    "--tag",
+    tag,
+    "locus-cli",
+    "--locked",
+    "--target-dir",
+    join(cwd, "target"),
+    "--root",
+    join(cwd, ".smoke-release"),
+  ];
+}
+
 async function installRelease(repo, cwd) {
   const release = await latestRelease(repo);
   const { tag } = release;
@@ -181,7 +200,7 @@ async function installRelease(repo, cwd) {
   } else {
     console.log(`::warning::${tag} publishes no ${filename}; checking the source install of ${tag} only`);
   }
-  run("cargo", ["install", "--git", `https://github.com/${repo}`, "--tag", tag, "locus-cli", "--locked", "--root", `${cwd}/.smoke-release`], { cwd });
+  run("cargo", releaseInstallArgs(repo, tag, cwd), { cwd });
   const binName = process.platform === "win32" ? "locus.exe" : "locus";
   runVersion(`${cwd}/.smoke-release/bin/${binName}`);
 }

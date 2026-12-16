@@ -25,12 +25,13 @@ test("e2e follows release build and cannot silently continue on failure", () => 
 test("gate requires fixture tools and executes this wiring check", () => {
   assert.match(e2eStep, /for tool in bash cargo python3 curl git jq; do/);
   assert.match(e2eStep, /command -v "\$tool"/);
-  assert.match(e2eStep, /node --test scripts\/ci\/e2e-release-gate.test.mjs/);
-  assert.match(e2eStep, /node --test scripts\/e2e-security-workspace-selection\.test\.mjs/);
+  assert.match(e2eStep, /node --test[\s\S]*scripts\/ci\/e2e-release-gate\.test\.mjs/);
+  assert.match(e2eStep, /node --test[\s\S]*scripts\/e2e-security-home-selection\.test\.mjs/);
+  assert.match(e2eStep, /node --test[\s\S]*scripts\/e2e-security-workspace-selection\.test\.mjs/);
 });
 
 test("wiring adds no credentials, publication command or permission override", () => {
   assert.doesNotMatch(e2eStep, /secrets\.|permissions:|gh release|npm publish|git push|workflow_dispatch/);
   assert.match(workflow, /^permissions:\n  contents: read$/m);
-  assert.match(workflow, /needs: \[fast, wrappers, sandbox, secret-scan, check, msrv, secret-shape\]/);
+  assert.match(workflow, /needs: \[fast, wrappers, sandbox, tests, secret-scan, check, msrv, secret-shape\]/);
 });

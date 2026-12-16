@@ -1,5 +1,6 @@
 [package]
 name = "locus-core"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -57,3 +58,61 @@ jsonschema = { workspace = true }
 [[bench]]
 name = "exec_authority"
 harness = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+# Standalone binaries: either referenced by explicit `--test <name>` invocations
+# in CI/docs or mutate process-wide environment variables.
+[[test]]
+name = "invariants"
+path = "tests/invariants.rs"
+
+[[test]]
+name = "isolation"
+path = "tests/isolation.rs"
+
+[[test]]
+name = "registry_manifest"
+path = "tests/registry_manifest.rs"
+
+[[test]]
+name = "request_path_timing"
+path = "tests/request_path_timing.rs"
+
+[[test]]
+name = "mcp_grant_contract"
+path = "tests/mcp_grant_contract.rs"
+
+[[test]]
+name = "session_budget"
+path = "tests/session_budget.rs"
+
+[[test]]
+name = "swarm_plan"
+path = "tests/swarm_plan.rs"
+
+[[test]]
+name = "credential_audit"
+path = "tests/credential_audit.rs"
+
+[[test]]
+name = "gateway_base_url"
+path = "tests/gateway_base_url.rs"
+
+[[test]]
+name = "inherit_env"
+path = "tests/inherit_env.rs"
+
+[[test]]
+name = "doctor_fix"
+path = "tests/doctor_fix.rs"
+
+[[test]]
+name = "litellm_compat"
+path = "tests/litellm_compat.rs"
+
+[[test]]
+name = "issue181_items"
+path = "tests/issue181_items.rs"
