@@ -34,6 +34,7 @@ Every page in this folder appears once below.
 - [broker-recovery-q8.md](broker-recovery-q8.md): recovering a pin after its broker exits
 - [doctor-fix.md](doctor-fix.md): `locus doctor --fix` repair previews
 - [exit-codes.md](exit-codes.md): stable CLI exit codes
+- [installer.md](installer.md): the shell installer: platforms, checks and failure messages
 - [shell-completions.md](shell-completions.md): `locus completion` install
 - [cli-routing.md](cli-routing.md): `locus exec --for` with `gh`, `vercel`, `supabase`, `aws`
 - [autopin-suggest-output.md](autopin-suggest-output.md): `locus autopin suggest` output and examples
@@ -101,15 +102,6 @@ The overview is [below](#previewing-changes-with---dry-run). Details: [dry-run m
 - [deepwiki.md](deepwiki.md): DeepWiki auto-docs config
 - [RELEASE.md](RELEASE.md): releasing Locus
 - [release-automation.md](release-automation.md): release automation
-
-### Proposed one-command installer (design notes)
-
-Not shipped. Current install routes are in the [README](../README.md#install-options).
-
-- Journey and requirements: [user journey](installer-user-journey.md), [requirements](installer-requirements.md), [prerequisites](installer-prerequisites.md), [issue checklist](shell-installer-issue-checklist.md)
-- Archives: [archive installer requirements](archive-installer-requirements.md), [installer archive requirements](installer-archive-requirements.md), [archive selection](shell-installer-archive-selection.md), [installer archive questions](installer-archive-questions.md), [archive installer design questions](archive-installer-design-questions.md)
-- Platforms and errors: [platform matrix](installer-platform-matrix.md), [platform questions](installer-platform-questions.md), [failure matrix](installer-failure-matrix.md), [failure cases](shell-installer-failure-cases.md), [error questions](installer-error-questions.md)
-- Acceptance: [acceptance checklist](installer-acceptance.md), [acceptance cases](installer-acceptance-cases.md), [archive installer acceptance](archive-installer-acceptance.md), [acceptance evidence](installer-archive-acceptance.md)
 
 ### Test harness internals
 

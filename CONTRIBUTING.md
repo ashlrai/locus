@@ -258,7 +258,7 @@ node --test scripts/install-extract.test.mjs scripts/install-checksum.test.mjs s
 node --test scripts/check-crypto.test.mjs  # crypto policy tests
 node scripts/check-crypto.mjs              # crypto policy check
 ruby -c integrations/homebrew/Formula/locus.rb
-python3 -m unittest discover -s scripts/tests -p 'test_installer_target_selection.py'
+python3 -m unittest discover -s scripts/tests -p 'test_installer*.py'
 ```
 
 When a PR touches `locus-core`, `.cargo/`, a `Cargo.toml` or `Cargo.lock`,

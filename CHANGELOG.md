@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1206](https://github.com/ashlrai/locus/pull/1206)).
 - `docs/release-automation.md` states the real full-suite schedule (daily at
   10:00 UTC) instead of 6 AM / 6 PM ET.
+- Docs: the shell installer is documented as shipped. The README, the docs
+  index, `docs/FIRST-RUN.md` and `npm/README.md` no longer call
+  `scripts/install.sh` a proposal, and the 18 installer design-note pages are
+  replaced by one page, `docs/installer.md`, checked against the script by
+  `scripts/tests/test_installer_doc.py`.
 
 ### Added
 
