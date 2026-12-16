@@ -28,15 +28,20 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-fn slot_client_key(slot: &WorkerSlot) -> String {
-    if slot.key.binding_alias.is_empty() {
-        client_key(&slot.key.session_id, &slot.key.provider)
+/// The one client-map key for a worker. `ensure` stores under it and every
+/// lookup (`call_tool`, `teardown`, listings) derives it the same way, so a
+/// provider spelled `GitHub` in the binding still reaches its live child.
+fn worker_client_key(key: &WorkerKey) -> String {
+    let provider = key.provider.to_ascii_lowercase();
+    if key.binding_alias.is_empty() {
+        client_key(&key.session_id, &provider)
     } else {
-        format!(
-            "{}:{}:{}",
-            slot.key.session_id, slot.key.binding_alias, slot.key.provider
-        )
+        format!("{}:{}:{}", key.session_id, key.binding_alias, provider)
     }
+}
+
+fn slot_client_key(slot: &WorkerSlot) -> String {
+    worker_client_key(&slot.key)
 }
 
 /// Bind a child to the publisher envelope and the operator's concrete context.
@@ -340,24 +345,20 @@ impl McpStdioBackend {
             .clients
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?;
-        let ck = match binding_alias {
-            Some(a) if !a.is_empty() => format!("{session_id}:{a}:{provider}"),
-            _ => client_key(session_id, provider),
-        };
-        let selected = clients.get_key_value(&ck).or_else(|| {
-            if clients.len() == 1 {
-                clients.iter().next()
-            } else {
-                None
-            }
+        // Exact key only: a backend never answers for a session, binding or
+        // provider whose child it does not hold (fail closed).
+        let ck = worker_client_key(&match binding_alias {
+            Some(a) if !a.is_empty() => WorkerKey::namespaced(session_id, a, provider),
+            _ => WorkerKey::new(session_id, provider),
         });
-        let (actual_key, client) =
-            selected.ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
+        let client = clients
+            .get(&ck)
+            .ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
         let known = self
             .known_secrets
             .lock()
             .map_err(|_| LocusError::msg("worker secret guard unavailable"))?
-            .get(actual_key)
+            .get(&ck)
             .cloned()
             .ok_or_else(|| LocusError::msg("worker secret guard unavailable"))?;
         let mut tools = client.list_tools_cached()?;
@@ -442,15 +443,7 @@ impl WorkerBackend for McpStdioBackend {
                     match client.handshake() {
                         Ok(_tools) => {
                             state = WorkerState::Running;
-                            // Disambiguate client map when namespaced multi-bind
-                            let ck = if session.is_namespaced() {
-                                format!(
-                                    "{}:{}:{}",
-                                    session.session_id, binding.alias, provider.provider
-                                )
-                            } else {
-                                client_key(&session.session_id, &provider.provider)
-                            };
+                            let ck = worker_client_key(&key);
                             self.known_secrets
                                 .lock()
                                 .map_err(|_| LocusError::msg("worker secret guard unavailable"))?
@@ -523,12 +516,6 @@ impl WorkerBackend for McpStdioBackend {
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?
             .remove(&ck);
-        // Also try exclusive-form key for legacy slots
-        let _ = self
-            .clients
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(&client_key(&slot.key.session_id, &slot.key.provider)));
         let mut guard = self
             .children
             .lock()
@@ -570,10 +557,7 @@ impl WorkerBackend for McpStdioBackend {
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?;
 
-        let client = clients
-            .get(&ck)
-            .or_else(|| clients.get(&client_key(&slot.key.session_id, &slot.key.provider)));
-        let Some(client) = client else {
+        let Some(client) = clients.get(&ck) else {
             return Ok(WorkerToolResult {
                 ok: false,
                 content: json!({
