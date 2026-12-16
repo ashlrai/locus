@@ -772,11 +772,7 @@ fn open_authenticated(path: &Path) -> Result<AuthenticatedFile> {
     if !metadata.file_type().is_file() {
         return Err(LocusError::msg("credential migration file is unsafe"));
     }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    authenticate_handle(options.open(path)?)
+    authenticate_handle(crate::fs_atomic::open_read_nofollow(path)?)
 }
 
 fn authenticate_handle(mut file: File) -> Result<AuthenticatedFile> {

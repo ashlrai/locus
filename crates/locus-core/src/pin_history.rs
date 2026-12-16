@@ -72,15 +72,8 @@ fn lock_opts() -> fs::OpenOptions {
 }
 
 fn read_nofollow(p: &Path) -> std::io::Result<String> {
-    let mut o = fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
-    }
     let mut s = String::new();
-    o.open(p)?.read_to_string(&mut s)?;
+    crate::fs_atomic::open_read_nofollow(p)?.read_to_string(&mut s)?;
     Ok(s)
 }
 
@@ -97,9 +90,10 @@ pub fn history_key(home: &Path) -> std::io::Result<Vec<u8>> {
     }
     let mut key = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key);
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = home.join(format!(".{KEY_FILE}.{}.tmp", hex::encode(nonce)));
+    let tmp = home.join(format!(
+        ".{KEY_FILE}.{}.tmp",
+        crate::fs_atomic::temp_nonce()
+    ));
     let res = crate::fs_atomic::write_private_new(&tmp, hex::encode(key).as_bytes())
         .and_then(|()| fs::hard_link(&tmp, &p));
     let _ = fs::remove_file(&tmp);

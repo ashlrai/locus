@@ -3,7 +3,6 @@
 use crate::binding::Binding;
 use crate::error::{LocusError, Result};
 use crate::workspace::WorkspaceConfig;
-use rand::RngCore;
 use std::{fs, path::Path};
 
 /// Read an existing `.locus.toml` through one `O_NOFOLLOW` fd, checked with
@@ -11,14 +10,7 @@ use std::{fs, path::Path};
 /// `Ok(None)` when absent.
 pub(crate) fn read_locus_toml_nofollow(file: &Path) -> Result<Option<(String, fs::Permissions)>> {
     use std::io::Read;
-    let mut o = fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    let mut f = match o.open(file) {
+    let mut f = match crate::fs_atomic::open_read_nofollow(file) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         #[cfg(unix)]
@@ -90,9 +82,10 @@ pub(crate) fn write_default_binding_with_sync(
     let dir = file
         .parent()
         .ok_or_else(|| LocusError::msg("workspace file has no parent"))?;
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = dir.join(format!(".locus.toml.{}.tmp", hex::encode(nonce)));
+    let tmp = dir.join(format!(
+        ".locus.toml.{}.tmp",
+        crate::fs_atomic::temp_nonce()
+    ));
     let mut o = fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
