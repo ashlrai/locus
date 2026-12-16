@@ -233,7 +233,7 @@ shell, from the repo root, repeat the `export` and `eval` lines with the same
 Docs checks (Node 18+, no dependencies):
 
 ```bash
-node scripts/check-readme-links.mjs README.md docs/*.md  # README and docs links and anchors resolve
+git ls-files '*.md' | xargs node scripts/check-readme-links.mjs  # every tracked markdown file's links and anchors resolve
 node --test scripts/check-readme-links.test.mjs
 bash scripts/check-support-links.sh   # every relative link in SUPPORT.md resolves
 node --test scripts/check-support-links.test.mjs
