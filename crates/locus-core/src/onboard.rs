@@ -516,13 +516,8 @@ impl OnboardPlan {
         let path = Self::plan_path(home);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| LocusError::msg(format!("serialize onboard plan: {e}")))?;
-        std::fs::write(&path, text)
+        crate::fs_atomic::write_private(&path, text.as_bytes())
             .map_err(|e| LocusError::msg(format!("write onboard plan: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
         Ok(())
     }
 

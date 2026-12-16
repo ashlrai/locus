@@ -325,7 +325,7 @@ impl Store {
             SealKey::from_hex(hex.trim())
         } else {
             let key = SealKey::generate();
-            write_secret_file(&path, key.to_hex().as_bytes())?;
+            crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
             Ok(key)
         }
     }
@@ -1444,13 +1444,15 @@ impl Store {
             .ok_or_else(|| LocusError::msg("invalid grant id"))?;
         // Fail closed on grant_id collision: never overwrite an existing
         // grant record (create_new / O_EXCL semantics).
-        write_secret_file_new(&path, serde_json::to_string_pretty(&grant)?.as_bytes()).map_err(
-            |e| {
-                LocusError::msg(format!(
-                    "refusing to mint MCP grant `{grant_id}`: {e} (existing grant file is never overwritten)"
-                ))
-            },
-        )?;
+        crate::fs_atomic::write_private_new(
+            &path,
+            serde_json::to_string_pretty(&grant)?.as_bytes(),
+        )
+        .map_err(|e| {
+            LocusError::msg(format!(
+                "refusing to mint MCP grant `{grant_id}`: {e} (existing grant file is never overwritten)"
+            ))
+        })?;
         self.audit(
             "mcp.grant_mint",
             &grant.binding_alias,
@@ -1575,7 +1577,10 @@ impl Store {
         if let Some(path) = self.mcp_grant_path(grant_id) {
             // Mark revoked first so a crash between steps still fails closed,
             // then delete the record.
-            let _ = write_secret_file(&path, serde_json::to_string_pretty(&revoked)?.as_bytes());
+            let _ = crate::fs_atomic::write_private(
+                &path,
+                serde_json::to_string_pretty(&revoked)?.as_bytes(),
+            );
             let _ = fs::remove_file(&path);
         }
         if let Ok(Some(resolved)) = self.load_session_by_id_resolved(&grant.session_id) {
@@ -3086,21 +3091,11 @@ impl Store {
 
     /// Read all audit events (jsonl). Corrupt lines are skipped.
     pub fn read_audit_events(&self) -> Result<Vec<AuditEvent>> {
-        let path = self.audit_path();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(path)?;
         let mut out = Vec::new();
-        for line in raw.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(ev) = serde_json::from_str::<AuditEvent>(line) {
-                out.push(ev);
-            }
-        }
+        scan_audit_events(&self.audit_path(), |_, ev| {
+            out.push(ev);
+            std::ops::ControlFlow::Continue(())
+        })?;
         Ok(out)
     }
 
@@ -3188,27 +3183,7 @@ impl Store {
 
     /// All approval records on disk (any status). Corrupt files are skipped.
     pub fn list_approvals(&self) -> Result<Vec<ApprovalRecord>> {
-        let dir = self.approvals_dir();
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::new();
-        let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let raw = match fs::read_to_string(&path) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            if let Ok(rec) = serde_json::from_str::<ApprovalRecord>(&raw) {
-                out.push(rec);
-            }
-        }
-        Ok(out)
+        Ok(list_approvals_in(&self.approvals_dir())?)
     }
 
     /// Pending tool calls blocked by `require_approval` (for `locus approve list`).
@@ -3620,25 +3595,25 @@ fn sanitize_session_suffix(suffix: &str) -> String {
 
 /// Ensure `path` resolves under `base` (no path traversal escapes).
 fn ensure_under_dir(base: &Path, path: &Path) -> Result<()> {
+    ensure_under_dir_labeled(base, path, "store")
+}
+
+/// Ensure `path` resolves under `base`, reporting `label` in refusal errors.
+pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) -> Result<()> {
+    let refused = || LocusError::msg(format!("refusing path outside {label}: {}", path.display()));
     // Lexical check: no parent components after join
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err(LocusError::msg(format!(
-            "refusing path outside store: {}",
-            path.display()
-        )));
+        return Err(refused());
     }
     // When both exist, also compare canonical prefixes
     if base.exists() && path.exists() {
         let base_c = fs::canonicalize(base)?;
         let path_c = fs::canonicalize(path)?;
         if !path_c.starts_with(&base_c) {
-            return Err(LocusError::msg(format!(
-                "refusing path outside store: {}",
-                path.display()
-            )));
+            return Err(refused());
         }
     } else if base.exists() {
         let base_c = fs::canonicalize(base)?;
@@ -3647,10 +3622,7 @@ fn ensure_under_dir(base: &Path, path: &Path) -> Result<()> {
             if parent.exists() {
                 let parent_c = fs::canonicalize(parent)?;
                 if !parent_c.starts_with(&base_c) {
-                    return Err(LocusError::msg(format!(
-                        "refusing path outside store: {}",
-                        path.display()
-                    )));
+                    return Err(refused());
                 }
             }
         }
@@ -4218,41 +4190,70 @@ pub fn audit_events_path(home: &Path) -> PathBuf {
     home.join("audit").join("events.jsonl")
 }
 
+/// Stream parsed [`AuditEvent`] records from `path`, skipping blank and
+/// corrupt lines. Returns `Ok(None)` when `path` does not exist; otherwise
+/// calls `visit(position, event)` with the 1-based parsed record index and
+/// stops early on [`std::ops::ControlFlow::Break`], returning `Ok(Some(parsed))`.
+pub fn scan_audit_events(
+    path: &Path,
+    mut visit: impl FnMut(usize, AuditEvent) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<Option<usize>> {
+    use std::io::BufRead as _;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut parsed = 0usize;
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<AuditEvent>(trimmed) else {
+            continue;
+        };
+        parsed += 1;
+        if visit(parsed, event).is_break() {
+            break;
+        }
+    }
+    Ok(Some(parsed))
+}
+
+/// Read all valid [`ApprovalRecord`] files under `dir`, sorted by file name.
+/// Returns an empty list if `dir` does not exist; skips corrupt/unreadable entries.
+pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
+    let entries_iter = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    let mut entries: Vec<_> = entries_iter.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let path = ent.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(rec) = serde_json::from_str::<ApprovalRecord>(&raw) {
+            out.push(rec);
+        }
+    }
+    Ok(out)
+}
+
 pub fn locus_home() -> Result<PathBuf> {
-    if let Ok(h) = std::env::var("LOCUS_HOME") {
+    if let Some(h) = std::env::var_os("LOCUS_HOME").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
     }
     let home = dirs::home_dir().ok_or_else(|| LocusError::msg("cannot resolve home directory"))?;
     Ok(home.join(".locus"))
-}
-
-fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(path)?.permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(path, perms)?;
-    }
-    Ok(())
-}
-
-/// Like [`write_secret_file`] but with `create_new` (O_EXCL) semantics: errors
-/// if `path` already exists instead of overwriting — fail closed on id
-/// collision. Mode 0600 on Unix at creation (no chmod window).
-fn write_secret_file_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -6713,23 +6714,6 @@ allowed_bindings = ["acme"]
         let listed = store.list_mcp_grants().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].grant_id, grant.grant_id);
-    }
-
-    #[test]
-    fn secret_file_create_new_refuses_overwrite() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("grant.json");
-        write_secret_file_new(&path, b"first").unwrap();
-        // Second write to the same path must fail closed, leaving the
-        // original bytes untouched.
-        assert!(write_secret_file_new(&path, b"second").is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"first");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
     }
 
     #[test]

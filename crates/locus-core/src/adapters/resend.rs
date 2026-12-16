@@ -1,26 +1,11 @@
-use super::{freeze_string_arg, AdapterTool, ProviderAdapter, ToolCallResult};
+use super::{
+    freeze_string_arg, scope_projects_or_extra_list, AdapterTool, ProviderAdapter, ToolCallResult,
+};
 use crate::binding::{Binding, ProviderBinding};
 use crate::error::Result;
 use serde_json::{json, Value};
 
 pub struct ResendAdapter;
-
-fn domain_allowlist(provider: &ProviderBinding) -> Vec<String> {
-    if !provider.scope.projects.is_empty() {
-        return provider.scope.projects.clone();
-    }
-    provider
-        .scope
-        .extra
-        .get("domains")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 impl ProviderAdapter for ResendAdapter {
     fn name(&self) -> &'static str {
@@ -28,7 +13,7 @@ impl ProviderAdapter for ResendAdapter {
     }
 
     fn tools(&self, provider: &ProviderBinding, binding: &Binding) -> Vec<AdapterTool> {
-        let domains = domain_allowlist(provider);
+        let domains = scope_projects_or_extra_list(provider, "domains");
         let domain_hint = if domains.is_empty() {
             "<any>".into()
         } else {
@@ -74,7 +59,7 @@ impl ProviderAdapter for ResendAdapter {
         provider: &ProviderBinding,
         binding: &Binding,
     ) -> Result<ToolCallResult> {
-        let allowlist = domain_allowlist(provider);
+        let allowlist = scope_projects_or_extra_list(provider, "domains");
 
         // Freeze: if allowlist is non-empty and model passes domain, it must match.
         let domain = freeze_string_arg(args, "domain", None)?;

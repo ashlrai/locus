@@ -5252,7 +5252,7 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
     let (bin, bare) = resolve_mcp_bin_with_fallback(mcp_bin);
     if explicit {
         validate_explicit_mcp_bin(&bin)?;
-    } else if bare && find_on_path(&bin).is_none() {
+    } else if bare && locus_core::find_on_path(&bin).is_none() {
         bail!(
             "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
              install both binaries with `cargo install --locked --path crates/locus-cli` \
@@ -8684,7 +8684,7 @@ fn cmd_agent_setup(
     // Code, no stability guarantee). Resolve the CLI up front; refuse to
     // apply without it.
     let claude_cli: Option<PathBuf> = if claude_user_scope && clients.contains(&"claude") {
-        let found = find_on_path("claude");
+        let found = locus_core::find_on_path("claude");
         if apply && found.is_none() {
             bail!(
                 "--claude-scope user requires the `claude` CLI on PATH \
@@ -9794,7 +9794,7 @@ fn validate_explicit_mcp_bin(bin: &str) -> Result<()> {
         return Ok(());
     }
     let is_bare = !bin.contains(std::path::MAIN_SEPARATOR) && !bin.contains('/');
-    if is_bare && find_on_path(bin).is_some() {
+    if is_bare && locus_core::find_on_path(bin).is_some() {
         return Ok(());
     }
     bail!(
@@ -9806,14 +9806,6 @@ fn validate_explicit_mcp_bin(bin: &str) -> Result<()> {
             ""
         }
     );
-}
-
-/// Locate a bare command name on PATH (first hit wins).
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .map(|d| d.join(name))
-        .find(|c| c.is_file())
 }
 
 /// Requested clients whose registration the post-write probe could not
@@ -10894,7 +10886,7 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
         );
         let script = format!(
             r#"display dialog "{}" with title "Locus approve grant" buttons {{"Cancel", "Confirm"}} default button "Confirm" cancel button "Cancel" with icon caution"#,
-            escape_applescript_dialog(&prompt)
+            locus_core::escape_applescript(&prompt, true)
         );
         let status = Command::new(osascript)
             .arg("-e")
@@ -10918,16 +10910,6 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
             "--touchid is only supported on macOS (or set LOCUS_TOUCHID_MOCK=ok|cancel for tests)"
         );
     }
-}
-
-/// Escape for AppleScript double-quoted string literals.
-#[cfg(target_os = "macos")]
-fn escape_applescript_dialog(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .chars()
-        .filter(|c| *c == '\n' || !c.is_control())
-        .collect()
 }
 
 /// Merge a single server entry into an mcpServers JSON file.

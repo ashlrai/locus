@@ -118,6 +118,27 @@ pub fn freeze_bool_arg(args: &Value, key: &str, frozen: Option<bool>) -> Result<
     }
 }
 
+/// Allowlist from `scope.projects`, falling back to a string array in `scope.extra[extra_key]`.
+pub(super) fn scope_projects_or_extra_list(
+    provider: &ProviderBinding,
+    extra_key: &str,
+) -> Vec<String> {
+    if !provider.scope.projects.is_empty() {
+        return provider.scope.projects.clone();
+    }
+    provider
+        .scope
+        .extra
+        .get(extra_key)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn adapter_for(provider: &str) -> Option<Box<dyn ProviderAdapter>> {
     match provider.to_ascii_lowercase().as_str() {
         "supabase" => Some(Box::new(SupabaseAdapter)),

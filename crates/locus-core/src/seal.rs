@@ -46,16 +46,24 @@ impl SealKey {
 
     pub fn verify(&self, material: &str, seal: &str) -> bool {
         let expected = self.seal(material);
-        // Constant-time-ish compare via hmac crate's approach: equal lengths then byte xor
-        if expected.len() != seal.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (a, b) in expected.bytes().zip(seal.bytes()) {
-            diff |= a ^ b;
-        }
-        diff == 0
+        constant_time_eq(expected.as_bytes(), seal.as_bytes())
     }
+}
+
+/// Constant-time equality over equal-length byte slices.
+///
+/// Returns `false` on length mismatch; otherwise XOR-folds every byte without
+/// short-circuiting so equal-length secrets (HMACs, bearer tokens, capabilities)
+/// do not leak byte positions via timing.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Canonical seal material for a session.
@@ -130,5 +138,15 @@ mod tests {
             SealKey::from_hex(&format!("  {hex}\n")).unwrap().to_hex(),
             hex
         );
+    }
+
+    #[test]
+    fn constant_time_eq_handles_equal_mismatch_and_lengths() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"Secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(!constant_time_eq(b"", b"x"));
     }
 }

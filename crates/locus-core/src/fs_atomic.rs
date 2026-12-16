@@ -62,6 +62,30 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
+/// Create a brand-new owner-only file at `target` with `O_EXCL` + `O_NOFOLLOW`
+/// semantics: fails with [`io::ErrorKind::AlreadyExists`] if anything already
+/// occupies `target` (including a symlink), writes `bytes`, and fsyncs the file.
+/// Removes `target` if writing or syncing fails after creation.
+pub fn write_private_new(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(target)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if result.is_err() {
+        drop(file);
+        let _ = fs::remove_file(target);
+    }
+    result
+}
+
 /// Fsync a directory so a rename or create inside it is durable. A no-op off
 /// Unix, where directories cannot be opened for sync.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -134,5 +158,33 @@ mod tests {
         fs::write(target.join("child"), b"x").unwrap();
         assert!(write_private(&target, b"x").is_err());
         assert_eq!(entries(dir.path()), vec!["occupied".to_string()]);
+    }
+
+    #[test]
+    fn write_private_new_refuses_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("grant.json");
+        write_private_new(&target, b"first").unwrap();
+        let err = write_private_new(&target, b"second").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_new_refuses_symlink_at_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"untouched").unwrap();
+        let target = dir.path().join("cap");
+        std::os::unix::fs::symlink(&outside, &target).unwrap();
+        assert!(write_private_new(&target, b"new").is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"untouched");
     }
 }

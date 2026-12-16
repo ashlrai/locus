@@ -29,7 +29,7 @@ pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> 
     let (bin, bare) = super::resolve_mcp_bin_with_fallback(mcp_bin);
     if explicit {
         super::validate_explicit_mcp_bin(&bin)?;
-    } else if bare && super::find_on_path(&bin).is_none() {
+    } else if bare && locus_core::find_on_path(&bin).is_none() {
         bail!("locus-mcp not found; install the matching locus-mcp binary");
     }
     let mut child = Command::new(&bin);
@@ -105,23 +105,7 @@ fn credential_names(store: &Store, graph: &SwarmGraph) -> Result<BTreeSet<String
 }
 
 fn runtime_name(name: &str) -> bool {
-    matches!(
-        name,
-        "PATH"
-            | "LANG"
-            | "TERM"
-            | "COLORTERM"
-            | "NO_COLOR"
-            | "TMPDIR"
-            | "TMP"
-            | "TEMP"
-            | "SystemRoot"
-            | "WINDIR"
-            | "PATHEXT"
-            | "ComSpec"
-            | "HOME"
-            | "USERPROFILE"
-    ) || name.starts_with("LC_")
+    locus_core::is_runtime_env_key(name) || matches!(name, "HOME" | "USERPROFILE")
 }
 
 fn reserved_credential_name(name: &str) -> bool {

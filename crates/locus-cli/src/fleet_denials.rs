@@ -5,9 +5,9 @@
 //! log is scanned once — corrupt lines skipped exactly like
 //! `Store::read_audit_events` — retaining only fixed denial kinds and their
 //! 1-based positions among parsed records.
-use locus_core::{audit_events_path, locus_home, AuditEvent};
+use locus_core::{audit_events_path, locus_home, scan_audit_events};
 use serde::Serialize;
-use std::io::BufRead;
+use std::ops::ControlFlow;
 
 /// Parsed audit records scanned per call (default tail window; `--cursor` page).
 const WINDOW: usize = 100;
@@ -46,20 +46,9 @@ fn classify(op: &str) -> Option<&'static str> {
 fn scan(cursor: Option<usize>) -> anyhow::Result<(usize, Vec<Denial>)> {
     let unavailable = || anyhow::anyhow!("denial feed unavailable");
     let path = audit_events_path(&locus_home().map_err(|_| unavailable())?);
-    let file = match std::fs::File::open(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, Vec::new())),
-        Err(_) => return Err(unavailable()),
-    };
     let page_end = cursor.map(|c| c.saturating_add(WINDOW));
-    let mut parsed = 0usize;
     let mut denials = Vec::new();
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line.map_err(|_| unavailable())?;
-        let Ok(event) = serde_json::from_str::<AuditEvent>(line.trim()) else {
-            continue;
-        };
-        parsed += 1;
+    let parsed = scan_audit_events(&path, |parsed, event| {
         if let Some(kind) = classify(&event.op) {
             denials.push(Denial {
                 position: parsed,
@@ -67,9 +56,13 @@ fn scan(cursor: Option<usize>) -> anyhow::Result<(usize, Vec<Denial>)> {
             });
         }
         if page_end.is_some_and(|end| parsed > end) {
-            break;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-    }
+    })
+    .map_err(|_| unavailable())?
+    .unwrap_or(0);
     Ok((parsed, denials))
 }
 

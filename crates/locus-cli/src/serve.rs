@@ -158,6 +158,8 @@ async fn auth_middleware(
 }
 
 fn token_matches(expected: &str, headers: &HeaderMap, query: Option<&str>) -> bool {
+    let eq =
+        |candidate: &str| locus_core::constant_time_eq(candidate.as_bytes(), expected.as_bytes());
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -167,11 +169,11 @@ fn token_matches(expected: &str, headers: &HeaderMap, query: Option<&str>) -> bo
             .strip_prefix("Bearer ")
             .or_else(|| auth.strip_prefix("bearer "))
         {
-            if rest.trim() == expected {
+            if eq(rest.trim()) {
                 return true;
             }
         }
-        if auth == expected {
+        if eq(auth) {
             return true;
         }
     }
@@ -180,7 +182,7 @@ fn token_matches(expected: &str, headers: &HeaderMap, query: Option<&str>) -> bo
         .or_else(|| headers.get("X-Locus-Token"))
         .and_then(|v| v.to_str().ok())
     {
-        if h.trim() == expected {
+        if eq(h.trim()) {
             return true;
         }
     }
@@ -188,11 +190,11 @@ fn token_matches(expected: &str, headers: &HeaderMap, query: Option<&str>) -> bo
         for pair in q.split('&') {
             if let Some(v) = pair.strip_prefix("token=") {
                 // URL-decoded light: + and %20 rarely used for tokens; compare raw first
-                if v == expected {
+                if eq(v) {
                     return true;
                 }
                 if let Ok(decoded) = urlencoding_decode(v) {
-                    if decoded == expected {
+                    if eq(&decoded) {
                         return true;
                     }
                 }

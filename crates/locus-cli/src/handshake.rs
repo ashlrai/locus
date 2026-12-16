@@ -9,17 +9,8 @@
 //! two existence checks.
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 pub const FLAG: &str = "--ashlr-handshake";
-
-/// `$LOCUS_HOME`, else `~/.locus`.
-fn locus_home() -> Option<PathBuf> {
-    match std::env::var_os("LOCUS_HOME") {
-        Some(h) if !h.is_empty() => Some(PathBuf::from(h)),
-        _ => dirs::home_dir().map(|h| h.join(".locus")),
-    }
-}
 
 pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
     let status = if home_initialized { "ok" } else { "degraded" };
@@ -67,8 +58,8 @@ pub fn answer_if_requested(args: &[String], version: &str) -> bool {
     if !args.iter().any(|a| a == FLAG) {
         return false;
     }
-    let home = locus_home().is_some_and(|h| h.join("seal.key").exists() || h.is_dir());
-    let phantom = crate::find_on_path("phantom").is_some();
+    let home = locus_core::locus_home().is_ok_and(|h| h.join("seal.key").exists() || h.is_dir());
+    let phantom = locus_core::find_on_path("phantom").is_some();
     println!("{}", build(version, home, phantom));
     true
 }

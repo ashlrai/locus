@@ -95,7 +95,7 @@ pub fn verify_ticket(key: &SealKey, ticket: &CapabilityTicket) -> Result<()> {
         ticket.exp,
     );
     let expected = ticket_id_from_material(key, &material);
-    if !ct_eq(&expected, &ticket.ticket_id) {
+    if !crate::seal::constant_time_eq(expected.as_bytes(), ticket.ticket_id.as_bytes()) {
         return Err(LocusError::msg("capability ticket HMAC mismatch"));
     }
     Ok(())
@@ -130,18 +130,6 @@ fn ticket_id_from_material(key: &SealKey, material: &str) -> String {
     let seal = key.seal(material);
     let hex = seal.strip_prefix("hmac-sha256:").unwrap_or(seal.as_str());
     format!("{TICKET_ID_PREFIX}{hex}")
-}
-
-/// Constant-time-ish equality for equal-length strings.
-fn ct_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 #[cfg(test)]
