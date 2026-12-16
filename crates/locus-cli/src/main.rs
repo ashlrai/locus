@@ -2532,6 +2532,13 @@ fn cwd() -> PathBuf {
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// `$HOME`, falling back to the Locus home when unset (ambient-credential detection root).
+fn user_home_or(locus_home: &Path) -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| locus_home.to_path_buf())
+}
+
 fn missing_control_capability_persist_error() -> anyhow::Error {
     anyhow!(
         "cannot persist control capability: {} is not set in this shell, so there is nothing to write — \
@@ -5797,9 +5804,7 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
         require_local_control_boundary("locus onboard reset")?;
         locus_core::OnboardPlan::reset(s.home())?;
     }
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| s.home().to_path_buf());
+    let home = user_home_or(s.home());
     let candidates = locus_core::detect_ambient_candidates(&home, &cwd());
     for candidate in &candidates {
         if json {

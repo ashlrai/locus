@@ -236,14 +236,13 @@ fn resolve_executable(
                 "sandbox executable `{trimmed}` is unavailable: PATH is empty"
             ))
         })?;
-        std::env::split_paths(path)
-            .map(|dir| dir.join(requested))
-            .find(|candidate| candidate.is_file())
-            .ok_or_else(|| {
+        crate::isolation::find_file_in_paths(trimmed, std::ffi::OsStr::new(path)).ok_or_else(
+            || {
                 LocusError::msg(format!(
                     "sandbox executable `{trimmed}` is unavailable on the protected parent PATH"
                 ))
-            })?
+            },
+        )?
     };
 
     let executable = candidate.canonicalize().map_err(|e| {
