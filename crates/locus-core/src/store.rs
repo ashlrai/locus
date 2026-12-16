@@ -3837,7 +3837,7 @@ pub struct RuntimeDrift {
     pub binding_id_match: bool,
     pub tenant_match: bool,
     /// True when binding fingerprint (providers/scopes) still matches pin time.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::config::default_true")]
     pub providers_match: bool,
     /// Session has been frozen after detected drift.
     #[serde(default)]
@@ -3987,10 +3987,6 @@ pub struct ForceLeaveOutcome {
     /// (e.g. `invalid_seal`, `anchor_unavailable`, `unreadable_session`);
     /// empty when the session was healthy.
     pub diagnosis: Vec<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// All-false baseline drift record (shared by active + per-session paths).

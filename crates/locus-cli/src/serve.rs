@@ -252,10 +252,6 @@ fn open_store(state: &AppState) -> std::result::Result<Store, (StatusCode, Json<
     })
 }
 
-fn cwd() -> std::path::PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-}
-
 fn dashboard_capabilities(manual_state: &str) -> Value {
     json!({
         "reporting": "live_runtime",
@@ -294,7 +290,7 @@ async fn api_status(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
     let _ = s.check_drift_and_freeze();
-    let require_pin = find_workspace(&cwd())
+    let require_pin = find_workspace(&crate::cwd())
         .map_err(store_err)?
         .map(|(_, cfg)| cfg.require_pin)
         .unwrap_or(false);
@@ -526,7 +522,7 @@ fn gather_doctor(s: &Store) -> locus_core::Result<locus_core::DoctorReport> {
         DoctorExternal {
             phantom_on_path: phantom_on_path(),
             unresolved_phm: Vec::new(),
-            cwd: Some(cwd()),
+            cwd: Some(crate::cwd()),
         },
     )
 }

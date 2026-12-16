@@ -90,11 +90,11 @@ pub use adapters::{
 };
 pub use agent_report::{
     agent_md_content, agent_md_path, agent_md_present, agent_report_from_doctor,
-    agent_report_json_has_stable_keys, build_agent_report, compute_safe_next, mcp_agent_env,
-    probe_agent_options, probe_mcp_registered, probe_mcp_registered_with_grok, verify_session,
-    workspace_present, workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions,
-    AgentStatus, ClaudeMcpScope, McpRegistered, SafeNext, SessionVerificationPack,
-    AGENT_REPORT_JSON_KEYS, REQUIRED_SERVERS,
+    agent_report_json_has_stable_keys, build_agent_report, client_mcp_config, compute_safe_next,
+    mcp_agent_env, probe_agent_options, probe_mcp_registered, probe_mcp_registered_with_grok,
+    verify_session, workspace_present, workspace_stub_toml, AgentCommands, AgentReport,
+    AgentReportOptions, AgentStatus, ClaudeMcpScope, ClientMcpConfig, McpRegistered, SafeNext,
+    SessionVerificationPack, AGENT_REPORT_JSON_KEYS, REQUIRED_SERVERS,
 };
 pub use approval::notifications_enabled;
 pub use approval::{

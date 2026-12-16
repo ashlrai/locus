@@ -40,16 +40,16 @@ use locus_core::{
     adapter_trust_keys_path, add_ed25519_trust_key, agent_md_content, agent_md_path,
     agent_report_from_doctor, all_recipes, build_ci_env_map, build_doctor_report,
     build_isolated_env_opts, build_release_manifest, builtin_manifest, ci_secrets_allowed,
-    default_export_filename, export_content_type, export_events, export_forensics_pack,
-    filter_audit_events, find_workspace, known_providers, list_adapters,
+    client_mcp_config, default_export_filename, export_content_type, export_events,
+    export_forensics_pack, filter_audit_events, find_workspace, known_providers, list_adapters,
     list_trust_keys_with_origin, load_merged_trust_keys, mcp_agent_env, migrate_legacy_phantom_ref,
     parse_ed25519_signing_key, parse_manifest, parse_release_manifest, parse_ttl, phantom_on_path,
     post_audit_webhook, probe_agent_options, probe_mcp_registered, recipe_toml_snippet,
     release_manifest_json, resolve_audit_webhook_url, resolve_passphrase, sign_release_manifest,
     suggest_for_provider, validate_name_component, verify_claim, verify_manifest_with_keys,
     verify_release_manifest_with_keys, verify_session, workspace_stub_toml, AgentStatus, Binding,
-    BindingBody, CredentialRef, CredentialResolutionIssue, DoctorExternal, DoctorVerdict,
-    EntryVerifyStatus, EventsExportFormat, EventsExportOptions, EventsExportSink,
+    BindingBody, ClientMcpConfig, CredentialRef, CredentialResolutionIssue, DoctorExternal,
+    DoctorVerdict, EntryVerifyStatus, EventsExportFormat, EventsExportOptions, EventsExportSink,
     ForensicsExportOptions, IsolatedEnv, LocusError, McpRegistered, Policy, ProviderBinding, Scope,
     Session, Store, TrustKeyOrigin, WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV,
     LOCUS_REGISTRY_SIGNING_KEY_ENV, VERSION,
@@ -8309,7 +8309,7 @@ fn gather_doctor_external_with_phantom_status(
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
     let unresolved_phm = if s.list_bindings().is_ok() {
-        let mut unresolved = collect_unresolved_phm_refs(s, phantom)?;
+        let mut unresolved = locus_core::collect_unresolved_phm_refs(s, phantom)?;
         // `phantom list` only proves the locator exists; probe the real
         // resolve path so a refused/failed reveal is not reported as ok.
         let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
@@ -8583,99 +8583,50 @@ fn cmd_agent_setup(
                     claude_user_scope_register(cli, &server_entry)?;
                 }
             }
-            "claude" => {
-                let path = project.join(".mcp.json");
-                actions.push(format!(
-                    "mcp claude → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT=claude)",
-                    path.display()
-                ));
-                plan.write_file(&path, Some("merge mcpServers.locus".into()));
-                if apply {
-                    merge_mcp_json(&path, "locus", &server_entry)?;
-                }
-            }
-            "cursor" => {
-                let path = project.join(".cursor").join("mcp.json");
-                actions.push(format!(
-                    "mcp cursor → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT=cursor)",
-                    path.display()
-                ));
-                plan.write_file(&path, Some("merge mcpServers.locus".into()));
-                if let Some(global) = dirs::home_dir()
-                    .map(|h| h.join(".cursor").join("mcp.json"))
-                    .filter(|g| g.exists())
-                {
-                    plan.write_file(&global, Some("merge mcpServers.locus".into()));
-                }
-                if apply {
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    merge_mcp_json(&path, "locus", &server_entry)?;
-                    if let Some(home) = dirs::home_dir() {
-                        let global = home.join(".cursor").join("mcp.json");
-                        if global.exists() {
-                            merge_mcp_json(&global, "locus", &server_entry)?;
-                            actions.push(format!("mcp cursor global → {}", global.display()));
+            // Every client with an on-disk config: one location table
+            // (`client_mcp_config`), shared with `locus setup` and the probe.
+            "claude" | "cursor" | "gemini" | "codex" | "grok" => {
+                match client_mcp_config(c, &project, dirs::home_dir().as_deref()) {
+                    // Project file, plus the user file only when it already
+                    // exists. merge_mcp_json preserves other keys.
+                    Some(ClientMcpConfig::Json {
+                        project: path,
+                        user,
+                    }) => {
+                        actions.push(format!(
+                            "mcp {c} → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT={c})",
+                            path.display()
+                        ));
+                        plan.write_file(&path, Some("merge mcpServers.locus".into()));
+                        if let Some(global) = user.as_ref().filter(|g| g.exists()) {
+                            plan.write_file(global, Some("merge mcpServers.locus".into()));
+                        }
+                        if apply {
+                            if let Some(parent) = path.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            merge_mcp_json(&path, "locus", &server_entry)?;
+                            if let Some(global) = user.filter(|g| g.exists()) {
+                                merge_mcp_json(&global, "locus", &server_entry)?;
+                                actions.push(format!("mcp {c} global → {}", global.display()));
+                            }
                         }
                     }
-                }
-            }
-            "codex" => {
-                let home = dirs::home_dir().context("home dir for codex config")?;
-                let path = home.join(".codex").join("config.toml");
-                actions.push(format!(
-                    "mcp codex → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT=codex)",
-                    path.display()
-                ));
-                plan.write_file(&path, Some("upsert [mcp_servers.locus]".into()));
-                if apply {
-                    merge_codex_mcp(&path, &bin, c)?;
-                }
-            }
-            "gemini" => {
-                // Gemini CLI: project `.gemini/settings.json` (`mcpServers`),
-                // plus the user file only when it already exists, mirroring
-                // the cursor rule. merge_mcp_json preserves other keys.
-                let path = project.join(".gemini").join("settings.json");
-                actions.push(format!(
-                    "mcp gemini → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT=gemini)",
-                    path.display()
-                ));
-                plan.write_file(&path, Some("merge mcpServers.locus".into()));
-                if let Some(global) = dirs::home_dir()
-                    .map(|h| h.join(".gemini").join("settings.json"))
-                    .filter(|g| g.exists())
-                {
-                    plan.write_file(&global, Some("merge mcpServers.locus".into()));
-                }
-                if apply {
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    merge_mcp_json(&path, "locus", &server_entry)?;
-                    if let Some(home) = dirs::home_dir() {
-                        let global = home.join(".gemini").join("settings.json");
-                        if global.exists() {
-                            merge_mcp_json(&global, "locus", &server_entry)?;
-                            actions.push(format!("mcp gemini global → {}", global.display()));
+                    // Codex, and Grok Build's documented ~/.grok/config.toml:
+                    // Codex-style [mcp_servers.<name>] tables, one fail-closed
+                    // toml_edit merge (parse error ⇒ abort untouched).
+                    Some(ClientMcpConfig::Toml { user }) => {
+                        let path = user.with_context(|| format!("home dir for {c} config"))?;
+                        actions.push(format!(
+                            "mcp {c} → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT={c})",
+                            path.display()
+                        ));
+                        plan.write_file(&path, Some("upsert [mcp_servers.locus]".into()));
+                        if apply {
+                            merge_codex_mcp(&path, &bin, c)?;
                         }
                     }
-                }
-            }
-            "grok" => {
-                // Grok Build's documented config: ~/.grok/config.toml with
-                // Codex-style [mcp_servers.<name>] tables — same fail-closed
-                // toml_edit merge as codex (parse error ⇒ abort untouched).
-                let home = dirs::home_dir().context("home dir for grok config")?;
-                let path = home.join(".grok").join("config.toml");
-                actions.push(format!(
-                    "mcp grok → {} (LOCUS_AUTO_PIN=cwd, LOCUS_CLIENT=grok)",
-                    path.display()
-                ));
-                plan.write_file(&path, Some("upsert [mcp_servers.locus]".into()));
-                if apply {
-                    merge_codex_mcp(&path, &bin, c)?;
+                    None => {}
                 }
             }
             "generic" => {
@@ -8740,27 +8691,12 @@ fn cmd_agent_setup(
             .filter(|c| !(claude_user_scope && *c == "claude"))
             .collect();
         for c in mcp_verify_failures(&probe_clients, &probe) {
-            let path = match c {
-                "claude" => project.join(".mcp.json").display().to_string(),
-                "cursor" => project
-                    .join(".cursor")
-                    .join("mcp.json")
-                    .display()
-                    .to_string(),
-                "codex" => user_home
-                    .as_ref()
-                    .map(|h| h.join(".codex").join("config.toml").display().to_string())
-                    .unwrap_or_else(|| "~/.codex/config.toml".into()),
-                "gemini" => project
-                    .join(".gemini")
-                    .join("settings.json")
-                    .display()
-                    .to_string(),
-                "grok" => user_home
-                    .as_ref()
-                    .map(|h| h.join(".grok").join("config.toml").display().to_string())
-                    .unwrap_or_else(|| "~/.grok/config.toml".into()),
-                _ => continue,
+            let path = match client_mcp_config(c, &project, user_home.as_deref()) {
+                Some(ClientMcpConfig::Json { project, .. }) => project.display().to_string(),
+                Some(ClientMcpConfig::Toml { user }) => user
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| format!("~/.{c}/config.toml")),
+                None => continue,
             };
             verify_failures.push(format!("{c}: {path}"));
         }
@@ -9444,15 +9380,6 @@ fn format_credential_issues(issues: &[CredentialResolutionIssue]) -> String {
         .join(", ")
 }
 
-/// Report unsupported Phantom integration using safe provider/source metadata.
-/// Delegates to core without invoking Phantom or inspecting vault contents.
-fn collect_unresolved_phm_refs(
-    s: &Store,
-    phantom_on_path: bool,
-) -> Result<Vec<CredentialResolutionIssue>> {
-    Ok(locus_core::collect_unresolved_phm_refs(s, phantom_on_path)?)
-}
-
 fn cmd_hook(shell: &str) -> Result<()> {
     println!("{}", hook_script(shell)?);
     Ok(())
@@ -9794,28 +9721,19 @@ fn cmd_setup(
         return Ok(());
     }
 
+    let config = client_mcp_config(client, &cwd(), dirs::home_dir().as_deref())
+        .with_context(|| format!("no known MCP config path for client: {client}"))?;
+
     if dry_run {
         let mut plan = dry_run::Plan::new(format!("locus setup --client {client}"));
-        let targets: Vec<PathBuf> = match client {
-            "claude" => vec![cwd().join(".mcp.json")],
-            "cursor" | "gemini" => {
-                let rel = if client == "cursor" {
-                    [".cursor", "mcp.json"]
-                } else {
-                    [".gemini", "settings.json"]
-                };
-                let mut t = vec![cwd().join(rel[0]).join(rel[1])];
-                t.extend(
-                    dirs::home_dir()
-                        .map(|h| h.join(rel[0]).join(rel[1]))
-                        .filter(|g| g.exists()),
-                );
+        let targets: Vec<PathBuf> = match config {
+            ClientMcpConfig::Json { project, user } => {
+                let mut t = vec![project];
+                t.extend(user.filter(|g| g.exists()));
                 t
             }
-            _ => {
-                let home =
-                    dirs::home_dir().with_context(|| format!("home dir for {client} config"))?;
-                vec![home.join(format!(".{client}")).join("config.toml")]
+            ClientMcpConfig::Toml { user } => {
+                vec![user.with_context(|| format!("home dir for {client} config"))?]
             }
         };
         for path in &targets {
@@ -9833,40 +9751,24 @@ fn cmd_setup(
     }
 
     let mut written: Vec<std::path::PathBuf> = Vec::new();
-    match client {
-        "claude" => {
-            // Project-local .mcp.json or user can merge into Claude settings
-            let path = cwd().join(".mcp.json");
-            merge_mcp_json(&path, "locus", &server_entry)?;
-            written.push(path);
-        }
-        "cursor" | "gemini" => {
-            // project-level, plus the user file only when it already exists
-            let rel = if client == "cursor" {
-                [".cursor", "mcp.json"]
-            } else {
-                [".gemini", "settings.json"]
-            };
-            let project = cwd().join(rel[0]).join(rel[1]);
+    match config {
+        // Project-level, plus the user file only when it already exists.
+        ClientMcpConfig::Json { project, user } => {
             if let Some(parent) = project.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             merge_mcp_json(&project, "locus", &server_entry)?;
             written.push(project);
-            if let Some(home) = dirs::home_dir() {
-                let global = home.join(rel[0]).join(rel[1]);
-                if global.exists() {
-                    merge_mcp_json(&global, "locus", &server_entry)?;
-                    written.push(global);
-                }
+            if let Some(global) = user.filter(|g| g.exists()) {
+                merge_mcp_json(&global, "locus", &server_entry)?;
+                written.push(global);
             }
         }
-        _ => {
-            // codex: ~/.codex/config.toml. Grok Build: ~/.grok/config.toml with
-            // Codex-style [mcp_servers.<name>] tables — same fail-closed
-            // toml_edit merge.
-            let home = dirs::home_dir().with_context(|| format!("home dir for {client} config"))?;
-            let path = home.join(format!(".{client}")).join("config.toml");
+        // codex: ~/.codex/config.toml. Grok Build: ~/.grok/config.toml with
+        // Codex-style [mcp_servers.<name>] tables — same fail-closed
+        // toml_edit merge.
+        ClientMcpConfig::Toml { user } => {
+            let path = user.with_context(|| format!("home dir for {client} config"))?;
             merge_codex_mcp(&path, &bin, client)?;
             written.push(path);
         }
@@ -10186,7 +10088,8 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
                 store()?
             };
             let phantom = phantom_on_path();
-            let unresolved = collect_unresolved_phm_refs(&s, phantom).unwrap_or_default();
+            let unresolved =
+                locus_core::collect_unresolved_phm_refs(&s, phantom).unwrap_or_default();
             let pack = export_forensics_pack(
                 &s,
                 ForensicsExportOptions {
