@@ -135,8 +135,16 @@ impl ApprovalRecord {
     }
 
     /// Distinct local advisory labels that have been recorded.
+    ///
+    /// Duplicate principals (only possible via an edited record file — the
+    /// store refuses them) collapse to their first position.
     pub fn grant_principals(&self) -> Vec<&str> {
-        self.grants.iter().map(|g| g.principal.as_str()).collect()
+        let mut seen = std::collections::BTreeSet::new();
+        self.grants
+            .iter()
+            .map(|g| g.principal.as_str())
+            .filter(|p| seen.insert(*p))
+            .collect()
     }
 
     /// Whether `principal` has already granted this approval.
