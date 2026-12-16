@@ -129,8 +129,7 @@ pub use doctor::{
     build_doctor_report, control_capability_findings, count_near_misses,
     doctor_json_has_stable_keys, filter_audit_events, gather_doctor_external, AuditSummary,
     DoctorExternal, DoctorIssue, DoctorPin, DoctorReport, DoctorVerdict, IssueSeverity,
-    McpMultiTenantHealth, NearMissSummary, WorkspaceStatus as DoctorWorkspaceStatus,
-    DOCTOR_JSON_KEYS,
+    McpMultiTenantHealth, NearMissSummary, DOCTOR_JSON_KEYS,
 };
 pub use engagement::{
     client_binding_template, close_checklist, engagement_readme, EngagementCloseResult,
@@ -171,7 +170,7 @@ pub use onboard::steps;
 pub use onboard::{
     detect_ambient_candidates, DetectedCandidate, OnboardPlan, PlannedBinding, ONBOARD_PLAN_FILE,
 };
-pub use policy::{evaluate as evaluate_policy, glob_match, Decision, PolicyVerdict};
+pub use policy::{glob_match, Decision, PolicyVerdict};
 pub use recipes::{
     all_recipes, get_recipe, recipe_toml_snippet, suggest_for_provider, RecipeReadiness,
     SandboxCompatibility, UpstreamRecipe,
