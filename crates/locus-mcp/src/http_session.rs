@@ -5,7 +5,6 @@
 //! summary. **Never** tokens, credential refs, or resolved secrets.
 
 use crate::anchor::{self, AnchorDecision, SessionAnchor};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -160,9 +159,7 @@ impl HttpSessionMap {
         }
         // Opaque 128-bit id (hex). Collision retry is extremely unlikely.
         for _ in 0..8 {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let id = hex::encode(bytes);
+            let id = locus_core::seal::random_hex(16);
             if self.sessions.contains_key(&id) || self.disk_exists(&id) {
                 continue;
             }
@@ -203,9 +200,7 @@ impl HttpSessionMap {
             return Err(HttpSessionError::Capacity);
         }
         for _ in 0..8 {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let id = hex::encode(bytes);
+            let id = locus_core::seal::random_hex(16);
             if self.sessions.contains_key(&id) || self.disk_exists(&id) {
                 continue;
             }

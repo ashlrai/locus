@@ -9,7 +9,6 @@
 //! envelopes. No external verifier is shipped yet, so that path fails closed.
 
 use chrono::{DateTime, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -412,9 +411,7 @@ pub fn escape_applescript(s: &str, allow_newlines: bool) -> String {
 
 /// Mint a stable approval id: `appr_<24 hex chars>`.
 pub fn mint_approval_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("appr_{}", hex::encode(buf))
+    format!("appr_{}", crate::seal::random_hex(12))
 }
 
 /// Reject path traversal and malformed ids before joining under `approvals/`.

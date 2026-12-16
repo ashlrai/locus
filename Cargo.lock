@@ -1096,11 +1096,9 @@ version = "0.7.2"
 dependencies = [
  "anyhow",
  "chrono",
- "hex",
  "jsonschema",
  "libc",
  "locus-core",
- "rand 0.8.7",
  "serde",
  "serde_json",
  "tempfile",

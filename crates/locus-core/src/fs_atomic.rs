@@ -16,7 +16,6 @@
 //! Non-private files that keep the user's umask (workspace `.locus.toml`,
 //! README) use [`crate::stage_file_replace`] instead.
 
-use rand::RngCore;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -37,9 +36,7 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
 
 /// A fresh 8-byte random hex nonce for sibling temp-file names.
 pub fn temp_nonce() -> String {
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    hex::encode(nonce)
+    crate::seal::random_hex(8)
 }
 
 /// Atomically replace `target` with `bytes` through an owner-only temp file in

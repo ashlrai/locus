@@ -8,6 +8,15 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// `bytes` fresh random bytes (thread-local CSPRNG) as lowercase hex
+/// (`2 * bytes` chars). The one minting helper for opaque ids, nonces,
+/// challenges and capabilities; prefix at the call site (`ses_`, `appr_`).
+pub fn random_hex(bytes: usize) -> String {
+    let mut value = vec![0_u8; bytes];
+    rand::thread_rng().fill_bytes(&mut value);
+    hex::encode(value)
+}
+
 /// 256-bit daemon sealing key. Zeroized on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SealKey([u8; 32]);
@@ -88,6 +97,18 @@ mod tests {
         assert!(key.verify(&m, &s));
         assert!(!key.verify(&m, "hmac-sha256:deadbeef"));
         assert!(!key.verify("tampered", &s));
+    }
+
+    #[test]
+    fn random_hex_is_lowercase_hex_of_the_requested_width_and_fresh() {
+        for bytes in [0, 8, 12, 16, 32] {
+            let value = random_hex(bytes);
+            assert_eq!(value.len(), bytes * 2);
+            assert!(value
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+        }
+        assert_ne!(random_hex(16), random_hex(16));
     }
 
     #[test]

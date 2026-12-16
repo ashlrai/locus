@@ -6,7 +6,6 @@ use crate::binding::Binding;
 use crate::error::{LocusError, Result};
 use crate::seal::{seal_material, SealKey};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
@@ -464,9 +463,7 @@ pub fn binding_fingerprint(binding: &Binding) -> String {
 }
 
 fn mint_session_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("ses_{}", hex::encode(buf))
+    format!("ses_{}", crate::seal::random_hex(12))
 }
 
 /// Parse human TTL like "8h", "90m", "1d", "3600s".

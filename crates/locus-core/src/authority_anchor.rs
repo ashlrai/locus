@@ -6,6 +6,7 @@
 //! bearer values are never placed in argv or durable state.
 
 use crate::error::{LocusError, Result};
+use crate::seal::random_hex;
 use fs2::FileExt;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
@@ -2314,12 +2315,6 @@ pub(crate) fn anchor_loss_reason(home: &Path, epoch: &str) -> Option<String> {
 
 fn hash_capability(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
-}
-
-fn random_hex(bytes: usize) -> String {
-    let mut value = vec![0_u8; bytes];
-    rand::thread_rng().fill_bytes(&mut value);
-    hex::encode(value)
 }
 
 fn random_u64() -> u64 {
