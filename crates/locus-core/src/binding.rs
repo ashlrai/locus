@@ -115,6 +115,7 @@ impl UpstreamSpec {
     }
 
     /// Spec that expands a built-in recipe at validate / spawn time.
+    #[cfg(test)]
     pub fn from_recipe(recipe: impl Into<String>) -> Self {
         Self {
             recipe: Some(recipe.into()),

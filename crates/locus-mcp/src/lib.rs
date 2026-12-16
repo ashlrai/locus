@@ -5485,8 +5485,7 @@ mod catalog_shaping_tests {
     }
 
     fn session(mode: SessionMode) -> Session {
-        let namespaced = mode == SessionMode::Namespaced;
-        let s = Session::new(
+        let mut s = Session::new(
             "bnd_cmp",
             "cmp",
             "cmp-co",
@@ -5496,13 +5495,13 @@ mod catalog_shaping_tests {
             ChronoDuration::hours(1),
             "/tmp/unused-worker-home".into(),
             &SealKey::generate(),
-        )
-        .with_mode(mode);
-        if namespaced {
-            s.with_namespaces(vec!["other".into()], vec!["fp".into()])
-        } else {
-            s
+        );
+        if mode == SessionMode::Namespaced {
+            s.namespaces = vec!["other".into()];
+            s.namespace_fps = vec!["fp".into()];
         }
+        s.mode = mode;
+        s
     }
 
     #[test]
