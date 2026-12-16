@@ -172,7 +172,7 @@ pub use onboard::steps;
 pub use onboard::{
     detect_ambient_candidates, DetectedCandidate, OnboardPlan, PlannedBinding, ONBOARD_PLAN_FILE,
 };
-pub use policy::{evaluate as evaluate_policy, glob_match, Decision, PolicyVerdict};
+pub use policy::{glob_match, Decision, PolicyVerdict};
 pub use recipes::{
     all_recipes, get_recipe, recipe_toml_snippet, suggest_for_provider, RecipeReadiness,
     SandboxCompatibility, UpstreamRecipe,
