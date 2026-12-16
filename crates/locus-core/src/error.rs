@@ -4,7 +4,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum LocusError {
-    #[error("child RSS supervision stopped worker")]
+    #[error("{}", CHILD_RSS_STOPPED_MSG)]
     ChildRssStopped,
 
     #[error("{0}")]
@@ -86,6 +86,10 @@ pub enum LocusError {
     #[error("json: {0}")]
     Json(serde_json::Error),
 }
+
+/// A worker child exceeded its memory cap and was stopped. Names the cap knob.
+pub const CHILD_RSS_STOPPED_MSG: &str = "worker stopped: the provider child process exceeded its memory (RSS) cap; \
+raise `child_rss_cap_bytes` in the workspace `.locus.toml` (bytes) and retry the call, or check the provider for a runaway query";
 
 /// Fix for a dead or stale broker generation. `locus enter` replaces such a
 /// pin in place, so the hint is enter-first (no `leave --force`); the CLI

@@ -476,9 +476,7 @@ impl WorkerBackend for McpStdioBackend {
                             let stopped = child.exceeded();
                             drop(child);
                             if stopped {
-                                return Err(LocusError::msg(
-                                    "child RSS supervision stopped worker",
-                                ));
+                                return Err(LocusError::ChildRssStopped);
                             }
                             return Err(LocusError::msg(format!(
                                 "mcp handshake failed for {}: {}",
