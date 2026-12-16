@@ -5391,17 +5391,12 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
     {
         bail!("refusing recursive multiplexor launch from an upstream worker: a provider child cannot start `locus mcp`; remove `locus-mcp`/`locus mcp` from that binding's adapter command and start the multiplexor once from your MCP client config");
     }
-    let explicit = mcp_bin.is_some();
-    let (bin, bare) = resolve_mcp_bin_with_fallback(mcp_bin);
-    if explicit {
-        validate_explicit_mcp_bin(&bin)?;
-    } else if bare && locus_core::find_on_path(&bin).is_none() {
-        bail!(
-            "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
-             install both binaries with `cargo install --locked --path crates/locus-cli` \
-             (or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`"
-        );
-    }
+    let bin = resolve_launchable_mcp_bin(
+        mcp_bin,
+        "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
+         install both binaries with `cargo install --locked --path crates/locus-cli` \
+         (or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`",
+    )?;
 
     let mut child = Command::new(&bin);
     for provider in routes {
@@ -9990,6 +9985,23 @@ fn resolve_mcp_bin_with_fallback(mcp_bin: Option<String>) -> (String, bool) {
         }
     }
     ("locus-mcp".into(), true)
+}
+
+/// Resolve the locus-mcp launch command and fail closed when it cannot start:
+/// an explicit `--mcp-bin` must exist (or be a bare name on PATH); an
+/// auto-resolved bare `locus-mcp` must be on PATH, else `not_found` is the error.
+pub(crate) fn resolve_launchable_mcp_bin(
+    mcp_bin: Option<String>,
+    not_found: &str,
+) -> Result<String> {
+    let explicit = mcp_bin.is_some();
+    let (bin, bare) = resolve_mcp_bin_with_fallback(mcp_bin);
+    if explicit {
+        validate_explicit_mcp_bin(&bin)?;
+    } else if bare && locus_core::find_on_path(&bin).is_none() {
+        bail!("{not_found}");
+    }
+    Ok(bin)
 }
 
 /// Fail closed on an explicit `--mcp-bin` that cannot launch: the path must
