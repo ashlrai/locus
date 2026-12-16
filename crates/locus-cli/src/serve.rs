@@ -636,6 +636,72 @@ mod tests {
         assert!(run_serve.contains("browser_open_url(&url)"));
     }
 
+    fn hdrs(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn token_is_accepted_via_bearer_header_or_query_and_nothing_else() {
+        let none = HeaderMap::new();
+        assert!(token_matches(
+            "t0k",
+            &hdrs(&[("authorization", "Bearer t0k")]),
+            None
+        ));
+        assert!(token_matches(
+            "t0k",
+            &hdrs(&[("authorization", "bearer  t0k ")]),
+            None
+        ));
+        assert!(token_matches(
+            "t0k",
+            &hdrs(&[("x-locus-token", "t0k")]),
+            None
+        ));
+        assert!(token_matches("t0k", &none, Some("a=1&token=t0k")));
+        // Wrong, empty, truncated, extended and look-alike credentials.
+        for bad in ["", "t0", "t0kk", "T0K"] {
+            assert!(!token_matches(
+                "t0k",
+                &hdrs(&[("authorization", &format!("Bearer {bad}"))]),
+                None
+            ));
+            assert!(!token_matches(
+                "t0k",
+                &hdrs(&[("x-locus-token", bad)]),
+                None
+            ));
+            assert!(!token_matches("t0k", &none, Some(&format!("token={bad}"))));
+        }
+        assert!(!token_matches(
+            "t0k",
+            &hdrs(&[("authorization", "Basic t0k")]),
+            None
+        ));
+        assert!(!token_matches("t0k", &none, Some("notatoken=t0k")));
+        assert!(!token_matches("t0k", &none, None));
+    }
+
+    #[test]
+    fn query_token_is_percent_decoded() {
+        let none = HeaderMap::new();
+        assert!(token_matches("a b/c", &none, Some("token=a%20b%2Fc")));
+        assert!(token_matches("a b", &none, Some("token=a+b")));
+        // Malformed escapes and invalid UTF-8 never match (and never panic).
+        assert!(!token_matches("a", &none, Some("token=%zz")));
+        assert!(!token_matches("a", &none, Some("token=%ff%fe")));
+        assert_eq!(urlencoding_decode("%41%62").unwrap(), "Ab");
+        assert_eq!(urlencoding_decode("100%").unwrap(), "100%");
+        assert_eq!(urlencoding_decode("%4").unwrap(), "%4");
+    }
+
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
