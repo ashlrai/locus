@@ -169,15 +169,15 @@ pub fn count_near_misses(
                 continue;
             }
         }
-        if !event_in_near_miss_window(&ev.ts, cutoff) {
+        // Classify by op first: the RFC 3339 parse is the costly step and
+        // almost no event on a large log is a near miss.
+        let freeze = is_scope_freeze_near_miss(&ev.op);
+        let approval = is_require_approval_near_miss(&ev.op);
+        if !(freeze || approval) || !event_in_near_miss_window(&ev.ts, cutoff) {
             continue;
         }
-        if is_scope_freeze_near_miss(&ev.op) {
-            scope_freeze += 1;
-        }
-        if is_require_approval_near_miss(&ev.op) {
-            require_approval += 1;
-        }
+        scope_freeze += usize::from(freeze);
+        require_approval += usize::from(approval);
     }
     NearMissSummary {
         window_hours,
@@ -529,8 +529,9 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
 
     // One read + parse of the audit log feeds both the summary and the
     // near-miss scan (the log is the largest file doctor touches). Only the
-    // 5 shown events need their `detail`; the rest are counted by op/ts.
-    let all_events = store.read_audit_events_light(5)?;
+    // `detail` is only read for the tail the low-confidence scan inspects
+    // (which also covers the 5 shown events); the rest are counted by op/ts.
+    let all_events = store.read_audit_events_light(DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN)?;
     let audit = audit_summary(store, &all_events, 5, 50);
     let near_miss = count_near_misses(&all_events, 24, None);
     let near_miss_count = near_miss.count;
@@ -2217,6 +2218,42 @@ require_pin = true
         let report = build_doctor_report(&store, external()).unwrap();
         assert_eq!(report.audit.deny, 1);
         assert!(report.findings.iter().any(|f| f.code == "recent_deny"));
+    }
+
+    #[test]
+    fn ungrounded_claims_scan_covers_the_whole_recent_window_not_just_the_tail() {
+        // Five URL-bearing events followed by benign ones: the scan window is
+        // 50 events, so the finding must fire even though none of the last 5
+        // events carries a URL (their `detail` used to be the only one read).
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..5 {
+            store
+                .audit(
+                    "tool.call",
+                    "acme",
+                    Some(serde_json::json!({"url": format!("https://example.test/{i}")})),
+                )
+                .unwrap();
+        }
+        for _ in 0..10 {
+            store
+                .audit("tool.call", "acme", Some(serde_json::json!({"ok": true})))
+                .unwrap();
+        }
+        let report = build_doctor_report(
+            &store,
+            DoctorExternal {
+                phantom_on_path: true,
+                unresolved_phm: Vec::new(),
+                cwd: Some(dir.path().to_path_buf()),
+            },
+        )
+        .unwrap();
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.code == "ungrounded_claims"));
     }
 
     #[test]
