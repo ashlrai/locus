@@ -36,9 +36,9 @@ use http_session::{
 };
 use locus_core::{
     build_doctor_report, call_tool_gated, compute_safe_next, control_tools, enforce_policy,
-    find_workspace, gather_doctor_external, load_config, split_namespaced_tool, tools_for_binding,
-    validate_control_args, verify_claim, verify_session, AdapterTool, ApprovalGate, Binding,
-    Session, Store, WorkerManager, VERSION,
+    find_workspace, gather_doctor_external, load_config, locus_home, split_namespaced_tool,
+    tools_for_binding, validate_control_args, verify_claim, verify_session, AdapterTool,
+    ApprovalGate, Binding, Session, Store, WorkerManager, VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -2666,7 +2666,23 @@ fn handle_initialize(params: &Value, scope: &RequestScope) -> Value {
 }
 
 fn store() -> Result<Store> {
-    Store::open_default().context("open locus store")
+    // One Store per home for the process: `open` pays ~20 dir-create/stat
+    // syscalls plus a seal-key read on every call, and this runs inside each
+    // request handler. `is_dir` keeps `open`'s recreate-a-deleted-home
+    // behavior; per-read security checks (seal key perms, endpoint identity)
+    // still run inside the cached Store.
+    static CACHED: OnceLock<Mutex<(PathBuf, Store)>> = OnceLock::new();
+    let home = locus_home().context("resolve locus home")?;
+    if let Some(cached) = CACHED.get() {
+        let cached = cached.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.0 == home && home.is_dir() {
+            return Ok(cached.1.clone());
+        }
+    }
+    let store = Store::open(&home).context("open locus store")?;
+    let slot = CACHED.get_or_init(|| Mutex::new((home.clone(), store.clone())));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = (home, store.clone());
+    Ok(store)
 }
 
 /// Agent rules for a tenant session — identity comes from the grant only.

@@ -5222,26 +5222,37 @@ struct SupervisedMcpLaunch {
 /// `--no-resolve` upstream refusal: locus-mcp is the gate that owns upstream
 /// workers, and their credentials resolve inside it per tools/call.
 fn prepare_supervised_mcp(s: &Store) -> Result<SupervisedMcpLaunch> {
-    if delegated_child_session(s)?.is_some() {
+    // One resolve + broker validation feeds the delegated gate, the pin
+    // requirement and the drift check; each used to resolve the same session
+    // again (two more pin reads and two more broker round trips).
+    let resolved = match s.require_active_resolved() {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            if !exact_session_selected() && s.active_session()?.is_none() {
+                return Err(wedged_session_recovery(anyhow::Error::new(error)))
+                    .context("need an active pin for a supervised MCP launch");
+            }
+            return Err(wedged_session_recovery(anyhow::Error::new(error)))
+                .context("verify selected session authority");
+        }
+    };
+    if exact_session_selected() || resolved.session.is_delegated() {
         bail!(
             "supervised MCP launch refused: the selected session is delegated (`LOCUS_SESSION_ID` or child session), which cannot grant provider authority — \
              in an operator shell run `unset LOCUS_SESSION_ID && locus enter <alias>` and restart the MCP client"
         );
     }
-    let session = s
-        .require_active()
-        .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))
-        .context("need an active pin for a supervised MCP launch")?;
-    let binding = s.load_binding(&session.binding_alias)?;
+    let binding = s.load_binding(&resolved.session.binding_alias)?;
     let drift = s
-        .check_drift_and_freeze()
+        .check_drift_and_freeze_fresh(&resolved, &binding)
         .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))?;
     if drift.frozen {
         bail!(
             "{}",
-            session_frozen_message(&session.binding_alias, &drift.issues)
+            session_frozen_message(&resolved.session.binding_alias, &drift.issues)
         );
     }
+    let session = resolved.session;
     let iso = isolated_child_env(s, &session, &binding, false);
     if iso.secrets_resolved != 0 {
         bail!("internal: supervised MCP env resolved credentials");

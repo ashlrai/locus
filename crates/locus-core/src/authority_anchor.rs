@@ -133,7 +133,7 @@ enum ControlOperation {
     Retire,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum AnchorRequest {
     Ping,
@@ -409,7 +409,7 @@ fn authorize_control_teardown_with(
 /// Wrap a `read_endpoint` failure without nesting: an inner
 /// `AuthorityAnchorUnavailable` contributes only its detail, so the message
 /// reads "...: no current broker endpoint: <why>; human re-pin required" once.
-fn no_current_endpoint(error: LocusError) -> LocusError {
+pub(crate) fn no_current_endpoint(error: LocusError) -> LocusError {
     let detail = match error {
         LocusError::AuthorityAnchorUnavailable(detail) => detail,
         other => other.to_string(),
@@ -417,21 +417,22 @@ fn no_current_endpoint(error: LocusError) -> LocusError {
     LocusError::AuthorityAnchorUnavailable(format!("no current broker endpoint: {detail}"))
 }
 
+/// `endpoint` must come from [`read_endpoint`] — it is trusted to have passed
+/// shape, supervisor and socket-parent validation. Callers that talk to the
+/// broker several times in one operation should read it once and share it.
 pub(crate) fn validate(
-    home: &Path,
+    endpoint: &AuthorityAnchorEndpoint,
     lease: &SessionAuthorityAnchor,
     session_id: &str,
     backing_type: &str,
     subject_digest: &str,
 ) -> Result<ValidationMode> {
     let (auth, mode) = validation_auth()?;
-    // `read_endpoint` already checked shape, supervisor, and socket parent.
-    let endpoint = read_endpoint(home).map_err(no_current_endpoint)?;
     if lease.version != AUTHORITY_ANCHOR_VERSION || lease.epoch != endpoint.epoch {
         return Err(LocusError::AuthorityAnchorMismatch);
     }
     let response = request(
-        &endpoint,
+        endpoint,
         &AnchorRequest::Validate {
             session_id: session_id.to_string(),
             backing_type: backing_type.to_string(),
@@ -456,24 +457,24 @@ pub(crate) fn validate(
     }
 }
 
+/// `endpoint` as in [`validate`]: already shape/liveness validated.
 pub(crate) fn grant_executor(
-    home: &Path,
+    endpoint: &AuthorityAnchorEndpoint,
     lease: &SessionAuthorityAnchor,
     session_id: &str,
     backing_type: &str,
     subject_digest: &str,
 ) -> Result<String> {
     let auth = control_auth()?;
-    let endpoint = read_endpoint(home)?;
     let operation = ControlOperation::GrantExecutor {
         session_id: session_id.to_string(),
         backing_type: backing_type.to_string(),
         generation: lease.generation,
         subject_digest: subject_digest.to_string(),
     };
-    let challenge = begin_control(&endpoint, operation, &auth)?;
+    let challenge = begin_control(endpoint, operation, &auth)?;
     let response = request(
-        &endpoint,
+        endpoint,
         &AnchorRequest::GrantExecutor {
             challenge,
             session_id: session_id.to_string(),
@@ -499,16 +500,16 @@ pub(crate) fn grant_executor(
 /// caller's exit path. Fails when no usable broker endpoint answers — the
 /// caller then appends and fsyncs directly (same record shape, same
 /// durability on the slower path).
+/// `endpoint` as in [`validate`]: already shape/liveness validated.
 pub(crate) fn audit_event(
-    home: &Path,
+    endpoint: &AuthorityAnchorEndpoint,
     op: &str,
     binding: &str,
     detail: Option<serde_json::Value>,
 ) -> Result<()> {
     let (auth, _mode) = validation_auth()?;
-    let endpoint = read_endpoint(home).map_err(no_current_endpoint)?;
     let response = request(
-        &endpoint,
+        endpoint,
         &AnchorRequest::Audit {
             op: op.to_string(),
             binding: binding.to_string(),
@@ -1739,7 +1740,7 @@ fn request(
         version: AUTHORITY_ENDPOINT_VERSION,
         nonce: nonce.clone(),
         credential: auth.credential.clone(),
-        request: serde_json::from_value(serde_json::to_value(request)?)?,
+        request: request.clone(),
         mac: request_mac(&auth.key, &nonce, &auth.credential, request)?,
     };
     let encoded = serde_json::to_vec(&envelope)?;
@@ -1921,7 +1922,7 @@ fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Res
     Ok(())
 }
 
-fn read_endpoint(home: &Path) -> Result<AuthorityAnchorEndpoint> {
+pub(crate) fn read_endpoint(home: &Path) -> Result<AuthorityAnchorEndpoint> {
     let endpoint = read_endpoint_file(home)?;
     validate_endpoint_shape(home, &endpoint)?;
     Ok(endpoint)
@@ -2034,7 +2035,7 @@ fn runtime_dir(home: &Path) -> PathBuf {
     home.join("runtime")
 }
 
-fn endpoint_path(home: &Path) -> PathBuf {
+pub(crate) fn endpoint_path(home: &Path) -> PathBuf {
     runtime_dir(home).join("authority.json")
 }
 
@@ -2199,7 +2200,7 @@ fn executable_metadata_matches(path: &Path, expected: &ExecutableIdentity) -> Re
     }
 }
 
-fn metadata_modified_token(metadata: &fs::Metadata) -> Result<String> {
+pub(crate) fn metadata_modified_token(metadata: &fs::Metadata) -> Result<String> {
     let modified = metadata
         .modified()?
         .duration_since(std::time::UNIX_EPOCH)
@@ -2612,7 +2613,7 @@ mod tests {
         slow.write_all(b"{\"action\":\"ping\"").unwrap();
 
         let started = Instant::now();
-        let mode = validate(dir.path(), &lease, "ses_slowloris", "active", TEST_SUBJECT).unwrap();
+        let mode = validate(&endpoint, &lease, "ses_slowloris", "active", TEST_SUBJECT).unwrap();
         assert_eq!(mode, ValidationMode::Manual);
         assert!(started.elapsed() < IO_TIMEOUT);
 
@@ -2718,7 +2719,7 @@ mod tests {
         let endpoint = broker(dir.path());
         let lease = issue(dir.path(), "ses_scoped", "active", TEST_SUBJECT).unwrap();
         let capability =
-            grant_executor(dir.path(), &lease, "ses_scoped", "active", TEST_SUBJECT).unwrap();
+            grant_executor(&endpoint, &lease, "ses_scoped", "active", TEST_SUBJECT).unwrap();
 
         let executor = executor_auth(&capability);
         let accepted = request(
@@ -2761,7 +2762,7 @@ mod tests {
         let endpoint = broker(dir.path());
         let lease = issue(dir.path(), "ses_subject", "ci", TEST_SUBJECT).unwrap();
         let capability =
-            grant_executor(dir.path(), &lease, "ses_subject", "ci", TEST_SUBJECT).unwrap();
+            grant_executor(&endpoint, &lease, "ses_subject", "ci", TEST_SUBJECT).unwrap();
         let forged = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let response = request(
             &endpoint,
@@ -2786,7 +2787,7 @@ mod tests {
         let endpoint = broker(dir.path());
         let lease = issue(dir.path(), "ses_audit", "active", TEST_SUBJECT).unwrap();
         let capability =
-            grant_executor(dir.path(), &lease, "ses_audit", "active", TEST_SUBJECT).unwrap();
+            grant_executor(&endpoint, &lease, "ses_audit", "active", TEST_SUBJECT).unwrap();
         let audit = |op: &str| AnchorRequest::Audit {
             op: op.into(),
             binding: "bench".into(),
@@ -2931,7 +2932,15 @@ mod tests {
         let new_endpoint = broker(dir.path());
         assert_ne!(new_endpoint.epoch, old_endpoint.epoch);
         fs::write(endpoint_path(dir.path()), old_record).unwrap();
-        assert!(validate(dir.path(), &old_lease, "ses_old", "active", TEST_SUBJECT).is_err());
+        let stale_endpoint = read_endpoint_file(dir.path()).unwrap();
+        assert!(validate(
+            &stale_endpoint,
+            &old_lease,
+            "ses_old",
+            "active",
+            TEST_SUBJECT
+        )
+        .is_err());
         write_endpoint_atomic(dir.path(), &new_endpoint).unwrap();
         retire(dir.path());
     }
@@ -2964,7 +2973,7 @@ mod tests {
         let current = broker(&home);
         assert_ne!(current.epoch, old_endpoint.epoch);
         assert!(validate(
-            &home,
+            &current,
             &old_lease,
             "ses_before_restart",
             "active",
@@ -3144,10 +3153,10 @@ mod tests {
             workers.push(thread::spawn(move || {
                 let session_id = format!("ses_parallel_{index}");
                 let lease = issue(&home, &session_id, "ci", TEST_SUBJECT).unwrap();
-                let capability =
-                    grant_executor(&home, &lease, &session_id, "ci", TEST_SUBJECT).unwrap();
-                let executor = executor_auth(&capability);
                 let endpoint = read_endpoint(&home).unwrap();
+                let capability =
+                    grant_executor(&endpoint, &lease, &session_id, "ci", TEST_SUBJECT).unwrap();
+                let executor = executor_auth(&capability);
                 let response = request(
                     &endpoint,
                     &AnchorRequest::Validate {

@@ -4,7 +4,7 @@ use crate::approval::{
     args_digest, mint_approval_id, validate_approval_id, ApprovalAuthority, ApprovalRecord,
     ApprovalStatus,
 };
-use crate::authority_anchor::{self, ValidationMode};
+use crate::authority_anchor::{self, AuthorityAnchorEndpoint, ValidationMode};
 use crate::autopin::{self, AutoPinTarget};
 #[cfg(test)]
 use crate::autopin_write::write_default_binding_with_sync;
@@ -33,6 +33,7 @@ use rand::RngCore;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Home directory permissions (unix): [`Store::open`] creates a missing
 /// `$LOCUS_HOME` with mode 0700. An existing home that is a real directory
@@ -184,11 +185,61 @@ pub struct PinResolution {
     pub ttl_source: &'static str,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Store {
     home: PathBuf,
     /// Opened with [`Store::open_existing`]: never mint a seal key.
     existing_only: bool,
+    /// Memoized `authority_endpoint` reads — see that method.
+    endpoint: Arc<Mutex<Option<FileMemo<AuthorityAnchorEndpoint>>>>,
+    /// Memoized `seal_key` reads — same freshness rule.
+    seal: Arc<Mutex<Option<FileMemo<SealKey>>>>,
+}
+
+// The seal key is secret material; never put memo contents in Debug output.
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("home", &self.home)
+            .field("existing_only", &self.existing_only)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `lstat` fields that identify a file cheaply: while they match, a memoized
+/// read is the same bytes a fresh read would return; a replaced file
+/// (re-pin, re-init, deliberate edit) mismatches and is re-read.
+#[derive(PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: String,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn file_identity(path: &Path) -> Result<FileIdentity> {
+    let metadata = fs::symlink_metadata(path)?;
+    Ok(FileIdentity {
+        len: metadata.len(),
+        modified: authority_anchor::metadata_modified_token(&metadata)?,
+        #[cfg(unix)]
+        device: {
+            use std::os::unix::fs::MetadataExt;
+            metadata.dev()
+        },
+        #[cfg(unix)]
+        inode: {
+            use std::os::unix::fs::MetadataExt;
+            metadata.ino()
+        },
+    })
+}
+
+struct FileMemo<T> {
+    identity: FileIdentity,
+    value: T,
 }
 
 /// A pinned session with each of its bindings, keyed by alias in
@@ -224,18 +275,29 @@ impl Store {
         let home = home.into();
         ensure_private_home(&home)?;
         let home = fs::canonicalize(home)?;
-        fs::create_dir_all(home.join("bindings"))?;
-        fs::create_dir_all(home.join("workspaces"))?;
-        fs::create_dir_all(home.join("sessions"))?;
-        fs::create_dir_all(home.join("workers"))?;
-        fs::create_dir_all(home.join("audit"))?;
-        fs::create_dir_all(home.join("approvals"))?;
-        fs::create_dir_all(home.join("engagements"))?;
-        fs::create_dir_all(home.join("archives"))?;
-        fs::create_dir_all(home.join("runtime"))?;
+        // `create_dir_all` costs a failed mkdir plus a stat on the common
+        // all-present case; one stat first skips the mkdir attempt.
+        for sub in [
+            "bindings",
+            "workspaces",
+            "sessions",
+            "workers",
+            "audit",
+            "approvals",
+            "engagements",
+            "archives",
+            "runtime",
+        ] {
+            let dir = home.join(sub);
+            if !dir.is_dir() {
+                fs::create_dir_all(dir)?;
+            }
+        }
         let s = Self {
             home,
             existing_only: false,
+            endpoint: Arc::new(Mutex::new(None)),
+            seal: Arc::new(Mutex::new(None)),
         };
         // Ensure seal key exists
         let _ = s.seal_key()?;
@@ -259,6 +321,8 @@ impl Store {
         let s = Self {
             home: canonical,
             existing_only: true,
+            endpoint: Arc::new(Mutex::new(None)),
+            seal: Arc::new(Mutex::new(None)),
         };
         if !s.seal_key_path().exists() && fs::symlink_metadata(s.seal_key_path()).is_err() {
             return Err(not_initialized());
@@ -321,16 +385,40 @@ impl Store {
     }
 
     pub fn seal_key(&self) -> Result<SealKey> {
+        let path = self.seal_key_path();
+        let identity = file_identity(&path).ok();
+        if let Some(identity) = &identity {
+            if let Some(memo) = self.seal.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                if &memo.identity == identity {
+                    return Ok(memo.value.clone());
+                }
+            }
+        }
+        let key = self.load_seal_key(&path)?;
+        // The mint path creates the file, so the entry identity can only be
+        // known after the read/generate above. A file swapped between the
+        // stat and the read self-corrects on the next call (mismatch → reread).
+        let identity = identity.or_else(|| file_identity(&path).ok());
+        if let Some(identity) = identity {
+            *self.seal.lock().unwrap_or_else(|e| e.into_inner()) = Some(FileMemo {
+                identity,
+                value: key.clone(),
+            });
+        }
+        Ok(key)
+    }
+
+    /// The uncached `seal_key` read/mint, split for the memo wrapper.
+    fn load_seal_key(&self, path: &Path) -> Result<SealKey> {
         if self.existing_only {
             return self.seal_key_existing();
         }
-        let path = self.seal_key_path();
         if path.exists() {
-            let hex = fs::read_to_string(&path)?;
+            let hex = fs::read_to_string(path)?;
             SealKey::from_hex(hex.trim())
         } else {
             let key = SealKey::generate();
-            crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
+            crate::fs_atomic::write_private(path, key.to_hex().as_bytes())?;
             Ok(key)
         }
     }
@@ -395,6 +483,33 @@ impl Store {
         )
     }
 
+    /// `authority_anchor::read_endpoint`, memoized per Store behind the
+    /// endpoint file's stat identity: one `lstat` decides reuse, and a
+    /// replaced `runtime/authority.json` (retire, re-pin, broker restart) is
+    /// always re-read and re-validated. `locus exec` validates, grants and
+    /// audits through three broker operations that each paid the full file
+    /// read + shape validation + supervisor probe; the second and third now
+    /// cost one stat. A dead broker still fails closed at connect time; only
+    /// the endpoint *file* is memoized, never liveness.
+    pub(crate) fn authority_endpoint(&self) -> Result<AuthorityAnchorEndpoint> {
+        let path = authority_anchor::endpoint_path(&self.home);
+        let identity = file_identity(&path)?;
+        {
+            let cached = self.endpoint.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(memo) = cached.as_ref() {
+                if memo.identity == identity {
+                    return Ok(memo.value.clone());
+                }
+            }
+        }
+        let endpoint = authority_anchor::read_endpoint(&self.home)?;
+        *self.endpoint.lock().unwrap_or_else(|e| e.into_inner()) = Some(FileMemo {
+            identity,
+            value: endpoint.clone(),
+        });
+        Ok(endpoint)
+    }
+
     fn validate_session_authority(&self, session: &Session) -> Result<ValidationMode> {
         session.verify_authority_shape()?;
         let lease = session
@@ -406,8 +521,11 @@ impl Store {
             .as_ref()
             .map(|backing| backing.backing_type)
             .ok_or(LocusError::InvalidSeal)?;
+        let endpoint = self
+            .authority_endpoint()
+            .map_err(authority_anchor::no_current_endpoint)?;
         authority_anchor::validate(
-            &self.home,
+            &endpoint,
             lease,
             &session.session_id,
             backing_type.as_str(),
@@ -442,8 +560,9 @@ impl Store {
             .as_ref()
             .map(|backing| backing.backing_type)
             .ok_or(LocusError::InvalidSeal)?;
+        let endpoint = self.authority_endpoint()?;
         authority_anchor::grant_executor(
-            &self.home,
+            &endpoint,
             lease,
             &session.session_id,
             backing_type.as_str(),
@@ -3132,7 +3251,14 @@ impl Store {
         binding: &str,
         detail: Option<serde_json::Value>,
     ) -> Result<()> {
-        if authority_anchor::audit_event(&self.home, op, binding, detail.clone()).is_ok() {
+        if self
+            .authority_endpoint()
+            .map_err(authority_anchor::no_current_endpoint)
+            .and_then(|endpoint| {
+                authority_anchor::audit_event(&endpoint, op, binding, detail.clone())
+            })
+            .is_ok()
+        {
             return Ok(());
         }
         self.audit_line_direct(&audit_event_line(op, binding, detail, None))
