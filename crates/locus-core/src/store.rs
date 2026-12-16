@@ -1216,23 +1216,12 @@ impl Store {
         self.pin_with_opts(alias_or_id, cwd, client, force, None, true, ttl)
     }
 
-    /// Experimental namespaced multi-binding pin.
+    /// Experimental namespaced multi-binding pin, with an explicit auto-leave
+    /// TTL request capped by the primary binding's `policy.max_ttl`.
     ///
     /// `aliases` must contain at least two distinct binding aliases. Tools are
     /// exposed as `alias__toolname` in locus-mcp. Primary (first) alias owns
     /// whoami tenant display and seal binding_id.
-    pub fn pin_namespaced(
-        &self,
-        aliases: &[String],
-        cwd: &Path,
-        client: Option<String>,
-        force: bool,
-    ) -> Result<Session> {
-        self.pin_namespaced_with_ttl(aliases, cwd, client, force, None)
-    }
-
-    /// [`Store::pin_namespaced`] with an explicit auto-leave TTL request,
-    /// capped by the primary binding's `policy.max_ttl`.
     pub fn pin_namespaced_with_ttl(
         &self,
         aliases: &[String],
@@ -8029,11 +8018,12 @@ allowed_bindings = ["acme"]
             .unwrap();
 
         let s = store
-            .pin_namespaced(
+            .pin_namespaced_with_ttl(
                 &["acme".into(), "personal".into()],
                 dir.path(),
                 Some("cli".into()),
                 false,
+                None,
             )
             .unwrap();
         assert!(s.is_namespaced());
@@ -8098,7 +8088,13 @@ allowed_bindings = ["acme"]
 
         // Namespaced pin, primary first then namespaces.
         store
-            .pin_namespaced(&["acme".into(), "personal".into()], dir.path(), None, false)
+            .pin_namespaced_with_ttl(
+                &["acme".into(), "personal".into()],
+                dir.path(),
+                None,
+                false,
+                None,
+            )
             .unwrap();
         let (drift, got) = checked(&store);
         assert!(drift.ok);
@@ -8140,7 +8136,7 @@ allowed_bindings = ["acme"]
             .save_binding(&sample_binding("acme", "acme-corp", "p1"))
             .unwrap();
         assert!(store
-            .pin_namespaced(&["acme".into()], dir.path(), None, false)
+            .pin_namespaced_with_ttl(&["acme".into()], dir.path(), None, false, None)
             .is_err());
     }
 
