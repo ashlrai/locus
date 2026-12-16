@@ -272,10 +272,17 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
                 );
             }
             if cur.frozen {
-                bail!("pin is frozen; renew refused, human re-pin required");
+                let safe = super::safe_alias_hint(&cur.binding_alias);
+                bail!(
+                    "pin is frozen: the binding drifted under the active pin so renew is refused — \
+                     review with `locus binding show {safe}`, then re-pin with `locus enter {safe}` (human re-pin required)"
+                );
             }
             if cur.authority != locus_core::SessionAuthority::LocalControl {
-                bail!("renew requires an authenticated local-control session");
+                bail!(
+                    "renew refused: the active pin is not an authenticated local-control session — \
+                     run `unset LOCUS_SESSION_ID && locus enter <alias>` in an operator shell"
+                );
             }
             let binding = s.load_binding(&cur.binding_alias)?;
             locus_core::renew_identity_check(&s, &cur, &binding)?;

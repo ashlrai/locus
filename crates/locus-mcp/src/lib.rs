@@ -388,9 +388,17 @@ pub fn main_entry() {
         }
         return;
     }
+    let debug = std::env::args().skip(1).any(|a| a == "--debug");
+    if debug {
+        std::env::set_var("RUST_LIB_BACKTRACE", "1");
+    }
     // MCP servers must not pollute stdout with logs (stdio mode).
     if let Err(e) = run() {
-        eprintln!("locus-mcp error: {e:#}");
+        if debug {
+            eprintln!("locus-mcp error: {e:?}");
+        } else {
+            eprintln!("locus-mcp error: {e:#}");
+        }
         std::process::exit(1);
     }
 }
@@ -501,6 +509,7 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
             "--multi-tenant" => {
                 multi_tenant_flag = true;
             }
+            "--debug" => {}
             "--http" | "-H" => {
                 http_flag = true;
                 if let Some(next) = args.get(i + 1) {
@@ -527,7 +536,10 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
                 routes.insert(&other["--route=".len()..])?;
             }
             other => {
-                bail!("unknown argument: {other} (try --help)");
+                bail!(
+                    "unknown argument '{other}': not a `locus-mcp` option — \
+                     run `locus-mcp --help` to see supported flags"
+                );
             }
         }
         i += 1;
@@ -536,19 +548,31 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
     let env_http = env_truthy("LOCUS_MCP_HTTP");
     let multi_tenant = multi_tenant_flag || env_truthy("LOCUS_MCP_MULTI_TENANT");
     if peers.is_some() && (!multi_tenant || (!http_flag && !env_http)) {
-        bail!("--peers requires --http and --multi-tenant");
+        bail!(
+            "--peers requires --http and --multi-tenant: peer relay only runs on the multi-tenant HTTP transport — \
+             run `locus-mcp --http --multi-tenant --peers <engines.json>`"
+        );
     }
     if swarm.is_some() && (!multi_tenant || (!http_flag && !env_http)) {
-        bail!("--swarm requires --http and --multi-tenant");
+        bail!(
+            "--swarm requires --http and --multi-tenant: swarm graph routing only runs on the multi-tenant HTTP transport — \
+             run `locus-mcp --http --multi-tenant --swarm <graph.json>`"
+        );
     }
     if multi_tenant && routes.is_enabled() {
-        bail!("--route selects providers from one pinned binding and cannot be combined with --multi-tenant");
+        bail!(
+            "--route cannot be combined with --multi-tenant: --route narrows providers on a single pinned binding — \
+             drop `--route` for multi-tenant HTTP or drop `--multi-tenant` for single-pin routing"
+        );
     }
     if !http_flag && !env_http {
         if multi_tenant {
             // Fail closed: multi-tenant is meaningless without per-request
             // tenant tokens, which only the HTTP transport carries.
-            bail!("--multi-tenant requires --http (stdio has no per-request tenant token)");
+            bail!(
+                "--multi-tenant requires --http: stdio has no per-request tenant token header — \
+                 run `locus-mcp --http --multi-tenant` (mint grants with `locus mcp mint -b <alias>`)"
+            );
         }
         return Ok(RunMode {
             http_addr: None,
@@ -588,6 +612,7 @@ fn print_help() {
                                      X-Locus-Tenant-Token (mint: `locus mcp mint`)\n\
            locus-mcp --http --multi-tenant --swarm GRAPH.json   graph-node tool grants\n\
            locus-mcp --http --multi-tenant --peers ENGINES.json   local peer relay\n\
+           locus-mcp --debug         include full error chain and stack backtrace on stderr\n\
            locus-mcp --version       print the version and exit\n\n\
          HTTP endpoints:\n\
            GET  /health              unauthenticated liveness\n\

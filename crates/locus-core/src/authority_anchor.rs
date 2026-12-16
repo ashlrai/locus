@@ -630,26 +630,50 @@ fn control_auth() -> Result<RequestAuth> {
 fn capability_from_env(name: &str) -> Result<Option<String>> {
     match std::env::var(name) {
         Ok(value) if value.trim().is_empty() => Err(LocusError::ExecutorAuthorityUnavailable(
-            format!("{name} is empty or invalid"),
+            if name == CONTROL_CAPABILITY_ENV {
+                format!(
+                    "{name} is empty: control-plane authority requires a 64-char lowercase hex capability — \
+                     run `{}` to load the persisted capability, or `export {name}=\"$(openssl rand -hex 32)\"` \
+                     (inspect with `locus capability status`)",
+                    crate::recovery::user_hook_eval_command()
+                )
+            } else {
+                format!(
+                    "{name} is empty: executor authority requires a supervised grant — \
+                     run through `locus exec`, `locus run`, or `locus mcp --supervised`"
+                )
+            },
         )),
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(LocusError::ExecutorAuthorityUnavailable(
-            format!("{name} is not valid Unicode"),
-        )),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(LocusError::ExecutorAuthorityUnavailable(format!(
+                "{name} is not valid Unicode: capabilities must be 64 lowercase hex chars — \
+                 run `{}` or inspect with `locus capability status`",
+                crate::recovery::user_hook_eval_command()
+            )))
+        }
     }
 }
 
 fn decode_capability(value: &str, label: &str) -> Result<[u8; 32]> {
-    let raw = hex::decode(value.trim()).map_err(|_| {
+    let invalid = || {
+        let fix = if label == "executor" {
+            "launch through a supervised `locus exec`, `locus run`, or `locus mcp --supervised` boundary".to_string()
+        } else {
+            format!(
+                "check `locus capability status`, then run `{}` or `export {CONTROL_CAPABILITY_ENV}=\"$(openssl rand -hex 32)\"`",
+                crate::recovery::user_hook_eval_command()
+            )
+        };
         LocusError::ExecutorAuthorityUnavailable(format!(
-            "{label} capability must be 32 bytes encoded as lowercase hex"
+            "{label} capability is malformed (must be 32 bytes encoded as 64 lowercase hex chars) — {fix}"
         ))
-    })?;
-    if raw.len() != 32 || value.trim().len() != 64 || value.trim() != value.trim().to_lowercase() {
-        return Err(LocusError::ExecutorAuthorityUnavailable(format!(
-            "{label} capability must be 32 bytes encoded as lowercase hex"
-        )));
+    };
+    let trimmed = value.trim();
+    let raw = hex::decode(trimmed).map_err(|_| invalid())?;
+    if raw.len() != 32 || trimmed.len() != 64 || trimmed != trimmed.to_lowercase() {
+        return Err(invalid());
     }
     let mut key = [0_u8; 32];
     key.copy_from_slice(&raw);

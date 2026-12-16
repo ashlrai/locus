@@ -111,7 +111,9 @@ pub fn recovery_for_error(err: &LocusError, alias: Option<&str>) -> String {
     }
 }
 
-fn is_plain_alias(alias: &str) -> bool {
+/// True when `alias` contains only safe binding-alias characters and can be
+/// interpolated verbatim into a copy-pasteable shell command hint.
+pub fn is_plain_alias(alias: &str) -> bool {
     !alias.is_empty()
         && alias.len() <= 64
         && alias
