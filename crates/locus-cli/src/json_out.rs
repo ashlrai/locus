@@ -17,6 +17,7 @@ pub(crate) const DOCTOR_FIX: &str = "locus.doctor.fix.v1";
 pub(crate) const FLEET_DENIALS: &str = "locus.fleet_denials.v1";
 pub(crate) const FLEET_OUTCOMES: &str = "locus.fleet_outcomes.v1";
 pub(crate) const FLEET_FEED: &str = "locus.fleet_feed.v1";
+pub(crate) const FLEET_PREFLIGHT: &str = "locus.fleet_preflight.v1";
 pub(crate) const WHOAMI: &str = "locus.whoami.v1";
 pub(crate) const ADAPTER_TRUST_LIST: &str = "locus.adapter.trust.list.v1";
 pub(crate) const BINDING_SHOW: &str = "locus.binding.show.v1";
@@ -51,6 +52,7 @@ pub(crate) const CATALOGUE: &[(&str, &str)] = &[
     ("locus setup", SETUP),
     ("locus fleet-feed (always JSON)", FLEET_FEED),
     ("locus fleet-denials (always JSON)", FLEET_DENIALS),
+    ("locus fleet-preflight (always JSON)", FLEET_PREFLIGHT),
     ("locus fleet-outcomes (always JSON)", FLEET_OUTCOMES),
     ("locus status", STATUS),
     ("locus verify session", VERIFY_SESSION),

@@ -208,6 +208,26 @@ fn docs_exit_code_table_and_schema_catalogue_match_the_binary() {
         let id = s["schema"].as_str().unwrap();
         assert!(docs.contains(&format!("`{id}`")), "docs miss schema {id}");
     }
+    // Reverse direction: every id the docs table lists is emitted by the
+    // contract, so a stamped surface cannot drift out of the catalogue.
+    let emitted: std::collections::BTreeSet<&str> = contract["schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["schema"].as_str().unwrap())
+        .collect();
+    for id in docs.split('`').filter(|token| {
+        token.starts_with("locus.")
+            && token
+                .rsplit('.')
+                .next()
+                .is_some_and(|v| v.starts_with('v') && v[1..].parse::<u32>().is_ok())
+    }) {
+        assert!(
+            emitted.contains(id),
+            "docs list schema {id} missing from the emitted catalogue"
+        );
+    }
     // Human topic prints the same table.
     let human = stdout(&env.run(&["topic", "agent-contract"]));
     assert!(human.contains(&table), "{human}");
