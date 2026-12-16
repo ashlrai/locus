@@ -27,3 +27,6 @@ __pycache__/
 /notes.md
 /task_plan.md
 /close-dup.jsonl
+
+# eval output (eval/env-reachability/redteam.py writes to cwd)
+/results.json
