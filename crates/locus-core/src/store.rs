@@ -3096,6 +3096,56 @@ impl Store {
         Ok(out)
     }
 
+    /// Like [`Store::read_audit_events`] for callers that only count and
+    /// classify events (doctor, forensics): `detail` is skipped, not built,
+    /// for all but the last `full_tail` events, which are parsed completely.
+    /// Validity is identical to the full read (same required fields, corrupt
+    /// lines skipped), so counts match; only the per-event JSON tree
+    /// allocation is avoided, which dominates on a large log.
+    pub fn read_audit_events_light(&self, full_tail: usize) -> Result<Vec<AuditEvent>> {
+        #[derive(serde::Deserialize)]
+        struct Light<'a> {
+            #[serde(borrow)]
+            ts: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            op: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            binding: std::borrow::Cow<'a, str>,
+            #[serde(default)]
+            #[allow(dead_code)]
+            detail: Option<serde::de::IgnoredAny>,
+        }
+        let path = self.audit_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(path)?;
+        let mut out = Vec::new();
+        let mut lines: Vec<&str> = Vec::new();
+        for line in raw.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(l) = serde_json::from_str::<Light>(line) {
+                out.push(AuditEvent {
+                    ts: l.ts.into_owned(),
+                    op: l.op.into_owned(),
+                    binding: l.binding.into_owned(),
+                    detail: None,
+                });
+                lines.push(line);
+            }
+        }
+        let start = out.len().saturating_sub(full_tail);
+        for (ev, line) in out[start..].iter_mut().zip(&lines[start..]) {
+            if let Ok(full) = serde_json::from_str::<AuditEvent>(line) {
+                *ev = full;
+            }
+        }
+        Ok(out)
+    }
+
     // ── Approvals ─────────────────────────────────────────────────────────
 
     fn approval_path(&self, id: &str) -> Result<PathBuf> {
@@ -4879,6 +4929,32 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let event = events.iter().find(|event| event.op == "probe").unwrap();
         assert_eq!(event.binding, "fallback");
         assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
+    }
+
+    #[test]
+    fn light_audit_read_matches_full_read_counts_and_tail_detail() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..6 {
+            store
+                .audit("op", "b", Some(serde_json::json!({"n": i})))
+                .unwrap();
+        }
+        // Corrupt, blank and detail-less lines are handled like the full read.
+        let mut raw = fs::read_to_string(store.audit_path()).unwrap();
+        raw.push_str("not json\n\n{\"ts\":\"t\",\"op\":\"x\"}\n");
+        raw.push_str("{\"ts\":\"t\",\"op\":\"nodetail\",\"binding\":\"b\"}\n");
+        fs::write(store.audit_path(), raw).unwrap();
+
+        let full = store.read_audit_events().unwrap();
+        let light = store.read_audit_events_light(2).unwrap();
+        assert_eq!(full.len(), light.len());
+        for (f, l) in full.iter().zip(&light) {
+            assert_eq!((&f.ts, &f.op, &f.binding), (&l.ts, &l.op, &l.binding));
+        }
+        let split = full.len() - 2;
+        assert!(light[..split].iter().all(|e| e.detail.is_none()));
+        assert_eq!(full[split..], light[split..]);
     }
 
     #[cfg(unix)]

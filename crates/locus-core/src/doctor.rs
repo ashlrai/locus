@@ -534,8 +534,9 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
     );
 
     // One read + parse of the audit log feeds both the summary and the
-    // near-miss scan (the log is the largest file doctor touches).
-    let all_events = store.read_audit_events()?;
+    // near-miss scan (the log is the largest file doctor touches). Only the
+    // 5 shown events need their `detail`; the rest are counted by op/ts.
+    let all_events = store.read_audit_events_light(5)?;
     let audit = audit_summary(store, &all_events, 5, 50);
     let near_miss = count_near_misses(&all_events, 24, None);
     let near_miss_count = near_miss.count;
