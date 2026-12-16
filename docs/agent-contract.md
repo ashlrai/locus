@@ -25,9 +25,10 @@ With `--json`, the commands below print one JSON object whose first key is
 - The rest of the object is the command's existing payload. Older fields such
   as `schema_version`, `kind` and `version` stay for older readers.
 - No document carries a secret, a control-capability value or a credential.
-  `locus status`, `locus watch`, `locus verify session`, `locus verify claim`,
-  `locus version`, `locus capability status`, `locus notify status` and the
-  four `fleet-*` commands print one line; the others are pretty JSON.
+  `locus status`, `locus watch`, `locus version`, `locus capability status`,
+  `locus notify status` and the four `fleet-*` commands print one line; the
+  others (including `locus verify session` and `locus verify claim`) are pretty
+  JSON under `--json`.
 - MCP tool payloads and the dashboard `/api/*` responses are not stamped.
 
 | Command | Schema |

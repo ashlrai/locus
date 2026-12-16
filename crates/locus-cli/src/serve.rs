@@ -1,7 +1,7 @@
 //! Local identity dashboard HTTP server (`locus serve` / `locus dashboard`).
 //!
 //! - Binds **127.0.0.1 only**
-//! - Never resolves or returns secret values (CredentialRefs / digests only)
+//! - Never resolves or returns secret values (metadata / digests only)
 //! - Optional `LOCUS_DASHBOARD_TOKEN` / `--token` bearer gate
 
 use anyhow::{bail, Context, Result};
@@ -336,7 +336,8 @@ async fn api_whoami(
     let _ = s.check_drift_and_freeze();
     match s.whoami() {
         Ok(w) => {
-            // Whoami already exposes CredentialRefs only — never resolved secrets.
+            // Whoami exposes credential presence/source metadata only — never
+            // locator names or resolved secrets.
             let v = serde_json::to_value(&w).map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1074,8 +1075,15 @@ mod tests {
         assert_eq!(v["tenant"], "acme-corp");
         assert_eq!(v["seal_ok"], true);
         assert!(v["providers"].as_array().unwrap().len() == 1);
-        // CredentialRefs may appear; resolved values never do.
+        // Whoami exposes credential presence/source metadata only; neither
+        // locator names nor resolved values may appear.
+        assert_eq!(v["providers"][0]["credential"]["source"], "phantom");
+        assert!(v["providers"][0]["credential"]["present"].is_boolean());
         let text = v.to_string();
+        assert!(
+            !text.contains("phm:") && !text.contains("GH_TOKEN_ACME"),
+            "locator leaked in /api/whoami: {text}"
+        );
         assert!(!text.contains("ghp_") && !text.contains("sk-"), "{text}");
     }
 
