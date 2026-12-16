@@ -378,7 +378,12 @@ struct RunMode {
 
 pub fn main_entry() {
     if route::is_upstream_child() {
-        eprintln!("locus-mcp: refusing recursive multiplexor launch from an upstream worker");
+        eprintln!(
+            "locus-mcp: refusing recursive multiplexor launch from an upstream worker: \
+             a provider child cannot start `locus-mcp`; remove `locus-mcp`/`locus mcp` from \
+             that binding's `[binding.providers.upstream]` command (inspect with `locus binding show <alias>`) \
+             and start the multiplexor once from your MCP client config"
+        );
         std::process::exit(1);
     }
     if let Some(result) = locus_core::run_authority_anchor_server_if_requested() {
@@ -481,29 +486,38 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
         match a.as_str() {
             "--peers" => {
                 if peers.is_some() {
-                    bail!("--peers may only be supplied once");
+                    bail!(
+                        "--peers may only be supplied once: pass a single manifest file with \
+                         `locus-mcp --http --multi-tenant --peers <engines.json>`"
+                    );
                 }
-                let path = args
-                    .get(i + 1)
-                    .filter(|p| !p.starts_with('-'))
-                    .context("--peers requires an engine manifest path")?;
+                let path = args.get(i + 1).filter(|p| !p.starts_with('-')).context(
+                    "--peers requires an engine manifest path: pass the file path, e.g. \
+                         `locus-mcp --http --multi-tenant --peers <engines.json>`",
+                )?;
                 peers = Some(PathBuf::from(path));
                 i += 1;
             }
             "--swarm" => {
                 if swarm.is_some() {
-                    bail!("--swarm may only be supplied once");
+                    bail!(
+                        "--swarm may only be supplied once: pass a single graph file with \
+                         `locus-mcp --http --multi-tenant --swarm <graph.json>`"
+                    );
                 }
-                let path = args
-                    .get(i + 1)
-                    .filter(|p| !p.starts_with('-'))
-                    .context("--swarm requires a graph manifest path")?;
+                let path = args.get(i + 1).filter(|p| !p.starts_with('-')).context(
+                    "--swarm requires a graph manifest path: pass the file path, e.g. \
+                         `locus-mcp --http --multi-tenant --swarm <graph.json>`",
+                )?;
                 swarm = Some(PathBuf::from(path));
                 i += 1;
             }
             "--route" => {
                 i += 1;
-                let provider = args.get(i).context("--route requires a provider name")?;
+                let provider = args.get(i).context(
+                    "--route requires a provider name: pass a bound provider, e.g. \
+                     `locus-mcp --route github` (check names with `locus binding list`)",
+                )?;
                 routes.insert(provider)?;
             }
             "--multi-tenant" => {
@@ -889,6 +903,25 @@ fn http_preflight(addr: SocketAddr, allow_remote: bool, raw_token: &str) -> Resu
     Ok(token.to_string())
 }
 
+fn format_http_bind_error(addr: SocketAddr, err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::AddrInUse => format!(
+            "cannot bind HTTP MCP server on {addr}: port {} is already in use by another process — \
+             stop the existing listener or pick another address with `locus-mcp --http 127.0.0.1:<port>`",
+            addr.port()
+        ),
+        io::ErrorKind::PermissionDenied => format!(
+            "cannot bind HTTP MCP server on {addr}: permission denied binding port {} — \
+             pick an unprivileged port (>= 1024), e.g. `locus-mcp --http {DEFAULT_HTTP_ADDR}`",
+            addr.port()
+        ),
+        _ => format!(
+            "cannot bind HTTP MCP server on {addr}: {err} — \
+             pick another address with `locus-mcp --http 127.0.0.1:<port>`"
+        ),
+    }
+}
+
 fn run_http(addr: SocketAddr) -> Result<()> {
     if peers::enabled() {
         peers::validate_bind(addr)?;
@@ -899,7 +932,8 @@ fn run_http(addr: SocketAddr) -> Result<()> {
         &std::env::var("LOCUS_MCP_HTTP_TOKEN").unwrap_or_default(),
     )?;
 
-    let listener = TcpListener::bind(addr).with_context(|| format!("bind {addr}"))?;
+    let listener = TcpListener::bind(addr)
+        .map_err(|err| anyhow::anyhow!("{}", format_http_bind_error(addr, &err)))?;
     eprintln!(
         "locus-mcp: HTTP listening on http://{addr}  (GET|POST|DELETE /mcp, GET /mcp/sse, GET /health)  token auth + Mcp-Session-Id"
     );

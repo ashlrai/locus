@@ -83,8 +83,8 @@ fn check_repo_allowed(
             .iter()
             .any(|o| o.eq_ignore_ascii_case(owner) || o.eq_ignore_ascii_case("*"))
     {
-        return Err(LocusError::msg(format!(
-            "scope freeze: refusing org/owner={owner:?}; binding allows orgs={orgs:?}"
+        return Err(super::scope_freeze_error(format_args!(
+            "refusing org/owner={owner:?}; binding allows orgs={orgs:?}"
         )));
     }
 
@@ -98,8 +98,8 @@ fn check_repo_allowed(
                 || (r.ends_with("/*") && r[..r.len() - 2].eq_ignore_ascii_case(owner))
         });
         if !allowed {
-            return Err(LocusError::msg(format!(
-                "scope freeze: refusing repo={full:?}; binding allows repos={repos:?}"
+            return Err(super::scope_freeze_error(format_args!(
+                "refusing repo={full:?}; binding allows repos={repos:?}"
             )));
         }
     }

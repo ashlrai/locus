@@ -42,7 +42,12 @@ fn native_binary() -> Result<PathBuf> {
             return candidate.canonicalize().context("resolve locus-mcp binary");
         }
     }
-    bail!("native locus-mcp binary not found; install it next to locus or on PATH")
+    bail!(
+        "native locus-mcp binary not found next to `locus`, in ~/.locus/bin, or on PATH: \
+         `--rewrite-configs` needs a native executable to replace npx entries — \
+         install both binaries with `cargo install --locked --path crates/locus-cli` \
+         (or `npm install -g @ashlrai/locus-mcp`), or omit `--rewrite-configs` (`locus pin <alias>`)"
+    )
 }
 
 fn is_native(path: &Path) -> bool {
@@ -222,7 +227,14 @@ pub fn prepare() -> Result<Rewrite> {
         } else {
             rewrite_json(&original, binary, kind == 1)
         }
-        .with_context(|| format!("parse {}", path.display()))?;
+        .map_err(|err| {
+            anyhow!(
+                "refusing to rewrite {} ({err:#}): Locus never modifies a client config it cannot parse \
+                 so other MCP servers are not lost — fix the file or move it aside, then re-run \
+                 `locus pin <alias> --rewrite-configs` (or omit `--rewrite-configs` to pin without rewriting)",
+                path.display()
+            )
+        })?;
         if updated != original {
             changes.push(Change {
                 path,
@@ -280,7 +292,11 @@ impl Rewrite {
             // Do not overwrite changes made since preparation.
             let (current, metadata) = read_config(&change.path)?;
             if current != change.original {
-                bail!("config changed during pin: {}", change.path.display());
+                bail!(
+                    "config changed during pin: {} — another process modified the file while pinning, \
+                     so Locus left it untouched; re-run `locus pin <alias> --rewrite-configs` to retry",
+                    change.path.display()
+                );
             }
             let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
             let mut backup = change.path.as_os_str().to_os_string();
@@ -366,5 +382,25 @@ mod tests {
                 && output.contains("other = { command = 'npx', args = ['other'] }")
         );
         assert_eq!(rewrite_toml(&output, "/native/locus-mcp").unwrap(), output);
+    }
+
+    #[test]
+    fn concurrent_config_edit_during_apply_names_retry_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let original = r#"{"mcpServers":{}}"#.to_string();
+        fs::write(&path, &original).unwrap();
+        let rewrite = Rewrite(vec![Change {
+            path: path.clone(),
+            original,
+            updated: r#"{"mcpServers":{"locus":{}}}"#.to_string(),
+        }]);
+        fs::write(&path, r#"{"mcpServers":{"edited":{}}}"#).unwrap();
+        let err = rewrite.apply().unwrap_err().to_string();
+        assert!(err.contains("config changed during pin"), "{err}");
+        assert!(
+            err.contains("`locus pin <alias> --rewrite-configs`"),
+            "{err}"
+        );
     }
 }

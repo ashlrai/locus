@@ -38,7 +38,11 @@ pub fn enabled() -> bool {
 
 pub fn validate_bind(addr: SocketAddr) -> Result<()> {
     if addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
-        bail!("peer relay requires a 127.0.0.1 bind; remote overrides do not apply");
+        bail!(
+            "peer relay requires a 127.0.0.1 bind; remote overrides do not apply (got {addr}) — \
+             run `locus-mcp --http 127.0.0.1:{} --multi-tenant --peers <engines.json>`",
+            addr.port()
+        );
     }
     Ok(())
 }
@@ -356,7 +360,15 @@ mod tests {
             "[::1]:8742",
             "[::ffff:127.0.0.1]:8742",
         ] {
-            assert!(validate_bind(host.parse().unwrap()).is_err());
+            let err = validate_bind(host.parse().unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(
+                    "`locus-mcp --http 127.0.0.1:8742 --multi-tenant --peers <engines.json>`"
+                ),
+                "{host}: {err}"
+            );
         }
         assert!(validate_bind("127.0.0.1:0".parse().unwrap()).is_ok());
     }

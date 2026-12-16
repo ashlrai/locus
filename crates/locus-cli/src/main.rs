@@ -1311,11 +1311,10 @@ impl std::fmt::Display for ChildSpawnError {
     }
 }
 
-impl std::error::Error for ChildSpawnError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.source)
-    }
-}
+// Deliberately omit `source()` (same reason as `LocusError::Io`): `Display`
+// already formats the OS error cleanly, whereas `source()` would cause
+// `format!("{e:#}")` to append the raw OS error a second time.
+impl std::error::Error for ChildSpawnError {}
 
 /// Run a prepared child to completion; a spawn failure becomes a
 /// [`ChildSpawnError`] so `main` exits 127/126 instead of a bare 1.
@@ -6344,7 +6343,8 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
                         Ok(v) if !v.trim().is_empty() => v,
                         _ => bail!(
                             "--sign requires a signing key: pass --key <file> or set \
-                             {LOCUS_REGISTRY_SIGNING_KEY_ENV} (refusing to export without one)"
+                             {LOCUS_REGISTRY_SIGNING_KEY_ENV} (refusing to export without one) — \
+                             e.g. `locus adapter registry export --sign --key <ed25519-key-file>`"
                         ),
                     }
                 };
@@ -7571,7 +7571,10 @@ fn prompt_value(
 ) -> Result<String> {
     use std::io::Write;
     if !dry_run::interactive(JSON_ERRORS.load(std::sync::atomic::Ordering::Relaxed)) {
-        bail!("missing {label} — pass {flag_hint} (not an interactive terminal)");
+        bail!(
+            "missing {label} — pass {flag_hint} (not an interactive terminal; \
+             run `locus binding add` in a terminal or see `locus binding add --help`)"
+        );
     }
     loop {
         match default {
@@ -7581,7 +7584,10 @@ fn prompt_value(
         io::stdout().flush()?;
         let mut line = String::new();
         if io::stdin().read_line(&mut line)? == 0 {
-            bail!("missing {label} — input closed (pass {flag_hint})");
+            bail!(
+                "missing {label} — input closed before a value was given; \
+                 pass {flag_hint} (see `locus binding add --help`)"
+            );
         }
         let trimmed = line.trim();
         let v = if trimmed.is_empty() {
@@ -9159,12 +9165,16 @@ fn cmd_agent_setup(
 fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()> {
     use toml_edit::{value, DocumentMut, Item, Table};
 
+    let codex_fix = format!(
+        "Fix the file or move it aside, then re-run `locus setup --client {client}` \
+         (or `locus setup --client {client} --print` to inspect the snippet without writing)."
+    );
     let mut doc: DocumentMut = if path.exists() {
         let raw = std::fs::read_to_string(path)?;
         raw.parse().map_err(|e| {
             anyhow::anyhow!(
                 "refusing to modify {}: not valid TOML ({e}).\n  \
-                 Fix the file or move it aside, then re-run.\n  \
+                 {codex_fix}\n  \
                  Locus never overwrites a config it cannot parse — other MCP servers \
                  registered there would be lost.",
                 path.display()
@@ -9179,8 +9189,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
         .or_insert(Item::Table(Table::new()));
     let servers = servers.as_table_like_mut().ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to modify {}: `mcp_servers` is not a table.\n  \
-             Fix the file or move it aside, then re-run.",
+            "refusing to modify {}: `mcp_servers` is not a table.\n  {codex_fix}",
             path.display()
         )
     })?;
@@ -9192,8 +9201,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     }
     let locus = locus.as_table_like_mut().ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to modify {}: `mcp_servers.locus` is not a table.\n  \
-             Fix the file or move it aside, then re-run.",
+            "refusing to modify {}: `mcp_servers.locus` is not a table.\n  {codex_fix}",
             path.display()
         )
     })?;
@@ -9201,8 +9209,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     let env = locus.entry("env").or_insert(Item::Table(Table::new()));
     let env = env.as_table_like_mut().ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to modify {}: `mcp_servers.locus.env` is not a table.\n  \
-             Fix the file or move it aside, then re-run.",
+            "refusing to modify {}: `mcp_servers.locus.env` is not a table.\n  {codex_fix}",
             path.display()
         )
     })?;
@@ -9465,11 +9472,20 @@ fn cmd_watch(interval: &str, once: bool, require_ok: bool, json: bool) -> Result
         // Exit after one tick (`--once`) or fail-closed on first bad tick (`--require-ok`).
         if once || (require_ok && !hb.session_ok) {
             if watch_should_fail(hb.session_ok, pin_expected, require_ok) {
+                let fix = pack
+                    .safe_next
+                    .command
+                    .as_deref()
+                    .map(|cmd| format!("run `{cmd}` (or inspect with `locus doctor`)"))
+                    .unwrap_or_else(|| {
+                        "inspect with `locus doctor`, then re-pin with `locus enter <alias>`".into()
+                    });
                 bail!(
-                    "watch session_ok=false (doctor={} safe_next={} pinned={})",
+                    "watch session_ok=false (doctor={} safe_next={} pinned={}): {} — {fix}",
                     hb.doctor_verdict,
                     hb.safe_next,
-                    hb.pinned
+                    hb.pinned,
+                    pack.safe_next.message
                 );
             }
             return Ok(());
@@ -10868,7 +10884,10 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
             let deadline = Instant::now()
                 .checked_add(StdDuration::from_secs(timeout))
                 .ok_or_else(|| {
-                    anyhow!("--timeout {timeout}s is too large (use e.g. 90s, 2m, 1h)")
+                    anyhow!(
+                        "--timeout {timeout}s is too large for the system clock — \
+                         use a shorter duration, e.g. `locus approve wait {id} --timeout 5m`"
+                    )
                 })?;
             let interval = StdDuration::from_millis(interval_ms.max(50));
             loop {
@@ -11014,10 +11033,14 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
             "ok" | "1" | "true" | "yes" | "confirm" => return Ok(()),
             "cancel" | "deny" | "0" | "false" | "no" | "abort" => {
                 bail!(
-                    "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed)"
+                    "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed); \
+                     re-run `locus approve grant {id} --touchid` to confirm or omit `--touchid`"
                 );
             }
-            other => bail!("invalid LOCUS_TOUCHID_MOCK={other:?} (use ok or cancel)"),
+            other => bail!(
+                "invalid LOCUS_TOUCHID_MOCK={other:?}: expected `ok` or `cancel` — \
+                 unset it with `unset LOCUS_TOUCHID_MOCK` or set `LOCUS_TOUCHID_MOCK=ok`"
+            ),
         }
     }
 
@@ -11027,7 +11050,8 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
         let osascript = Path::new("/usr/bin/osascript");
         if !osascript.is_file() {
             bail!(
-                "--touchid requires /usr/bin/osascript (not found) — grant aborted (fail closed)"
+                "--touchid requires /usr/bin/osascript (not found) — grant aborted (fail closed); \
+                 re-run `locus approve grant {id}` without `--touchid`"
             );
         }
         // Blocking dialog — not real biometrics; user must click Confirm.
@@ -11047,7 +11071,8 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
             .with_context(|| "failed to run osascript for --touchid confirm")?;
         if !status.success() {
             bail!(
-                "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed)"
+                "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed); \
+                 re-run `locus approve grant {id} --touchid` to confirm or omit `--touchid`"
             );
         }
         Ok(())
@@ -11055,9 +11080,10 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (principal, id, tool, binding);
+        let _ = (principal, tool, binding);
         bail!(
-            "--touchid is only supported on macOS (or set LOCUS_TOUCHID_MOCK=ok|cancel for tests)"
+            "--touchid is only supported on macOS (or set LOCUS_TOUCHID_MOCK=ok|cancel for tests) — \
+             re-run `locus approve grant {id}` without `--touchid`"
         );
     }
 }
@@ -11069,12 +11095,14 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
 /// remediation hint — replacing it would silently destroy every other
 /// registered MCP server.
 fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value) -> Result<()> {
+    const JSON_SETUP_RETRY: &str =
+        "then re-run `locus setup --client <client>` (or add `--print` to inspect the snippet without writing).";
     let mut root: serde_json::Value = if path.exists() {
         let raw = std::fs::read_to_string(path)?;
         serde_json::from_str(&raw).map_err(|e| {
             anyhow::anyhow!(
                 "refusing to modify {}: not valid JSON ({e}).\n  \
-                 Fix the file (check it with `jq . {}`) or move it aside, then re-run.\n  \
+                 Fix the file (check it with `jq . {}`) or move it aside, {JSON_SETUP_RETRY}\n  \
                  Locus never overwrites a config it cannot parse — other MCP servers \
                  registered there would be lost.",
                 path.display(),
@@ -11087,7 +11115,7 @@ fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value
     if !root.is_object() {
         bail!(
             "refusing to modify {}: JSON root is not an object.\n  \
-             Expected {{ \"mcpServers\": {{ ... }} }}. Fix the file or move it aside, then re-run.",
+             Expected {{ \"mcpServers\": {{ ... }} }}. Fix the file or move it aside, {JSON_SETUP_RETRY}",
             path.display()
         );
     }
@@ -11099,7 +11127,7 @@ fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value
     if !servers.is_object() {
         bail!(
             "refusing to modify {}: \"mcpServers\" is not an object.\n  \
-             Fix the file or move it aside, then re-run.",
+             Fix the file or move it aside, {JSON_SETUP_RETRY}",
             path.display()
         );
     }

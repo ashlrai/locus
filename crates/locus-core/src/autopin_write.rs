@@ -16,7 +16,9 @@ pub(crate) fn read_locus_toml_nofollow(file: &Path) -> Result<Option<(String, fs
         #[cfg(unix)]
         Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
             return Err(LocusError::msg(format!(
-                "{} is a symlink; refusing to write through it",
+                "{} is a symlink; refusing to write through it — \
+                 Locus never follows `.locus.toml` symlinks; replace it with a regular file or remove it, \
+                 then re-run `locus workspace --default <alias>`",
                 file.display()
             )))
         }
@@ -25,7 +27,8 @@ pub(crate) fn read_locus_toml_nofollow(file: &Path) -> Result<Option<(String, fs
     let metadata = f.metadata()?;
     if !metadata.is_file() {
         return Err(LocusError::msg(format!(
-            "{} is not a regular file; refusing to write it",
+            "{} is not a regular file; refusing to write it — \
+             remove or move it aside, then re-run `locus workspace --default <alias>`",
             file.display()
         )));
     }
@@ -116,4 +119,31 @@ pub(crate) fn write_default_binding_with_sync(
         let _ = fs::remove_file(&tmp);
     }
     res.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn non_regular_and_symlink_workspace_files_name_fix_command() {
+        let dir = tempdir().unwrap();
+        let subdir = dir.path().join(".locus.toml");
+        fs::create_dir(&subdir).unwrap();
+        let err = read_locus_toml_nofollow(&subdir).unwrap_err().to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target.toml");
+            fs::write(&target, "version = 1\n").unwrap();
+            let link = dir.path().join("link.toml");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let err = read_locus_toml_nofollow(&link).unwrap_err().to_string();
+            assert!(err.contains("is a symlink"), "{err}");
+            assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
+        }
+    }
 }

@@ -1422,3 +1422,221 @@ fn usage_errors_end_with_a_hint_naming_the_command_to_type() {
     assert!(out.status.success());
     assert!(!String::from_utf8_lossy(&out.stderr).contains("hint:"));
 }
+
+#[test]
+fn serve_port_busy_watch_unhealthy_and_webhook_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // Occupied port on `locus serve --port <busy>`.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("RUST_BACKTRACE", "1")],
+        &["serve", "--port", &port],
+    ));
+    assert!(err.contains("already in use"), "{err}");
+    assert!(err.contains("`locus serve --port <port>`"), "{err}");
+    drop(occupied);
+
+    // Unpinned `locus watch --once --require-ok` names what happened and the next command.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("RUST_BACKTRACE", "1")],
+        &["watch", "--once", "--require-ok"],
+    ));
+    assert!(err.contains("watch session_ok=false"), "{err}");
+    assert!(
+        err.contains("`locus ") && err.contains("`locus doctor`"),
+        "{err}"
+    );
+
+    // Non-http(s) webhook scheme refuses without leaking query tokens.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &[
+            "events",
+            "export",
+            "--sink",
+            "webhook",
+            "--url",
+            "ftp://hooks.example.com/in?token=secret123",
+        ],
+    ));
+    assert!(
+        err.contains("`locus events export --sink webhook --url https://<host>/...`"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("secret123"),
+        "webhook query token leaked: {err}"
+    );
+
+    // `locus adapter registry export --sign` without a key names the exact flag example.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["adapter", "registry", "export", "--sign"],
+    ));
+    assert!(
+        err.contains("`locus adapter registry export --sign --key <ed25519-key-file>`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn approval_id_timeout_touchid_setup_and_rewrite_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // Invalid approval id points to `locus approve list`.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["approve", "status", "../escape"],
+    ));
+    assert!(err.contains("`locus approve list`"), "{err}");
+
+    // Overflowing `--timeout` on `locus approve wait` gives a runnable duration example.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &[
+            "approve",
+            "wait",
+            "appr_deadbeef",
+            "--timeout",
+            "9999999999999999999",
+        ],
+    ));
+    assert!(
+        err.contains("`locus approve wait appr_deadbeef --timeout 5m`"),
+        "{err}"
+    );
+
+    // Invalid LOCUS_TOUCHID_MOCK and cancelled Touch ID give actionable commands.
+    let approval_path = home.path().join("approvals/appr_deadbeef.json");
+    std::fs::create_dir_all(approval_path.parent().unwrap()).unwrap();
+    let rec = serde_json::json!({
+        "id": "appr_deadbeef",
+        "binding": "personal",
+        "tool": "github.merge_pr",
+        "args_digest": "0".repeat(64),
+        "created_at": "2026-01-01T00:00:00Z",
+        "status": "pending",
+        "session_id": "ses_fixture",
+        "grants": []
+    });
+    std::fs::write(&approval_path, serde_json::to_string(&rec).unwrap()).unwrap();
+
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("LOCUS_TOUCHID_MOCK", "bogus")],
+        &["approve", "grant", "appr_deadbeef", "--touchid"],
+    ));
+    assert!(err.contains("`unset LOCUS_TOUCHID_MOCK`"), "{err}");
+
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("LOCUS_TOUCHID_MOCK", "cancel")],
+        &["approve", "grant", "appr_deadbeef", "--touchid"],
+    ));
+    assert!(
+        err.contains("`locus approve grant appr_deadbeef --touchid`"),
+        "{err}"
+    );
+
+    // Malformed Codex TOML and Cursor JSON configs name the exact setup re-run + --print.
+    let codex_cfg = home.path().join(".codex/config.toml");
+    std::fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+    std::fs::write(&codex_cfg, "not valid = [toml\n").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["setup", "--client", "codex"],
+    ));
+    assert!(err.contains("`locus setup --client codex`"), "{err}");
+    assert!(
+        err.contains("`locus setup --client codex --print`"),
+        "{err}"
+    );
+
+    let cursor_cfg = cwd.path().join(".cursor/mcp.json");
+    std::fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cursor_cfg, "{not json").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["setup", "--client", "cursor"],
+    ));
+    assert!(err.contains("`locus setup --client <client>`"), "{err}");
+    assert!(err.contains("`--print`"), "{err}");
+
+    // `locus pin --rewrite-configs` on malformed ~/.codex/config.toml names why and how to retry.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["pin", "personal", "--rewrite-configs"],
+    ));
+    assert!(
+        err.contains("`locus pin <alias> --rewrite-configs`")
+            || err.contains("cargo install --locked --path crates/locus-cli"),
+        "{err}"
+    );
+}
+
+#[test]
+fn child_spawn_not_found_does_not_duplicate_os_error_text() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    let out = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("RUST_BACKTRACE", "1")],
+        &[
+            "run",
+            "--binding",
+            "personal",
+            "--no-resolve",
+            "--",
+            "/nonexistent-locus-errmsg-cmd",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(127));
+    let err = stderr_str(&out);
+    assert!(err.contains("command not found (exit 127)"), "{err}");
+    assert!(err.contains("`locus exec -- sh -c '<cmd>'`"), "{err}");
+    assert!(
+        !err.contains("os error 2"),
+        "raw OS cause should not be duplicated after actionable message: {err}"
+    );
+}

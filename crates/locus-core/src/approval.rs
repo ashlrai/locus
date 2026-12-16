@@ -422,6 +422,8 @@ pub fn mint_approval_id() -> String {
 /// Accepts minted `appr_<hex>` and other single-component safe ids
 /// (`[A-Za-z0-9_-]+`, no `.` / `/` / `\`). Path separators are always denied.
 pub fn validate_approval_id(id: &str) -> crate::Result<()> {
+    const APPROVAL_ID_FIX: &str =
+        "list pending ids with `locus approve list` (format: `appr_<hex>`)";
     if id.is_empty() {
         return Err(crate::LocusError::msg(
             "approval id is required: list pending ids with `locus approve list`, then pass \
@@ -430,12 +432,12 @@ pub fn validate_approval_id(id: &str) -> crate::Result<()> {
     }
     if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': path separators and '..' are not allowed"
+            "invalid approval id '{id}': path separators and '..' are not allowed — {APPROVAL_ID_FIX}"
         )));
     }
     if id.contains('.') {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': must not contain '.'"
+            "invalid approval id '{id}': must not contain '.' — {APPROVAL_ID_FIX}"
         )));
     }
     if !id
@@ -443,13 +445,13 @@ pub fn validate_approval_id(id: &str) -> crate::Result<()> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': use letters, digits, '-', '_'"
+            "invalid approval id '{id}': use letters, digits, '-', '_' — {APPROVAL_ID_FIX}"
         )));
     }
     if id.len() > 128 {
-        return Err(crate::LocusError::msg(
-            "invalid approval id: exceeds maximum length (128)",
-        ));
+        return Err(crate::LocusError::msg(format!(
+            "invalid approval id: exceeds maximum length (128) — {APPROVAL_ID_FIX}"
+        )));
     }
     Ok(())
 }
@@ -1030,5 +1032,14 @@ mod tests {
     fn escape_applescript_escapes_quotes_backslashes_and_controls() {
         assert_eq!(escape_applescript("a\"b\\c\n\x07d", false), "a\\\"b\\\\cd");
         assert_eq!(escape_applescript("a\"b\\c\n\x07d", true), "a\\\"b\\\\c\nd");
+    }
+
+    #[test]
+    fn invalid_approval_ids_name_locus_approve_list() {
+        let too_long = "a".repeat(129);
+        for bad in ["", "../escape", "bad.id", "bad id!", too_long.as_str()] {
+            let err = validate_approval_id(bad).unwrap_err().to_string();
+            assert!(err.contains("`locus approve list`"), "bad={bad:?}: {err}");
+        }
     }
 }
