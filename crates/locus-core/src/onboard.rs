@@ -386,55 +386,6 @@ fn detect_mcp_json(cwd: &Path, out: &mut Vec<DetectedCandidate>) {
     }
 }
 
-/// Suggest a supported environment credential-ref name for a provider × account pair.
-/// Uppercase, non-alphanumeric → `_`; never includes secret material.
-pub fn suggest_credential_ref(provider: &str, account: &str) -> String {
-    let clean = |s: &str| {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-    };
-    format!("env:{}_{}", clean(provider), clean(account))
-}
-
-/// Suggest a binding alias from a candidate (lowercase, slugified).
-pub fn suggest_alias(provider: &str, account_hint: &str) -> String {
-    let slug = account_hint
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string();
-    if slug.is_empty() || slug == provider {
-        provider.to_string()
-    } else {
-        format!("{provider}-{slug}")
-    }
-}
-
-/// Scope fields worth freezing for a provider (mirrors the CLI's guided prompts).
-pub fn scope_fields_for_provider(provider: &str) -> &'static [&'static str] {
-    match provider.to_ascii_lowercase().as_str() {
-        "supabase" => &["project_ref"],
-        "vercel" => &["team_id", "project_ref"],
-        "github" => &["org", "repos"],
-        "aws" | "stripe" | "cloudflare" => &["account_id"],
-        _ => &[],
-    }
-}
-
 /// One wizard-produced binding draft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedBinding {
@@ -685,18 +636,6 @@ mod tests {
         for c in &cands {
             assert!(!c.source.is_empty() && !c.provider.is_empty());
         }
-    }
-
-    #[test]
-    fn suggest_helpers() {
-        assert_eq!(
-            suggest_credential_ref("github", "acme-corp"),
-            "env:GITHUB_ACME_CORP"
-        );
-        assert_eq!(suggest_alias("github", "octocat"), "github-octocat");
-        assert_eq!(suggest_alias("aws", ""), "aws");
-        assert_eq!(scope_fields_for_provider("supabase"), &["project_ref"]);
-        assert!(scope_fields_for_provider("notion").is_empty());
     }
 
     #[test]
