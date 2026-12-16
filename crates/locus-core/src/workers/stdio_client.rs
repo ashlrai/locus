@@ -1,25 +1,43 @@
 //! Minimal MCP client over a child process's stdio.
 //!
-//! Supports NDJSON (one JSON object per line) which most local MCP servers
-//! accept; also tries Content-Length when reading if the first response is
-//! framed that way.
+//! Writes NDJSON (one JSON object per line), which most local MCP servers
+//! accept, and reads either NDJSON or Content-Length framed messages.
+//!
+//! A dedicated reader thread owns the child's stdout and forwards decoded
+//! messages over a channel. That is what makes the handshake deadline real:
+//! a blocking `read_line` on a pipe cannot be interrupted, so a child that is
+//! alive but silent would otherwise hang `locus enter` / `exec` forever.
 
 use crate::error::{LocusError, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Bound on `initialize` / `tools/list`. Tool calls are not bounded here:
+/// upstream operations (deploys, migrations) may legitimately run long.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Largest single message accepted from a child. A hostile or broken
+/// `Content-Length: 99999999999` must fail the call, not abort the process
+/// on allocation.
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// One item from the reader thread: a decoded message, or a read error.
+type Inbound = Result<Value>;
 
 /// Live connection to one upstream MCP server process.
 pub struct McpStdioClient {
     stdin: Mutex<ChildStdin>,
-    stdout: Mutex<BufReader<ChildStdout>>,
+    inbox: Mutex<Receiver<Inbound>>,
     next_id: AtomicU64,
     /// Cached tools from last tools/list: name → schema meta (optional).
     tools: Mutex<Vec<UpstreamTool>>,
     initialized: Mutex<bool>,
+    handshake_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +45,108 @@ pub struct UpstreamTool {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+}
+
+/// Why the reader stopped decoding a message.
+enum ReadError {
+    /// Bad line in an NDJSON stream: report it, the next line may be fine.
+    Recoverable(LocusError),
+    /// Framing is lost or the pipe failed: nothing after this can be trusted.
+    Fatal(LocusError),
+}
+
+/// Read one message. `Ok(None)` is a clean EOF.
+fn read_message(reader: &mut impl BufRead) -> std::result::Result<Option<Value>, ReadError> {
+    use ReadError::{Fatal, Recoverable};
+    let mut first = String::new();
+    loop {
+        first.clear();
+        let n = read_bounded_line(reader, &mut first).map_err(Fatal)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if !first.trim().is_empty() {
+            break;
+        }
+    }
+    if !first
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("content-length:")
+    {
+        return serde_json::from_str(first.trim())
+            .map(Some)
+            .map_err(|e| Recoverable(e.into()));
+    }
+    let mut content_length = None;
+    let mut line = first;
+    loop {
+        let lower = line.trim().to_ascii_lowercase();
+        if let Some(value) = lower.strip_prefix("content-length:") {
+            content_length = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|e| Fatal(LocusError::msg(format!("bad Content-Length: {e}"))))?,
+            );
+        }
+        if lower.is_empty() {
+            break;
+        }
+        line.clear();
+        if read_bounded_line(reader, &mut line).map_err(Fatal)? == 0 {
+            return Err(Fatal(LocusError::msg("mcp EOF in headers")));
+        }
+    }
+    let len = content_length
+        .ok_or_else(|| Fatal(LocusError::msg("Content-Length missing from child")))?;
+    if len > MAX_FRAME_BYTES {
+        return Err(Fatal(LocusError::msg(format!(
+            "mcp frame of {len} bytes exceeds the {MAX_FRAME_BYTES}-byte limit"
+        ))));
+    }
+    let mut buf = vec![0u8; len];
+    reader
+        .read_exact(&mut buf)
+        .map_err(|e| Fatal(LocusError::msg(format!("read body: {e}"))))?;
+    serde_json::from_slice(&buf)
+        .map(Some)
+        .map_err(|e| Recoverable(e.into()))
+}
+
+fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> Result<usize> {
+    let n = reader
+        .take(MAX_FRAME_BYTES as u64 + 1)
+        .read_line(buf)
+        .map_err(|e| LocusError::msg(format!("read mcp: {e}")))?;
+    if buf.len() > MAX_FRAME_BYTES {
+        return Err(LocusError::msg(format!(
+            "mcp line exceeds the {MAX_FRAME_BYTES}-byte limit"
+        )));
+    }
+    Ok(n)
+}
+
+/// Pump decoded messages until EOF, a fatal read error, or the client drops.
+fn pump(stdout: ChildStdout, tx: Sender<Inbound>) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        let item = match read_message(&mut reader) {
+            Ok(Some(msg)) => Ok(msg),
+            Ok(None) => {
+                let _ = tx.send(Err(LocusError::msg("mcp child EOF")));
+                return;
+            }
+            Err(ReadError::Recoverable(e)) => Err(e),
+            Err(ReadError::Fatal(e)) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        if tx.send(item).is_err() {
+            return;
+        }
+    }
 }
 
 impl McpStdioClient {
@@ -40,21 +160,35 @@ impl McpStdioClient {
             .stdout
             .take()
             .ok_or_else(|| LocusError::msg("child missing stdout"))?;
+        let (tx, rx) = mpsc::channel();
+        // Exits on child EOF (the owning ProcessGuard kills the child on
+        // drop) or when this client, and with it the receiver, is dropped.
+        std::thread::Builder::new()
+            .name("locus-mcp-stdio-reader".into())
+            .spawn(move || pump(stdout, tx))
+            .map_err(|e| LocusError::msg(format!("spawn mcp reader: {e}")))?;
         Ok(Self {
             stdin: Mutex::new(stdin),
-            stdout: Mutex::new(BufReader::new(stdout)),
+            inbox: Mutex::new(rx),
             next_id: AtomicU64::new(1),
             tools: Mutex::new(Vec::new()),
             initialized: Mutex::new(false),
+            handshake_timeout: HANDSHAKE_TIMEOUT,
         })
+    }
+
+    #[cfg(test)]
+    fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = timeout;
+        self
     }
 
     fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Write NDJSON request.
-    fn write_request(&self, msg: &Value) -> Result<()> {
+    /// Write one NDJSON message.
+    fn write_message(&self, msg: &Value) -> Result<()> {
         let mut stdin = self
             .stdin
             .lock()
@@ -67,81 +201,49 @@ impl McpStdioClient {
         Ok(())
     }
 
-    /// Read one JSON-RPC response (skip notifications without id).
-    fn read_response(&self, expect_id: u64) -> Result<Value> {
-        let mut stdout = self
-            .stdout
+    /// Answer a server→client request. The client advertises no
+    /// capabilities, so only `ping` (which MCP requires) succeeds.
+    fn answer_server_request(&self, id: &Value, method: &str) -> Result<()> {
+        let reply = if method == "ping" {
+            json!({"jsonrpc": "2.0", "id": id, "result": {}})
+        } else {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {"code": -32601, "message": "method not supported by locus"}
+            })
+        };
+        self.write_message(&reply)
+    }
+
+    /// Wait for the response to `expect_id`, skipping notifications and
+    /// stale responses and answering server requests. A server request may
+    /// reuse our numeric id (ids are per-direction), so anything carrying a
+    /// `method` is never taken as a response.
+    fn read_response(&self, expect_id: u64, timeout: Option<Duration>) -> Result<Value> {
+        let inbox = self
+            .inbox
             .lock()
-            .map_err(|_| LocusError::msg("stdout lock poisoned"))?;
-
-        // Bound reads so a hung child can't block forever in tests
-        // (platform-dependent; we rely on short mock servers).
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-
+            .map_err(|_| LocusError::msg("mcp inbox lock poisoned"))?;
+        let deadline = timeout.map(|t| Instant::now() + t);
         loop {
-            if std::time::Instant::now() > deadline {
-                return Err(LocusError::msg("mcp client read timeout"));
-            }
-
-            let mut first = String::new();
-            let n = stdout
-                .read_line(&mut first)
-                .map_err(|e| LocusError::msg(format!("read mcp: {e}")))?;
-            if n == 0 {
-                return Err(LocusError::msg("mcp child EOF"));
-            }
-            let trimmed = first.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            let msg: Value = if trimmed.to_ascii_lowercase().starts_with("content-length:") {
-                // Content-Length framing
-                let mut content_length = None;
-                let mut line = first;
-                loop {
-                    let lower = line.trim().to_ascii_lowercase();
-                    if lower.starts_with("content-length:") {
-                        content_length = Some(
-                            lower
-                                .trim_start_matches("content-length:")
-                                .trim()
-                                .parse::<usize>()
-                                .map_err(|e| LocusError::msg(e.to_string()))?,
-                        );
-                    }
-                    if line.trim().is_empty() {
-                        break;
-                    }
-                    line.clear();
-                    let n = stdout
-                        .read_line(&mut line)
-                        .map_err(|e| LocusError::msg(format!("read header: {e}")))?;
-                    if n == 0 {
-                        return Err(LocusError::msg("mcp EOF in headers"));
-                    }
-                }
-                let len = content_length
-                    .ok_or_else(|| LocusError::msg("Content-Length missing from child"))?;
-                let mut buf = vec![0u8; len];
-                stdout
-                    .read_exact(&mut buf)
-                    .map_err(|e| LocusError::msg(format!("read body: {e}")))?;
-                serde_json::from_slice(&buf)?
-            } else {
-                serde_json::from_str(trimmed)?
+            let received = match deadline {
+                Some(deadline) => inbox
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|e| match e {
+                        RecvTimeoutError::Timeout => LocusError::msg("mcp client read timeout"),
+                        RecvTimeoutError::Disconnected => LocusError::msg("mcp child EOF"),
+                    }),
+                None => inbox.recv().map_err(|_| LocusError::msg("mcp child EOF")),
             };
-
-            // Skip notifications (no id)
-            if msg.get("id").is_none() {
+            let msg = received??;
+            if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                if let Some(id) = msg.get("id") {
+                    self.answer_server_request(id, method)?;
+                }
                 continue;
             }
-            let id = msg
-                .get("id")
-                .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i as u64)))
-                .unwrap_or(0);
-            if id != expect_id {
-                // Unexpected id — keep reading (or error if strict)
+            if msg.get("id").and_then(Value::as_u64) != Some(expect_id) {
                 continue;
             }
             if let Some(err) = msg.get("error") {
@@ -151,20 +253,20 @@ impl McpStdioClient {
         }
     }
 
-    fn request(&self, method: &str, params: Value) -> Result<Value> {
+    fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Result<Value> {
         let id = self.next_id();
-        let msg = json!({
+        self.write_message(&json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
-        });
-        self.write_request(&msg)?;
-        self.read_response(id)
+        }))?;
+        self.read_response(id, timeout)
     }
 
     /// Initialize handshake + tools/list cache.
     pub fn handshake(&self) -> Result<Vec<UpstreamTool>> {
+        let timeout = Some(self.handshake_timeout);
         let mut initialized = self
             .initialized
             .lock()
@@ -177,9 +279,10 @@ impl McpStdioClient {
                     "capabilities": {},
                     "clientInfo": { "name": "locus-worker", "version": env!("CARGO_PKG_VERSION") }
                 }),
+                timeout,
             )?;
             // notifications/initialized (no response expected)
-            let _ = self.write_request(&json!({
+            let _ = self.write_message(&json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/initialized",
                 "params": {}
@@ -188,35 +291,28 @@ impl McpStdioClient {
         }
         drop(initialized);
 
-        let result = self.request("tools/list", json!({}))?;
-        let tools_arr = result
+        let result = self.request("tools/list", json!({}), timeout)?;
+        let tools: Vec<UpstreamTool> = result
             .get("tools")
-            .and_then(|t| t.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut tools = Vec::new();
-        for t in tools_arr {
-            let name = t
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("")
-                .to_string();
-            if name.is_empty() {
-                continue;
-            }
-            tools.push(UpstreamTool {
-                name,
-                description: t
-                    .get("description")
-                    .and_then(|d| d.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                input_schema: t
-                    .get("inputSchema")
-                    .cloned()
-                    .unwrap_or(json!({"type": "object"})),
-            });
-        }
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+                (!name.is_empty()).then(|| UpstreamTool {
+                    name: name.to_string(),
+                    description: t
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    input_schema: t
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or(json!({"type": "object"})),
+                })
+            })
+            .collect();
         *self
             .tools
             .lock()
@@ -254,6 +350,7 @@ impl McpStdioClient {
                 "name": name,
                 "arguments": arguments,
             }),
+            None,
         )
     }
 }
@@ -265,62 +362,226 @@ pub fn client_key(session_id: &str, provider: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workers::ProcessGuard;
     use std::process::{Command, Stdio};
 
-    /// Tiny NDJSON MCP mock via python (or skip if no python).
-    fn mock_server_cmd() -> Command {
-        let script = r#"
-import sys, json
+    /// Scripted MCP server. `MODE` selects a misbehaviour; the default path
+    /// is a well-behaved NDJSON server with one `echo` tool.
+    const MOCK: &str = r#"
+import sys, json, time
+MODE = sys.argv[1]
+lists = 0
 def send(o):
-    sys.stdout.write(json.dumps(o) + "\n")
+    body = json.dumps(o)
+    if MODE == "framed":
+        sys.stdout.write("Content-Length: %d\r\n\r\n%s" % (len(body.encode()), body))
+    else:
+        sys.stdout.write(body + "\n")
     sys.stdout.flush()
-for line in sys.stdin:
-    line=line.strip()
-    if not line: continue
-    msg=json.loads(line)
-    mid=msg.get("id")
-    method=msg.get("method","")
+def recv():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    return json.loads(line)
+while True:
+    msg = recv()
+    mid = msg.get("id")
+    method = msg.get("method", "")
     if mid is None:
         continue
-    if method=="initialize":
-        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock","version":"0"}}})
-    elif method=="tools/list":
-        send({"jsonrpc":"2.0","id":mid,"result":{"tools":[{"name":"echo","description":"echo","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]}})
-    elif method=="tools/call":
-        args=msg.get("params",{}).get("arguments",{})
-        send({"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":args.get("text","")}],"isError":False}})
+    if method == "initialize":
+        if MODE == "hang":
+            time.sleep(60)
+        if MODE == "eof":
+            sys.exit(0)
+        if MODE == "huge":
+            sys.stdout.write("Content-Length: 99999999999\r\n\r\n{}")
+            sys.stdout.flush()
+            time.sleep(60)
+        if MODE == "server_requests":
+            # Our request ids and the server's are independent: reuse id 1.
+            send({"jsonrpc": "2.0", "id": mid, "method": "ping"})
+            pong = recv()
+            send({"jsonrpc": "2.0", "id": "srv-2", "method": "roots/list"})
+            refused = recv()
+            ok = ("method" not in pong and pong.get("id") == mid and pong.get("result") == {}
+                  and refused.get("id") == "srv-2" and refused["error"]["code"] == -32601)
+            MODE = "answered" if ok else "unanswered"
+        if MODE == "chatty":
+            sys.stdout.write("\n")
+            send({"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info"}})
+            send({"jsonrpc": "2.0", "id": 999, "result": {"stale": True}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock", "version": "0"}}})
+    elif method == "tools/list":
+        lists += 1
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "echo", "description": "echo %s %d" % (MODE, lists), "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            {"name": "", "description": "nameless tools are dropped"},
+            {"name": "bare"},
+        ]}})
+    elif method == "tools/call":
+        if MODE == "garbage":
+            MODE = "garbage_sent"
+            sys.stdout.write("not json, a stray log line\n")
+            sys.stdout.flush()
+        args = msg.get("params", {}).get("arguments", {})
+        if msg["params"]["name"] == "fail":
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "upstream said no"}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": args.get("text", "")}], "isError": False}})
     else:
-        send({"jsonrpc":"2.0","id":mid,"error":{"code":-32601,"message":method}})
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": method}})
 "#;
-        let mut cmd = Command::new("python3");
-        cmd.arg("-u")
-            .arg("-c")
-            .arg(script)
+
+    /// Spawn the mock, or `None` when python3 is unavailable.
+    fn spawn(mode: &str) -> Option<(ProcessGuard, McpStdioClient)> {
+        let child = Command::new("python3")
+            .args(["-u", "-c", MOCK, mode])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        cmd
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut guard = ProcessGuard::new(child);
+        let client = McpStdioClient::from_child(guard.child_mut()).unwrap();
+        Some((guard, client))
+    }
+
+    fn echo(client: &McpStdioClient, text: &str) -> Result<String> {
+        let result = client.call_tool("echo", &json!({ "text": text }))?;
+        Ok(result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    fn names(tools: &[UpstreamTool]) -> Vec<&str> {
+        tools.iter().map(|t| t.name.as_str()).collect()
     }
 
     #[test]
-    fn handshake_list_and_call() {
-        let mut cmd = mock_server_cmd();
-        let child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(_) => return, // no python3
+    fn handshake_lists_named_tools_and_calls_them() {
+        let Some((_child, client)) = spawn("plain") else {
+            return;
         };
-        let mut child = super::super::ProcessGuard::new(child);
-        let client = McpStdioClient::from_child(child.child_mut()).unwrap();
         let tools = client.handshake().unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].name, "echo");
-        let result = client
-            .call_tool("echo", &json!({"text": "hello-locus"}))
-            .unwrap();
-        let text = result
-            .pointer("/content/0/text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        assert_eq!(text, "hello-locus");
+        assert_eq!(names(&tools), ["echo", "bare"]);
+        assert_eq!(tools[0].description, "echo plain 1");
+        assert_eq!(
+            tools[0].input_schema["properties"]["text"]["type"],
+            "string"
+        );
+        // A tool without inputSchema still gets a valid object schema.
+        assert_eq!(tools[1].input_schema, json!({"type": "object"}));
+        assert_eq!(tools[1].description, "");
+        assert_eq!(echo(&client, "hello-locus").unwrap(), "hello-locus");
+    }
+
+    #[test]
+    fn call_tool_handshakes_on_first_use() {
+        let Some((_child, client)) = spawn("plain") else {
+            return;
+        };
+        assert_eq!(echo(&client, "first").unwrap(), "first");
+        // Handshake populated the cache; it is served without a new list.
+        let cached = client.list_tools_cached().unwrap();
+        assert_eq!(cached[0].description, "echo plain 1");
+        assert_eq!(
+            client.list_tools_cached().unwrap()[0].description,
+            "echo plain 1"
+        );
+        // An explicit handshake refreshes without re-initializing.
+        assert_eq!(client.handshake().unwrap()[0].description, "echo plain 2");
+    }
+
+    #[test]
+    fn content_length_framed_servers_are_understood() {
+        let Some((_child, client)) = spawn("framed") else {
+            return;
+        };
+        assert_eq!(names(&client.handshake().unwrap()), ["echo", "bare"]);
+        assert_eq!(echo(&client, "framed ü").unwrap(), "framed ü");
+    }
+
+    #[test]
+    fn notifications_blank_lines_and_stale_ids_are_skipped() {
+        let Some((_child, client)) = spawn("chatty") else {
+            return;
+        };
+        assert_eq!(names(&client.handshake().unwrap()), ["echo", "bare"]);
+        assert_eq!(echo(&client, "after noise").unwrap(), "after noise");
+    }
+
+    #[test]
+    fn upstream_errors_fail_only_that_call() {
+        let Some((_child, client)) = spawn("plain") else {
+            return;
+        };
+        let err = client
+            .call_tool("fail", &json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("upstream mcp error"), "{err}");
+        assert!(err.contains("upstream said no"), "{err}");
+        assert_eq!(echo(&client, "still alive").unwrap(), "still alive");
+    }
+
+    #[test]
+    fn a_stray_stdout_line_fails_one_call_not_the_connection() {
+        let Some((_child, client)) = spawn("garbage") else {
+            return;
+        };
+        client.handshake().unwrap();
+        let err = echo(&client, "one").unwrap_err().to_string();
+        assert!(!err.contains("EOF"), "{err}");
+        // The late real response to "one" is skipped as stale; ids still match.
+        assert_eq!(echo(&client, "two").unwrap(), "two");
+    }
+
+    #[test]
+    fn server_requests_are_answered_not_mistaken_for_responses() {
+        let Some((_child, client)) = spawn("server_requests") else {
+            return;
+        };
+        let tools = client.handshake().unwrap();
+        assert_eq!(tools[0].description, "echo answered 1");
+    }
+
+    #[test]
+    fn child_exit_is_an_error_and_stays_one() {
+        let Some((_child, client)) = spawn("eof") else {
+            return;
+        };
+        let err = client.handshake().unwrap_err().to_string();
+        assert!(err.contains("EOF"), "{err}");
+        // Later calls fail fast too (EOF or broken pipe), never hang.
+        assert!(client.call_tool("echo", &json!({})).is_err());
+    }
+
+    #[test]
+    fn silent_child_times_out_instead_of_hanging() {
+        let Some((_child, client)) = spawn("hang") else {
+            return;
+        };
+        let client = client.with_handshake_timeout(Duration::from_millis(300));
+        let started = Instant::now();
+        let err = client.handshake().unwrap_err().to_string();
+        assert!(err.contains("timeout"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn oversized_frame_is_refused_without_allocating_it() {
+        let Some((_child, client)) = spawn("huge") else {
+            return;
+        };
+        let err = client.handshake().unwrap_err().to_string();
+        assert!(err.contains("exceeds"), "{err}");
+    }
+
+    #[test]
+    fn client_key_is_session_then_provider() {
+        assert_eq!(client_key("ses_1", "github"), "ses_1:github");
     }
 }

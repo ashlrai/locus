@@ -104,3 +104,64 @@ fn failed_handshake_kills_and_reaps_worker() {
         .unwrap();
     assert_reaped(pid);
 }
+
+fn ensure_error(
+    backend: &McpStdioBackend,
+    home: &tempfile::TempDir,
+    session: &Session,
+    binding: &Binding,
+) -> String {
+    backend
+        .ensure(session, binding, &binding.providers[0], home.path())
+        .unwrap_err()
+        .to_string()
+}
+
+/// A worker that starts but never speaks MCP used to block `ensure` forever
+/// (the read deadline was only checked between lines). It must now fail the
+/// handshake with a timeout and leave no process behind.
+#[test]
+fn silent_worker_times_out_instead_of_hanging() {
+    let (home, session, binding, backend) =
+        backend_fixture("echo $$ > worker.pid; exec /bin/sleep 60");
+    let started = std::time::Instant::now();
+    let err = ensure_error(&backend, &home, &session, &binding);
+    assert!(err.contains("mcp handshake failed for github"), "{err}");
+    assert!(err.contains("timeout"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    let pid = std::fs::read_to_string(home.path().join("worker.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_reaped(pid);
+}
+
+#[test]
+fn worker_exiting_before_handshake_reports_eof() {
+    let (home, session, binding, backend) = backend_fixture("exit 0");
+    let err = ensure_error(&backend, &home, &session, &binding);
+    assert!(err.contains("mcp handshake failed for github"), "{err}");
+    assert!(err.contains("EOF"), "{err}");
+}
+
+#[test]
+fn missing_or_empty_upstream_command_fails_before_launch() {
+    let (home, session, binding, _) = backend_fixture("exit 0");
+    let missing = McpStdioBackend::new(McpStdioConfig {
+        command: "/nonexistent/locus-upstream-fixture".into(),
+        spawn: true,
+        ..Default::default()
+    });
+    let err = ensure_error(&missing, &home, &session, &binding);
+    assert!(
+        err.contains("failed to spawn mcp_stdio worker `/nonexistent/locus-upstream-fixture`"),
+        "{err}"
+    );
+    let empty = McpStdioBackend::new(McpStdioConfig {
+        spawn: true,
+        ..Default::default()
+    });
+    let err = ensure_error(&empty, &home, &session, &binding);
+    assert!(err.contains("command is empty"), "{err}");
+}

@@ -7,7 +7,7 @@ Locus routes provider tools through a **worker** scoped to the active Binding ×
 | Backend | Behavior |
 |---------|----------|
 | **Synthetic** (default) | In-process adapter tools (`supabase.scope`, freeze, policy). No child process. |
-| **MCP stdio** | Spawns an upstream MCP server with isolated env, handshakes (`initialize` → `tools/list`), fans out `tools/call` over NDJSON JSON-RPC. |
+| **MCP stdio** | Spawns an upstream MCP server with isolated env, handshakes (`initialize` → `tools/list`, bounded at 10s so a silent child fails instead of hanging), fans out `tools/call` over NDJSON JSON-RPC (replies may be NDJSON or Content-Length framed, max 64 MiB per message). Server pings are answered; other server requests get `-32601`. |
 | **Composite** | Per-provider routing from binding TOML: `upstream` ⇒ MCP stdio (`spawn=true`); else synthetic. |
 
 ## Isolation for MCP children
