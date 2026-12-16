@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus --ashlr-handshake` now lists every fixed path a command can write in
+  `edits`. It left out the project `.cursor/mcp.json`, `.gemini/settings.json`
+  and `.locus/AGENT.md` that `locus agent setup --apply` writes, and the
+  `~/.claude.json` that `locus pin --rewrite-configs` can rewrite. A unit test
+  now holds the list to the paths those commands use.
+- `locus onboard --detect-only` prints `no ambient identity detected` and what
+  it checked when it finds nothing. It used to print nothing and exit 0.
+  `--json` output is unchanged.
+- README "Get started" and "For agents" match the output: step 4 also prints an
+  `exec as personal` line, and a failing `--json` command prints its
+  `locus.error.v1` object on stderr and, unless it already printed a report,
+  on stdout.
 - `locus doctor` does less work per run and no longer writes to
   `$LOCUS_HOME/approvals`. It ran the drift check twice (two broker round
   trips), created and removed a `.locus_write_probe` file to test the

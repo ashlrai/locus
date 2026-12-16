@@ -482,7 +482,8 @@ pub enum ClientMcpConfig {
 /// config (`generic`, or an unknown name).
 ///
 /// Claude's user scope (`~/.claude.json`) is CLI-managed and never written by
-/// Locus, so it is not listed here; the probe reads it separately.
+/// setup, so it is not listed here; the probe reads it separately. Only the
+/// opt-in `locus pin --rewrite-configs` edits an existing entry in that file.
 pub fn client_mcp_config(
     client: &str,
     project_dir: &Path,
@@ -515,7 +516,7 @@ pub fn client_mcp_config(
 ///   add --scope user` manages), **or** local-scope `~/.claude.json` →
 ///   `projects.<cwd>.mcpServers.locus` (what `claude mcp add` writes by
 ///   default) for the current project dir. The probe only reads
-///   `~/.claude.json`; Locus never writes it. `claude_scope` reports which
+///   `~/.claude.json`; setup never writes it. `claude_scope` reports which
 ///   scope matched (`both` when more than one).
 /// - Cursor: project `.cursor/mcp.json` or `~/.cursor/mcp.json`
 /// - Codex: `~/.codex/config.toml` → `[mcp_servers.locus]`
@@ -541,7 +542,7 @@ pub fn probe_mcp_registered_with_grok(
     // top-level mcpServers — same JSON shape), and local scope (the default
     // `claude mcp add` target: ~/.claude.json `projects.<cwd>.mcpServers`
     // for the CURRENT project dir). Read-only probe: ~/.claude.json is
-    // owned by Claude Code and Locus never writes it.
+    // owned by Claude Code and setup never writes it.
     let registered = |client: &str| {
         client_mcp_config(client, project_dir, user_home).is_some_and(|config| match config {
             ClientMcpConfig::Json { project, user } => {

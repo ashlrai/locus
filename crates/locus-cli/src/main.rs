@@ -5894,6 +5894,9 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
         }
     }
     if detect_only {
+        if candidates.is_empty() && !json {
+            println!("no ambient identity detected (checked gh, AWS profiles, provider env vars, ~/.ashlr/config.json, .mcp.json); add bindings with `locus onboard` or `locus binding add`");
+        }
         return Ok(());
     }
     require_local_control_boundary("locus onboard")?;

@@ -16,7 +16,7 @@
   "protocols": { "ashlr.handshake": 1, "phantom.agent.preflight": 1 },
   "capabilities": ["workspace-identity-pinning", "credential-bindings", "phm-references", "mcp-server", "agent-setup", "agent-preflight", "doctor-json", "doctor-fix"],
   "health": { "status": "ok", "checks": [{ "id": "locus-home", "status": "ok" }, { "id": "phantom-on-path", "status": "absent" }] },
-  "edits": ["~/.locus/", ".locus.toml", ".mcp.json", "~/.cursor/mcp.json", "~/.codex/config.toml", "~/.grok/config.toml", "~/.gemini/settings.json"],
+  "edits": ["~/.locus/", ".locus.toml", ".locus/AGENT.md", ".mcp.json", ".cursor/mcp.json", ".gemini/settings.json", "~/.cursor/mcp.json", "~/.gemini/settings.json", "~/.codex/config.toml", "~/.grok/config.toml", "~/.claude.json"],
   "receipts": []
 }
 ```
@@ -34,6 +34,8 @@ Locus answers before parsing arguments or opening `$LOCUS_HOME`, so the probe ne
 The flag is recognized anywhere on the command line and other arguments are ignored, so `locus --ashlr-handshake --json` gives the same output.
 
 Locus reports two checks. `locus-home` is `ok` when the `$LOCUS_HOME` directory (default `~/.locus`) exists. Otherwise it is `missing` and `health.status` is `degraded`; run `locus quickstart` or `locus init` to create it. `phantom-on-path` is `ok` when a `phantom` executable is on `PATH` and `absent` otherwise, and it never changes `health.status`. Locus never reports `unknown`.
+
+Locus lists every fixed path a command can write. `locus setup` and `locus agent setup --apply` write the project files (`.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, `.locus/AGENT.md`), `~/.codex/config.toml` and `~/.grok/config.toml`, and merge into `~/.cursor/mcp.json` or `~/.gemini/settings.json` only when that file already exists. `~/.claude.json` is touched only by the opt-in `locus pin --rewrite-configs`, which leaves a timestamped `.bak` copy beside each file it rewrites. A unit test in `crates/locus-cli/src/handshake.rs` holds the list to the paths those commands use.
 
 `crates/locus-cli/tests/handshake_conformance.rs` checks the output against a vendored copy of the shared JSON contract (`crates/locus-cli/tests/contract/ashlr-handshake.v1.json`). The canonical copy lives in ashlr-stack, and the vendored copy is pinned by its SHA-256, so the test needs no network. To change the contract, re-vendor it from ashlr-stack and update the pin.
 
