@@ -245,7 +245,11 @@ pub fn resolve(cred: &CredentialRef) -> Result<Zeroizing<String>> {
         }
         CredentialRef::Test { value } => {
             if !cfg!(test) {
-                return Err(LocusError::msg("credential source unsupported"));
+                return Err(LocusError::msg(
+                    "credential source unsupported: `test:` references are for unit tests and are \
+                     refused by this binary; use an `env:VAR` reference instead \
+                     (`locus binding add <alias> --credential-ref env:VAR ...`)",
+                ));
             }
             Ok(Zeroizing::new(value.clone()))
         }

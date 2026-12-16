@@ -4551,8 +4551,13 @@ fn cmd_exec(
             } else if !exact_session_selected() {
                 return Err(e).context("verify selected session authority");
             }
-            return Err(wedged_session_recovery(anyhow::Error::new(e)))
-                .context("need active pin for exec");
+            let recovery = wedged_session_recovery(anyhow::Error::new(e));
+            // A plain "no pin" already says what to do; only prefix the other
+            // refusals, which would otherwise read as a bare seal/broker error.
+            return Err(match recovery.downcast_ref::<locus_core::LocusError>() {
+                Some(locus_core::LocusError::NotPinned) => recovery,
+                _ => recovery.context("need active pin for exec"),
+            });
         }
     };
     trace.mark("pin_seal_broker");
@@ -5309,11 +5314,7 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
     if explicit {
         validate_explicit_mcp_bin(&bin)?;
     } else if bare && locus_core::find_on_path(&bin).is_none() {
-        bail!(
-            "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
-             install both binaries with `cargo install --locked --path crates/locus-cli` \
-             (or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`"
-        );
+        bail!("{}", MCP_BIN_MISSING_MSG);
     }
 
     let mut child = Command::new(&bin);
@@ -5763,9 +5764,7 @@ fn cmd_adapter_index(sub: AdapterIndexCmd, json: bool) -> Result<()> {
                 .iter()
                 .any(|source| source.name == name || source.url == url)
             {
-                bail!(
-                    "index name or URL is already registered; see `locus adapter registry index list`, or replace it with `locus adapter registry index remove <name>` then add it again"
-                );
+                bail!(plans::INDEX_DUPLICATE_MSG);
             }
             sources.push(locus_core::marketplace::IndexSource { name, url });
             locus_core::marketplace::save_index_sources(s.home(), &sources)?;
@@ -5909,10 +5908,7 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
             .exists()
         {
             if s.load_binding(&binding.alias)? != binding {
-                bail!(
-                    "binding `{}` already exists and differs from the saved plan; refusing to overwrite. Compare with `locus binding show {}`, then remove it with `locus binding rm {} --yes` or discard the plan with `locus onboard --reset`",
-                    binding.alias, binding.alias, binding.alias
-                );
+                bail!("{}", plans::binding_differs_msg(&binding.alias));
             }
         } else {
             s.save_binding(&binding)?;
@@ -9860,6 +9856,12 @@ fn stdio_server_entry_toml(bin: &str, client: &str) -> String {
 /// fell back to the bare name `locus-mcp` (no explicit `--mcp-bin`, no
 /// sibling binary next to the CLI) — GUI clients with a minimal PATH may
 /// fail to launch that.
+/// Shared by `locus mcp` and `locus swarm serve`.
+const MCP_BIN_MISSING_MSG: &str =
+    "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
+install both binaries with `cargo install --locked --path crates/locus-cli` \
+(or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`";
+
 fn resolve_mcp_bin_with_fallback(mcp_bin: Option<String>) -> (String, bool) {
     if let Some(p) = mcp_bin {
         return (p, false);

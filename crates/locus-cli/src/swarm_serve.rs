@@ -30,7 +30,7 @@ pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> 
     if explicit {
         super::validate_explicit_mcp_bin(&bin)?;
     } else if bare && locus_core::find_on_path(&bin).is_none() {
-        bail!("locus-mcp not found; install the matching locus-mcp binary");
+        bail!("{}", super::MCP_BIN_MISSING_MSG);
     }
     let mut child = Command::new(&bin);
     child

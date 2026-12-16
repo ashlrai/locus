@@ -252,6 +252,15 @@ pub(super) fn plan_leave(force: bool, json: bool) -> Result<()> {
     plan.needs_control().emit(json)
 }
 
+/// Refusal text for an onboarding plan whose binding already exists with different content.
+pub(super) fn binding_differs_msg(alias: &str) -> String {
+    format!(
+        "binding `{alias}` already exists and differs from the saved plan; refusing to overwrite. Compare with `locus binding show {alias}`, then remove it with `locus binding rm {alias} --yes` or discard the plan with `locus onboard --reset`"
+    )
+}
+
+pub(super) const INDEX_DUPLICATE_MSG: &str = "index name or URL is already registered; see `locus adapter registry index list`, or replace it with `locus adapter registry index remove <name>` then add it again";
+
 /// `--dry-run` for `locus renew`.
 pub(super) fn plan_renew(json: bool) -> Result<()> {
     let s = dry_run::existing_store()?;
@@ -259,7 +268,7 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
     let mut plan = dry_run::Plan::new("locus renew");
     // Mirror the real command's local refusals (no broker, no capability).
     if std::env::var("LOCUS_SESSION_ID").is_ok_and(|v| !v.trim().is_empty()) {
-        bail!("locus renew only renews the active.json pin; unset LOCUS_SESSION_ID");
+        bail!("{}", locus_core::store::RENEW_EXPLICIT_SESSION_MSG);
     }
     match s.active_pin_session() {
         Ok(Some(cur)) => {
@@ -563,7 +572,7 @@ pub(super) fn plan_onboard(detect_only: bool, reset: bool, json: bool) -> Result
                 Some(format!("binding {}", binding.alias)),
             );
         } else if s.load_binding(&binding.alias)? != binding {
-            bail!("existing binding differs from plan; refusing overwrite");
+            bail!("{}", binding_differs_msg(&binding.alias));
         }
     }
     if !saved.bindings.is_empty() {
@@ -629,9 +638,7 @@ pub(super) fn plan_adapter(sub: AdapterCmd, json: bool) -> Result<()> {
         }
         AdapterCmd::Trust(AdapterTrustCmd::Add { id, ed25519_pub }) => {
             let id = id.trim().to_string();
-            if id.is_empty() || id.contains([':', ',', ';']) {
-                bail!("trust key id must be non-empty and must not contain ':', ',', or ';'");
-            }
+            locus_core::validate_trust_key_id(&id)?;
             locus_core::RegistryTrustKey::ed25519_public(&id, ed25519_pub.trim())
                 .ed25519_verifying_key()
                 .with_context(|| format!("add trust key `{id}`"))?;
@@ -668,7 +675,7 @@ pub(super) fn plan_adapter(sub: AdapterCmd, json: bool) -> Result<()> {
                         .iter()
                         .any(|src| src.url == url || name.as_deref() == Some(src.name.as_str()))
                     {
-                        bail!("index name or URL is already registered");
+                        bail!("{}", INDEX_DUPLICATE_MSG);
                     }
                     let detail = match name.as_deref() {
                         Some(n) => format!("add index source {n}"),

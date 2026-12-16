@@ -81,9 +81,9 @@ pub use adapter_trust::{
     adapter_trust_dir, adapter_trust_keys_path, add_ed25519_trust_key, add_trust_key,
     list_trust_keys_file, list_trust_keys_with_origin, load_merged_trust_keys,
     load_merged_trust_keys_default, load_trust_keys_file, merge_trust_keys, parse_trust_keys_file,
-    save_trust_keys_file, AdapterTrustKeyFileEntry, AdapterTrustKeysFile, TrustKeyAddResult,
-    TrustKeyListing, TrustKeyOrigin, ADAPTER_TRUST_DIR_NAME, ADAPTER_TRUST_KEYS_FILE_NAME,
-    ADAPTER_TRUST_KEYS_VERSION,
+    save_trust_keys_file, validate_trust_key_id, AdapterTrustKeyFileEntry, AdapterTrustKeysFile,
+    TrustKeyAddResult, TrustKeyListing, TrustKeyOrigin, ADAPTER_TRUST_DIR_NAME,
+    ADAPTER_TRUST_KEYS_FILE_NAME, ADAPTER_TRUST_KEYS_VERSION,
 };
 pub use adapters::{
     call_tool, call_tool_gated, control_tools, enforce_policy, known_providers, tools_for_binding,

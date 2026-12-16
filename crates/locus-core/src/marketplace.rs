@@ -383,10 +383,12 @@ pub fn fetch_url(raw: &str) -> Result<String> {
     let response = agent
         .get(parsed.as_str())
         .call()
-        .map_err(|_| LocusError::msg("marketplace fetch failed"))?;
+        .map_err(|_| LocusError::msg(
+            "marketplace fetch failed: the URL did not answer over HTTPS in 20s; check the address and your network, then retry (see configured sources with `locus adapter registry index list`)",
+        ))?;
     if !(200..300).contains(&response.status()) {
         return Err(LocusError::msg(
-            "marketplace redirects or non-success responses are refused",
+            "marketplace redirects or non-success responses are refused: the URL must answer 2xx directly; use the final https address (see `locus adapter registry index list`)",
         ));
     }
     let mut bytes = Vec::new();
@@ -405,9 +407,13 @@ pub fn fetch_url(raw: &str) -> Result<String> {
 pub fn fetch_index(url: &str) -> Result<CommunityIndex> {
     let body = fetch_url(url)?;
     let index: CommunityIndex =
-        serde_json::from_str(&body).map_err(|_| LocusError::msg("invalid community index JSON"))?;
+        serde_json::from_str(&body).map_err(|_| LocusError::msg(
+            "invalid community index JSON: that URL is not a Locus community index; check it with `locus adapter registry index list`, or remove it with `locus adapter registry index remove <name>`",
+        ))?;
     if index.version != 1 {
-        return Err(LocusError::msg("unsupported community index schema"));
+        return Err(LocusError::msg(
+            "unsupported community index schema: this locus reads `version = 1` indexes; update locus, or ask the index owner to republish it",
+        ));
     }
     Ok(index)
 }
