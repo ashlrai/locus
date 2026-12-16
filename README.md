@@ -18,7 +18,7 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [Star](#star-locus)
 
 <!-- fresh:begin badge -->
-[![Release 0.7.0](https://img.shields.io/badge/release-v0.7.0-blue?style=for-the-badge&labelColor=0b0b14)](https://github.com/ashlrai/locus/releases/tag/v0.7.0)
+[![Latest GitHub release](https://img.shields.io/github/v/release/ashlrai/locus?style=for-the-badge&labelColor=0b0b14)](https://github.com/ashlrai/locus/releases/latest)
 <!-- fresh:end -->
 [![CI](https://img.shields.io/github/actions/workflow/status/ashlrai/locus/ci.yml?style=for-the-badge&label=CI&logo=github&labelColor=0b0b14)](https://github.com/ashlrai/locus/actions/workflows/ci.yml)
 [![npm: locus-cli](https://img.shields.io/npm/v/locus-cli?style=for-the-badge&logo=npm&label=locus-cli&labelColor=0b0b14)](https://www.npmjs.com/package/locus-cli)
@@ -29,9 +29,9 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [![Discord: The Dev Shack](https://img.shields.io/badge/discord-The%20Dev%20Shack-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=0b0b14)](https://discord.gg/jBQrSU6XeD)
 
 <!-- fresh:begin release -->
-Latest release: [v0.7.0](https://github.com/ashlrai/locus/releases/tag/v0.7.0) (2026-11-06).
+Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-SIEM NDJSON audit export, safer npm wrapper upgrades, idempotent `binding add`, and hardened workspace autopin writes.
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 ## Get started
@@ -64,7 +64,7 @@ What you should see:
 
 - **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict. A `phantom_missing` WARN is expected unless you use Phantom Secrets.
 - **Step 3:** a session ID and an expiry time.
-- **Step 4:** a line that starts with the pinned alias and `tenant=personal`, then the providers, then `ok`.
+- **Step 4:** a line with the pinned alias and `tenant=personal`, then the providers, then an `exec as personal` line and `ok`.
 - **Step 5:** `pin_mismatch: expected binding 'acme' but 'personal' is pinned; nothing was run.` and exit code 1.
 
 ### Details
@@ -99,7 +99,7 @@ On npm 11, allow the install scripts or the release binary is not linked until a
 
 Homebrew and Cargo are in [Install options](#install-options). npm tracks the latest release. The Homebrew tap can lag behind it, so check `locus --version` after `brew install`.
 
-Read state as JSON. The first key is `schema`. Failures on stderr use `locus.error.v1`. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
+Read state as JSON. The first key is `schema`. A failing command prints a `locus.error.v1` object on stderr, and on stdout too unless it already printed a report. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
 
 ```bash
 locus whoami --json
@@ -118,15 +118,16 @@ include a binding alias in its human recovery hint. These commands always emit
 JSON; a successful observation can still report an unhealthy or blocked pin.
 Gate on `session_ok` or `exec_ready`, respectively. See the
 [fleet observation contract](./docs/agent-contract.md#fleet-observations).
-`fleet-outcomes` was added in 0.7.2 and is absent from the published 0.7.0
-packages; check `locus --version` and `locus --help` on the installed binary.
+`fleet-outcomes` was added in 0.7.2; check `locus --version` and `locus --help`
+on the installed binary.
 
-Print the MCP entries without writing a client config:
+Print the MCP entries without writing a client config. For a known client, add `--print` to `locus setup --client <name>`. For any other stdio MCP client, run `locus setup --client generic` and paste the printed block into that client's MCP settings.
 
 ```bash
 locus setup --client claude --print
 locus setup --client cursor --print
 locus setup --client codex --print
+locus setup --client generic
 ```
 
 Those entries launch `locus-mcp` and serve control tools only. For the pinned binding's provider tools, paste the supervised server below. Launch the client from the shell that ran `locus hook` and `locus enter`. Restart the client after a re-pin. Agents cannot pin. Ask a person.
@@ -276,9 +277,9 @@ If a pin kept an agent on the right account, star the repo so the next person ca
 
 ## Install options
 
-Homebrew, npm, and Cargo are the current installation options. npm tracks the
-latest release; the Homebrew tap can lag behind it, so check `locus --version`
-after `brew install`.
+The shell installer, Homebrew, npm, and Cargo are the installation options. The
+shell installer and npm track the latest release; the Homebrew tap can lag
+behind it, so check `locus --version` after `brew install`.
 Since v0.6.1 the npm wrappers fail closed if a release checksum sidecar is missing,
 unparseable, unreachable or mismatched; a checksum failure does not fall back
 to Cargo. Earlier v0.6.0 wrappers could install without verification on a
@@ -316,11 +317,11 @@ curl -fsSL https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
 
-The shell installer supports Linux x86_64. On Linux arm64, use npm or Cargo.
+The shell installer supports Linux x86_64 with glibc. On Linux arm64, use npm or Cargo.
 
 ### Windows
 
-Releases built after the Windows archive landed on `main` publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. The published 0.7.0 packages predate it. The wrapper also looks for `locus-aarch64-pc-windows-msvc.zip` (arm64), which is not published. When the zip for your architecture is absent, the first run builds from source with Cargo.
+Releases built after the Windows archive landed on `main` publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. v0.7.2 is the first release with it. The wrapper also looks for `locus-aarch64-pc-windows-msvc.zip` (arm64), which is not published. When the zip for your architecture is absent, the first run builds from source with Cargo.
 
 ```powershell
 irm https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.ps1 | iex
@@ -332,26 +333,17 @@ The same npm command is what that script runs:
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
 
-### Proposed shell installer
+### Shell installer
 
-[Issue #169](https://github.com/ashlrai/locus/issues/169) proposes a
-one-command installation path for machines without npm or Rust. The repository
-contains an [installer implementation](./scripts/install.sh), but this proposal
-does not establish that a published one-command installation path or matching
-assets are available for every release. Use the current options above or the
-source install below in the meantime.
-
-The intended installer selects a platform-specific `locus-<target>.tar.gz`
-release archive and its required `.sha256` sidecar, verifies the archive, and
-installs both `locus` and `locus-mcp`. Missing or mismatched checksums must stop
-installation before binaries are replaced; checksums detect corruption but are
-not publisher signatures. The implementation targets macOS Apple Silicon and
-Intel, and Linux x86_64 with glibc. On unsupported platforms, including Linux
-ARM, try a source install. It requires Bash, curl, tar, and `sha256sum` or `shasum`;
-its default destination is `~/.local/bin`, without sudo or shell profile edits.
-Users must add the destination to their `PATH` themselves.
-See the [installer platform matrix](./docs/installer-platform-matrix.md) for
-prerequisites, evidence limits, and unresolved platform decisions.
+The `curl` line for macOS and Linux downloads `locus-<target>.tar.gz` and its `.sha256`
+sidecar from the latest release, verifies the archive, and installs `locus` and
+`locus-mcp` into `~/.local/bin`. It supports macOS (Apple Silicon and Intel)
+and Linux x86_64 with glibc, and needs Bash, curl, tar, and `sha256sum` or
+`shasum`. It uses no npm, Rust, or sudo and does not edit your shell profile:
+add `~/.local/bin` to `PATH` yourself. A missing or mismatched checksum stops
+the install before any binary is replaced. Checksums detect corruption, not
+publisher authenticity. Options, failure messages, and limits:
+[docs/installer.md](./docs/installer.md).
 
 ### Install from source
 
@@ -424,7 +416,7 @@ locus serve --swarm <graph.json>      # operator: grant-scoped swarm MCP broker 
 locus forensics export                # shareable pack (no secrets)
 locus verify session                  # verification plane: session pack
 locus verify claim --text "…"         # claim score
-locus approve list|pending|grant|status|wait|deny  # require_approval / dual-control
+locus approve list|pending|grant|status|wait|deny  # advisory labels only; require_approval calls stay blocked
 locus notify status|on|off            # desktop banners OFF by default
 locus events --last N · events export # audit tail / fleet pulse / SIEM / OTLP
 locus graph list|export|import        # encrypted binding graph share (no secrets)
@@ -448,7 +440,7 @@ locus version                         # build version (also: locus --version)
 locus topic <name>                    # dashboard · forensics · serve · goal · verify · … (alias: help-topic)
 ```
 
-`locus --help` is the grouped list. Shell prompt: `eval "$(locus hook zsh)"` shows `[locus:acme:acme-corp]` or `[locus:unpinned]`.
+`locus --help` is the grouped list. Shell prompt: `eval "$(locus hook zsh)"` defines `_locus_prompt`, which shows `[locus:acme:acme-corp]` or `[locus:enter]`.
 
 ### Previewing mutations
 
@@ -580,9 +572,9 @@ Goals and live status: [GOALS.md](./GOALS.md). Design: [DESIGN.md](./DESIGN.md).
 | 0 Daemon-less pin, whoami, exec, isolation tests | done |
 | 1 `locus-mcp`, credential resolve, adapters, scope freeze | done |
 | 2 Firm UX, doctor, run, graph, ci | done (0.1.1) |
-| 0.2 to 0.6 Dashboard, forensics, HTTP MCP, agent report, switch, registry | 0.6.2 released |
+| 0.2 to 0.6 Dashboard, forensics, HTTP MCP, agent report, switch, registry | released (0.6.x) |
 | 3 Offboard an engagement as a unit (`locus offboard`) | released in 0.6.0 |
-| 3 SIEM NDJSON export | released in 0.7.0 |
+| 3 SIEM NDJSON export, fleet-outcomes, Windows x64 archive | released (0.7.0 to 0.7.2) |
 | 3 Shared remote binding graph, policy packs, authenticated dual-control authority | planned |
 
 `dual_control` policy rules already parse and fail closed: local approval labels never count, so matching calls stay blocked until an independent authority exists ([docs/policy.md](./docs/policy.md#dual-control)). The encrypted local graph share (`locus graph export|import`) shipped in phase 2.

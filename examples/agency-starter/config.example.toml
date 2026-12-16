@@ -15,7 +15,3 @@ enabled = false
 # [[autopin.remotes]]
 # match = "github.com/client-b-corp"
 # binding = "client-b"
-
-[daemon]
-default_ttl = "8h"
-agent_can_pin = false

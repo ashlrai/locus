@@ -34,10 +34,14 @@ mod dry_run_docs;
 mod dry_run_docs_coverage;
 #[path = "dry_run_no_side_effects.rs"]
 mod dry_run_no_side_effects;
+#[path = "dry_run_plan_contract.rs"]
+mod dry_run_plan_contract;
 #[path = "dry_run_review_matrix.rs"]
 mod dry_run_review_matrix;
 #[path = "dry_run_snapshot_scope.rs"]
 mod dry_run_snapshot_scope;
+#[path = "errmsg_actionable.rs"]
+mod errmsg_actionable;
 #[path = "exec_exit_codes.rs"]
 mod exec_exit_codes;
 #[path = "exec_expect.rs"]
@@ -56,6 +60,8 @@ mod fleet_feed_q8;
 mod fleet_outcomes_q8;
 #[path = "fleet_preflight_q8.rs"]
 mod fleet_preflight_q8;
+#[path = "graph_trust_verify_contracts.rs"]
+mod graph_trust_verify_contracts;
 #[path = "handshake_conformance.rs"]
 mod handshake_conformance;
 #[path = "hub_smoke_tmpdir_spaces.rs"]
@@ -68,6 +74,8 @@ mod json_errors;
 mod json_failure_q8;
 #[path = "json_tty.rs"]
 mod json_tty;
+#[path = "mcp_grant_lifecycle.rs"]
+mod mcp_grant_lifecycle;
 #[path = "mcp_supervised.rs"]
 mod mcp_supervised;
 #[path = "offboard_cmd.rs"]
@@ -128,10 +136,18 @@ mod stale_pin_recovery;
 mod status_doctor_output;
 #[path = "status_pin_expiry.rs"]
 mod status_pin_expiry;
+#[path = "status_require_pin.rs"]
+mod status_require_pin;
 #[path = "stdout_closed.rs"]
 mod stdout_closed;
+#[path = "switch_events_forensics.rs"]
+mod switch_events_forensics;
+#[path = "upstream_completion_renew.rs"]
+mod upstream_completion_renew;
 #[path = "verify_session_stream_contract.rs"]
 mod verify_session_stream_contract;
+#[path = "watch_heartbeat.rs"]
+mod watch_heartbeat;
 #[path = "whoami_credential_present.rs"]
 mod whoami_credential_present;
 

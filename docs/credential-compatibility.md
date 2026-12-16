@@ -5,7 +5,7 @@ Locus resolves credentials only from `env:VAR` references. A binding stores only
 For example, a GitHub binding can contain this pointer:
 
 ```toml
-[[providers]]
+[[binding.providers]]
 provider = "github"
 account = "replace-with-account"
 credential_ref = "env:LOCUS_CLIENT_A_GITHUB_TOKEN"

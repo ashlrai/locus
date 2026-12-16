@@ -28,7 +28,7 @@
 //! secret, and delete `history.key` to unlink all past hashes from future ones.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
@@ -60,13 +60,9 @@ pub struct HistoryEntry {
     pub remote_hashes: Vec<String>,
 }
 
-fn open_opts(create_new: bool) -> fs::OpenOptions {
+fn lock_opts() -> fs::OpenOptions {
     let mut o = fs::OpenOptions::new();
-    if create_new {
-        o.write(true).create_new(true);
-    } else {
-        o.read(true).write(true).create(true).truncate(false);
-    }
+    o.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -76,15 +72,8 @@ fn open_opts(create_new: bool) -> fs::OpenOptions {
 }
 
 fn read_nofollow(p: &Path) -> std::io::Result<String> {
-    let mut o = fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW);
-    }
     let mut s = String::new();
-    o.open(p)?.read_to_string(&mut s)?;
+    crate::fs_atomic::open_read_nofollow(p)?.read_to_string(&mut s)?;
     Ok(s)
 }
 
@@ -101,15 +90,12 @@ pub fn history_key(home: &Path) -> std::io::Result<Vec<u8>> {
     }
     let mut key = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut key);
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = home.join(format!(".{KEY_FILE}.{}.tmp", hex::encode(nonce)));
-    let res = (|| {
-        let mut f = open_opts(true).open(&tmp)?;
-        f.write_all(hex::encode(key).as_bytes())?;
-        f.sync_all()?;
-        fs::hard_link(&tmp, &p)
-    })();
+    let tmp = home.join(format!(
+        ".{KEY_FILE}.{}.tmp",
+        crate::fs_atomic::temp_nonce()
+    ));
+    let res = crate::fs_atomic::write_private_new(&tmp, hex::encode(key).as_bytes())
+        .and_then(|()| fs::hard_link(&tmp, &p));
     let _ = fs::remove_file(&tmp);
     match res {
         Ok(()) => Ok(key.to_vec()),
@@ -152,14 +138,8 @@ pub fn enabled(home: &Path) -> bool {
 }
 
 fn enabled_with(home: &Path, env: Option<&str>) -> bool {
-    if let Some(v) = env {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "0" | "off" | "false" | "no" => return false,
-            "1" | "on" | "true" | "yes" => return true,
-            _ => {}
-        }
-    }
-    load_config(home).history.enabled
+    env.and_then(crate::config::parse_env_bool)
+        .unwrap_or_else(|| load_config(home).history.enabled)
 }
 
 /// Where an event happened: hashed workspace root and remotes for `dir`.
@@ -228,7 +208,7 @@ pub fn record_leave(home: &Path, alias: &str, session_dir: Option<&Path>) {
                 e.workspace_hash = last.workspace_hash;
                 e.remote_hashes = last.remote_hashes;
             }
-            append_locked(home, p, &e, max)
+            append_locked(p, &e, max)
         })
     })();
 }
@@ -249,7 +229,7 @@ fn try_record(
 }
 
 fn with_lock<T>(home: &Path, f: impl FnOnce(&Path) -> std::io::Result<T>) -> std::io::Result<T> {
-    let lock = open_opts(false).open(home.join(LOCK_FILE))?;
+    let lock = lock_opts().open(home.join(LOCK_FILE))?;
     lock.lock_exclusive()?;
     f(&path(home))
 }
@@ -269,15 +249,10 @@ fn parse(s: &str) -> Vec<HistoryEntry> {
 
 /// Append one entry under an exclusive lock and enforce the cap (oldest first).
 pub fn append(home: &Path, entry: &HistoryEntry, max_entries: usize) -> std::io::Result<()> {
-    with_lock(home, |p| append_locked(home, p, entry, max_entries))
+    with_lock(home, |p| append_locked(p, entry, max_entries))
 }
 
-fn append_locked(
-    home: &Path,
-    p: &Path,
-    entry: &HistoryEntry,
-    max_entries: usize,
-) -> std::io::Result<()> {
+fn append_locked(p: &Path, entry: &HistoryEntry, max_entries: usize) -> std::io::Result<()> {
     let mut lines: Vec<String> = read_nofollow_or_empty(p)?
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -288,29 +263,16 @@ fn append_locked(
     if lines.len() > max {
         lines.drain(..lines.len() - max);
     }
-    rewrite_locked(home, p, &lines)
+    rewrite_locked(p, &lines)
 }
 
-/// Atomic log replacement under the writer lock: fresh `create_new` +
-/// `O_NOFOLLOW` temp in the same directory, fsync, rename over the log.
-fn rewrite_locked(home: &Path, p: &Path, lines: &[String]) -> std::io::Result<()> {
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = home.join(format!(".{FILE_NAME}.{}.tmp", hex::encode(nonce)));
-    let res = (|| {
-        let mut f = open_opts(true).open(&tmp)?;
-        if !lines.is_empty() {
-            let mut buf = lines.join("\n");
-            buf.push('\n');
-            f.write_all(buf.as_bytes())?;
-        }
-        f.sync_all()?;
-        fs::rename(&tmp, p)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
+/// Atomic log replacement under the writer lock (see [`crate::fs_atomic`]).
+fn rewrite_locked(p: &Path, lines: &[String]) -> std::io::Result<()> {
+    let mut buf = lines.join("\n");
+    if !lines.is_empty() {
+        buf.push('\n');
     }
-    res
+    crate::fs_atomic::write_private(p, buf.as_bytes())
 }
 
 /// Remove every entry naming `alias` (as the pinned or the expected alias).
@@ -345,7 +307,7 @@ pub fn remove_alias(home: &Path, alias: &str) -> std::io::Result<usize> {
         if dropped == 0 {
             return Ok(0);
         }
-        rewrite_locked(home, p, &kept)?;
+        rewrite_locked(p, &kept)?;
         Ok(dropped)
     })
 }
@@ -717,7 +679,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let repo = git_repo_with_remote("git@github.com:acme-corp/app.git");
         try_record(home.path(), "pin", Some("acme"), None, Some(repo.path())).unwrap();
-        let lock = open_opts(false).open(home.path().join(LOCK_FILE)).unwrap();
+        let lock = lock_opts().open(home.path().join(LOCK_FILE)).unwrap();
         lock.lock_exclusive().unwrap();
         let h = home.path().to_path_buf();
         let leaver = std::thread::spawn(move || record_leave(&h, "acme", None));
@@ -729,7 +691,7 @@ mod tests {
         // While the lock is held, rewrite the log; leave must see this version.
         let mut e = entry_for(KEY, "pin", Some("acme"), None, None);
         e.workspace_hash = Some("rewritten".into());
-        append_locked(home.path(), &path(home.path()), &e, 100).unwrap();
+        append_locked(&path(home.path()), &e, 100).unwrap();
         FileExt::unlock(&lock).unwrap();
         leaver.join().unwrap();
         let got = read(home.path());

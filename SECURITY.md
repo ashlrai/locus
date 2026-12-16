@@ -8,7 +8,7 @@ Full design detail lives in **[DESIGN.md §9](./DESIGN.md)** (assets, adversarie
 
 | Version | Supported |
 |---------|-----------|
-| `0.5.x` (main) | Yes — active development |
+| `0.7.x` (main) | Yes — active development |
 | older tags / unreleased spikes | Best effort |
 
 ## Reporting a vulnerability
@@ -125,7 +125,7 @@ raise the bar, and keep truly untrusted agents behind the MCP surface.
 - **A human who deliberately pins the wrong client** (`locus pin personal --force`) — Locus does not second-guess intentional human pin switches beyond workspace allowlists and audit hooks.
 - **Replacing cloud IAM / SSO** — Locus complements provider IAM; it does not replace org SSO policies.
 - **Malicious code inside a worker that already holds that binding’s credentials** — blast radius is intentionally one binding. Optional OS sandbox (`LOCUS_WORKER_SANDBOX=1`) is additive best-effort (macOS Seatbelt; Linux bubblewrap or path-only fallback tagged `path` — not a VM). Network stays allowed by default for MCP; opt in to deny with `LOCUS_WORKER_SANDBOX_NO_NETWORK=1` / `upstream.sandbox_no_network` (bwrap `--unshare-net`; Seatbelt best-effort). See [docs/workers.md](./docs/workers.md).
-- **Phase 1 synthetic adapters** — current Supabase/GitHub/Vercel tools are identity/scope stubs and policy demos; they do **not** yet fan out to real upstream MCP APIs. Remote-call isolation for live workers is roadmap (see PLAN / DESIGN).
+- **Built-in synthetic adapters** — the default Supabase/GitHub/Vercel adapters are identity/scope stubs and policy demos rather than live upstream API clients. Live provider calls run through opt-in per-provider upstream MCP stdio workers (`upstream = { recipe = ... }`; see [docs/workers.md](./docs/workers.md)), where blast radius is bounded to the pinned binding.
 
 ### Invariants we care about (testable)
 

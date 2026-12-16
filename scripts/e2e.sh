@@ -199,6 +199,19 @@ create_security_home() {
 
 create_security_workspace() {
   SECURITY_WS="$(mktemp -d "${TMPDIR:-/tmp}/locus-security-ws.XXXXXX")"
+  # A trailing slash on TMPDIR puts "//" in the template. GNU and BSD mktemp
+  # echo that spelling, so ${SECURITY_WS%/*} equals $TMPDIR. rust-coreutils
+  # (Ubuntu 26.04) rebuilds the path with std::path and drops the empty
+  # component, so the parent string loses the slash even though the directory
+  # is still that root's direct child. Restore the caller's spelling. Any
+  # other parent is returned unchanged and the containment checks fail closed.
+  if [[ -n "${TMPDIR:-}" && "${SECURITY_WS%/*}" != "$TMPDIR" ]]; then
+    local security_ws_parent="${SECURITY_WS%/*}"
+    if [[ "${security_ws_parent%/}" == "${TMPDIR%/}" && "$TMPDIR" == */ \
+          && "${SECURITY_WS##*/}" == locus-security-ws.* ]]; then
+      SECURITY_WS="${TMPDIR}/${SECURITY_WS##*/}"
+    fi
+  fi
 }
 
 # Sets WS_DIR to a fresh workspace directory directly beneath the temp root.

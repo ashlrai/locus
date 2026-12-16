@@ -229,7 +229,7 @@ let slot = mgr.ensure(&session, &binding, "github")?;
 
 `CompositeWorkerManager` is process-wide inside `locus-mcp`. For a given pin:
 
-1. An authorized `tools/call` calls `ensure_provider`; explicit batch callers may use transactional `ensure_session` / `ensure_binding`.
+1. An authorized `tools/call` calls `ensure_provider`; explicit batch callers may use transactional `ensure_binding`.
 2. Existing slots in `Ready` / `Running` / `Pending` are **reused** — upstream MCP children are **not** respawned per list/call.
 3. Pin switch (`focus_session`) tears down slots for other `session_id`s. In multi-tenant mode (`locus-mcp --http --multi-tenant`) this teardown is skipped, because one manager serves every tenant's sessions at once.
 4. Process exit / `Drop` tears down all remaining children.
@@ -244,7 +244,7 @@ export LOCUS_WORKER_SANDBOX=1       # platform backend (sandbox-exec / bwrap / p
 - Unset or `0` → never idle-reap (default).
 - On `ensure_*`, the manager reaps slots whose last use exceeds the timeout, then ensures the active pin.
 - `call_tool` and successful `ensure` **touch** last-used time so busy workers stay alive.
-- Programmatic: `CompositeWorkerManager::with_idle_timeout`, `reap_idle`, `set_idle_timeout`.
+- Programmatic: `CompositeWorkerManager::with_idle_timeout`, `reap_idle`.
 
 ## Capability tickets
 

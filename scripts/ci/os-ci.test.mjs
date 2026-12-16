@@ -6,12 +6,11 @@ import test from "node:test";
 import { firstFailure } from "./fail-report.mjs";
 import { parseSha256Sidecar, releaseFromApiBody, releaseShipsArchive, sha256File, verifyBeforeExecute } from "./install-smoke.mjs";
 import { gateProblems } from "./os-gate.mjs";
-import { cargoVerbs, selectPackages } from "./os-cargo.mjs";
-import { isInstallerPath, isPlatformPath, plan } from "./os-path-gate.mjs";
+import { cargoArgs, cargoVerbs, selectPackages } from "./os-cargo.mjs";
+import { isInstallerPath, plan } from "./os-path-gate.mjs";
 
 test("docs-only diffs skip windows and macos", () => {
   const files = ["README.md", "docs/architecture.md"];
-  assert.equal(files.some(isPlatformPath), false);
   assert.equal(files.some(isInstallerPath), false);
   const decided = plan({ event: "pull_request", schedule: "", smokeCron: "23 16 * * *", files });
   assert.equal(decided.fast_windows, false);
@@ -19,39 +18,28 @@ test("docs-only diffs skip windows and macos", () => {
   assert.equal(decided.smoke_linux, false);
 });
 
-test("installer paths run every install smoke, crate paths run only the fast legs", () => {
-  const installer = plan({
-    event: "merge_group",
-    schedule: "",
-    smokeCron: "23 16 * * *",
-    files: ["scripts/install.sh"],
-  });
+test("pull requests and the merge queue select no windows or macos leg", () => {
+  for (const event of ["pull_request", "merge_group"]) {
+    for (const files of [["scripts/install.sh"], ["crates/locus-core/src/lib.rs"], ["Cargo.lock"]]) {
+      const decided = plan({ event, schedule: "", smokeCron: "23 16 * * *", files });
+      assert.equal(decided.fast_windows, false);
+      assert.equal(decided.fast_macos, false);
+      assert.equal(decided.smoke_windows, false);
+      assert.equal(decided.smoke_macos, false);
+    }
+  }
+  const installer = plan({ event: "merge_group", schedule: "", smokeCron: "23 16 * * *", files: ["scripts/install.sh"] });
   assert.equal(installer.smoke_linux, true);
-  assert.equal(installer.smoke_windows, true);
-  assert.equal(installer.smoke_macos, true);
-  assert.equal(installer.fast_windows, true);
-
-  const code = plan({
-    event: "pull_request",
-    schedule: "",
-    smokeCron: "23 16 * * *",
-    files: ["crates/locus-core/src/lib.rs"],
-  });
-  assert.equal(code.fast_macos, true);
-  assert.equal(code.smoke_macos, false);
+  const code = plan({ event: "pull_request", schedule: "", smokeCron: "23 16 * * *", files: ["crates/locus-core/src/lib.rs"] });
   assert.equal(code.smoke_linux, false);
 });
 
-test("the smoke schedule runs all three smokes and not the fast legs", () => {
-  const decided = plan({
-    event: "schedule",
-    schedule: "23 16 * * *",
-    smokeCron: "23 16 * * *",
-    files: [],
-  });
-  assert.equal(decided.smoke_linux && decided.smoke_windows && decided.smoke_macos, true);
-  assert.equal(decided.fast_windows, false);
-  assert.equal(decided.fast_macos, false);
+test("the full-suite schedule and dispatch run the fast legs, the smoke schedule runs the smokes", () => {
+  const full = plan({ event: "schedule", schedule: "0 10 * * *", smokeCron: "23 16 * * *", files: [] });
+  assert.equal(full.fast_windows && full.fast_macos, true);
+  assert.equal(full.smoke_windows || full.smoke_macos || full.smoke_linux, false);
+  const manual = plan({ event: "workflow_dispatch", schedule: "", smokeCron: "23 16 * * *", files: [] });
+  assert.equal(manual.fast_windows && manual.fast_macos && manual.smoke_windows && manual.smoke_macos && manual.smoke_linux, true);
 });
 
 test("a path-gate skip passes the OS gate and a failure does not", () => {
@@ -110,6 +98,18 @@ test("macOS skips cargo test and ubuntu runs only test", () => {
   assert.throws(() => cargoVerbs("bench"), /unknown cargo verb/);
 });
 
+test("the affected test command uses Cargo's default fail-fast behavior", () => {
+  const packages = ["locus-cli", "locus-core", "locus-mcp"];
+  const metadata = { packages: packages.map((name) => ({ name })) };
+  assert.deepEqual(cargoArgs("test", ["locus-cli", "locus-mcp"], metadata), [
+    "test", "-p", "locus-cli", "-p", "locus-mcp", "--locked",
+  ]);
+  assert.deepEqual(cargoArgs("test", packages, metadata), ["test", "--workspace", "--locked"]);
+  for (const verb of ["check", "build"]) {
+    assert.deepEqual(cargoArgs(verb, packages, metadata), [verb, "--workspace", "--locked", "--all-targets"]);
+  }
+});
+
 test("affected crates follow the diff and include dependents", () => {
   const metadata = {
     workspace_root: "/src",
@@ -142,4 +142,53 @@ test("workflow schedule strings match the smoke cron env", () => {
   const [minute, hour] = smoke.split(" ");
   assert.equal(["0", "57", "59"].includes(minute), false);
   assert.equal(["10", "22"].includes(hour), false);
+});
+
+const ciWorkflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
+
+function ciJob(id) {
+  const job = ciWorkflow.match(new RegExp(`^  ${id}:\\n(?:^ {4}.*\\n|^\\n)*`, "m"));
+  assert.ok(job, `missing CI job ${id}`);
+  return job[0];
+}
+
+test("affected Linux tests run beside Clippy on both pre-merge events", () => {
+  const fast = ciJob("fast");
+  const wrappers = ciJob("wrappers");
+  assert.doesNotMatch(fast + wrappers, /^    (needs|if):/m);
+  assert.match(fast, /run: cargo clippy --workspace --all-targets -- -D warnings/);
+  assert.doesNotMatch(fast, /scripts\/ci\/os-cargo\.mjs/);
+  assert.match(wrappers, /fetch-depth: 0/);
+  assert.match(wrappers, /name: Affected tests\n +if: github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
+  assert.match(wrappers, /CARGO_VERBS: test\n +run: node scripts\/ci\/os-cargo\.mjs/);
+});
+
+test("the required fast and wrapper jobs cover checks shared with the Linux full job", () => {
+  const full = ciJob("check");
+  const fast = ciJob("fast");
+  const wrappers = ciJob("wrappers");
+  assert.match(ciJob("gate"), /needs: \[fast, wrappers, sandbox, secret-scan, check, msrv, secret-shape\]/);
+  for (const command of ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings"]) {
+    assert.ok(fast.includes(command));
+    assert.ok(!full.includes(command));
+  }
+  for (const command of ["node scripts/check-crypto.mjs", "node --test scripts/e2e-workspace-selection.test.mjs", "node --test scripts/e2e-workspace-success-cleanup.test.mjs"]) {
+    assert.ok(wrappers.includes(command));
+    assert.ok(!full.includes(command));
+  }
+  assert.match(full, /cargo nextest run --workspace --no-fail-fast/);
+  assert.match(full, /cargo test --workspace --doc/);
+});
+
+test("only the default-branch Linux full job writes the shared test cache", () => {
+  const restore = ciJob("wrappers").match(/name: Restore Rust test dependencies[\s\S]*?(?=^      - name:)/m)?.[0];
+  const save = ciJob("check").match(/name: Cache Rust test dependencies[\s\S]*?(?=^      - name:)/m)?.[0];
+  assert.ok(restore && save);
+  const cacheConfig = /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n +with:\n +shared-key: linux-tests\n +cache-bin: false/;
+  assert.match(restore, cacheConfig);
+  assert.match(save, cacheConfig);
+  assert.equal(restore.match(cacheConfig)[0], save.match(cacheConfig)[0]);
+  assert.match(restore, /save-if: false/);
+  assert.ok(save.includes("save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"));
+  assert.doesNotMatch(ciJob("fast"), /shared-key: linux-tests/);
 });

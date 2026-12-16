@@ -1,29 +1,19 @@
-// Path gate for the Windows and macOS legs. Docs-only diffs do not match.
-// Patterns are categories (path handling sources, shell, installers, manifests,
-// lockfiles, this workflow), not a list of crate names.
+// Path gate for the install-smoke legs. Docs-only diffs do not match.
+// Patterns are categories (shell, installers, npm wrappers, this workflow),
+// not a list of crate names.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const DOCS = /\.(md|markdown|svg|png|gif|webp|jpg|jpeg)$/i;
 
-export const INSTALLER_PATTERNS = [
+const INSTALLER_PATTERNS = [
   /^scripts\//,
   /^npm\//,
   /^npm-mcp\//,
   /^integrations\/homebrew\//,
   /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/workflows\/npm-wrapper-macos\.yml$/,
-];
-
-export const PLATFORM_PATTERNS = [
-  ...INSTALLER_PATTERNS,
-  /^crates\//,
-  /(^|\/)Cargo\.toml$/,
-  /(^|\/)Cargo\.lock$/,
-  /(^|\/)package\.json$/,
-  /(^|\/)package-lock\.json$/,
-  /^rust-toolchain\.toml$/,
 ];
 
 function matches(file, patterns) {
@@ -35,29 +25,25 @@ export function isInstallerPath(file) {
   return matches(file, INSTALLER_PATTERNS);
 }
 
-export function isPlatformPath(file) {
-  return matches(file, PLATFORM_PATTERNS);
-}
-
-export function anyPlatformPath(files) {
-  return files.some(isPlatformPath);
-}
-
-export function anyInstallerPath(files) {
+function anyInstallerPath(files) {
   return files.some(isInstallerPath);
 }
 
 export function plan({ event, schedule, smokeCron, files }) {
-  const platform = anyPlatformPath(files);
   const installer = anyInstallerPath(files);
   const pull = event === "pull_request" || event === "merge_group";
   const smokeDaily = event === "workflow_dispatch" || (event === "schedule" && schedule === smokeCron);
+  // Windows and macOS never run on pull_request or merge_group: a queued
+  // runner there holds the merge queue. They run on dispatch and the daily
+  // schedule only; the full-suite schedule runs the fast legs over the whole
+  // workspace (OS_CARGO_ALL) and the smoke schedule runs the install smokes.
+  const fastDaily = event === "workflow_dispatch" || (event === "schedule" && schedule !== smokeCron);
   return {
-    fast_windows: pull && platform,
-    fast_macos: pull && platform,
+    fast_windows: fastDaily,
+    fast_macos: fastDaily,
     smoke_linux: smokeDaily || (pull && installer),
-    smoke_windows: smokeDaily || (pull && installer),
-    smoke_macos: smokeDaily || (pull && installer),
+    smoke_windows: smokeDaily,
+    smoke_macos: smokeDaily,
   };
 }
 

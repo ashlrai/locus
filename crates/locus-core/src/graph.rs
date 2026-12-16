@@ -144,7 +144,9 @@ impl GraphEnvelope {
         let env: Self = serde_json::from_slice(data)?;
         if env.version != GRAPH_VERSION {
             return Err(LocusError::msg(format!(
-                "unsupported graph version {} (want {GRAPH_VERSION})",
+                "unsupported graph version {} (this locus reads version {GRAPH_VERSION}): the file was \
+                 written by a different Locus release — re-export it with a matching release \
+                 (`locus graph export --out <file>`), or upgrade this locus",
                 env.version
             )));
         }
@@ -240,7 +242,8 @@ pub fn decrypt_graph(file_bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     }
     if !file_bytes.starts_with(MAGIC) {
         return Err(LocusError::msg(
-            "not a Locus graph file (missing LOCUSGRAPH1 magic)",
+            "not a Locus graph file (missing LOCUSGRAPH1 magic): only files written by \
+             `locus graph export --out <file>` can be imported — check the path, or re-export",
         ));
     }
     let b64 = std::str::from_utf8(&file_bytes[MAGIC.len()..])
@@ -262,9 +265,13 @@ pub fn decrypt_graph(file_bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let key = derive_key(passphrase, salt)?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key[..]));
     let nonce = Nonce::from_slice(nonce_bytes);
-    cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| LocusError::msg("graph decrypt failed (wrong passphrase or corrupt file)"))
+    cipher.decrypt(nonce, ciphertext).map_err(|_| {
+        LocusError::msg(format!(
+            "graph decrypt failed: wrong passphrase or corrupt file — set {ENV_PASSPHRASE} to the \
+                 passphrase used at export and re-run `locus graph import <file>`, or re-export \
+                 with `locus graph export --out <file>`"
+        ))
+    })
 }
 
 /// Resolve passphrase from `LOCUS_GRAPH_PASSPHRASE` or interactive TTY prompt.
@@ -435,6 +442,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("invalid credential_ref"), "{err}");
+    }
+
+    #[test]
+    fn unsupported_version_names_the_fix_commands() {
+        let mut env = GraphEnvelope::build(vec![], vec![], GraphMeta::default()).unwrap();
+        env.version = GRAPH_VERSION + 1;
+        let err = GraphEnvelope::from_json_bytes(&env.to_json_bytes().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!(
+                "unsupported graph version {} (this locus reads version {GRAPH_VERSION})",
+                GRAPH_VERSION + 1
+            )),
+            "{err}"
+        );
+        assert!(err.contains("`locus graph export --out <file>`"), "{err}");
+        assert!(err.contains("upgrade this locus"), "{err}");
     }
 
     #[test]

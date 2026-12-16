@@ -13,7 +13,7 @@ model in detail.
    downloaded plugins or the implementation of each adapter.
 2. For a `v*` tag push, or a manual dispatch for an existing `vX.Y.Z` tag,
    release CI checks out the tagged source and, in the release
-   job, builds and runs `locus-cli` with `cargo run --release --locked`. The
+   job, builds and runs `locus-cli` with `cargo run --release --locked -p locus-cli --bin locus`. The
    command `locus adapter registry export` produces the canonical JSON from
    that CLI's embedded catalog and workspace version. Adapter and tool lists
    are sorted, so repeated exports from the same binary are byte-identical.

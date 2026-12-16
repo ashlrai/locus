@@ -26,8 +26,13 @@ for (const tmpdirKind of ['absolute', 'relative']) {
     const record = join(scratch, 'home.record');
     const calls = join(scratch, 'calls');
     const home = join(scratch, 'home');
+    const caller = join(scratch, 'caller project');
+    const callerConfig = join(caller, '.mcp.json');
+    const originalConfig = '{"mcpServers":{}}\n';
     mkdirSync(tmp);
     mkdirSync(home);
+    mkdirSync(caller);
+    writeFileSync(callerConfig, originalConfig);
     const sibling = join(tmp, 'keep');
     writeFileSync(sibling, 'untouched');
 
@@ -62,8 +67,15 @@ for (const tmpdirKind of ['absolute', 'relative']) {
   exec bash "$1"
   `;
     const result = spawnSync('bash', ['-c', stub, 'project-failure', script], {
-      cwd: scratch,
-      env: { ...process.env, HOME: home, TMPDIR: tmpdirKind === 'relative' ? 'temporary directory' : tmp, RECORD: record, CALLS: calls, LOCUS_CONTROL_CAPABILITY: 'synthetic' },
+      cwd: caller,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        TMPDIR: tmpdirKind === 'relative' ? '../temporary directory' : tmp,
+        RECORD: record,
+        CALLS: calls,
+        LOCUS_CONTROL_CAPABILITY: 'synthetic',
+      },
       encoding: 'utf8',
     });
 
@@ -77,6 +89,8 @@ for (const tmpdirKind of ['absolute', 'relative']) {
     assert.equal(realpathSync(dirname(allocatedHome)), realpathSync(tmp));
     assert.equal(existsSync(allocatedHome), false, 'the successfully allocated populated home must be removed');
     assert.deepEqual(readdirSync(home), [], 'the isolated user home must remain untouched');
+    assert.deepEqual(readdirSync(caller), ['.mcp.json'], 'the caller project must have no new files');
+    assert.equal(readFileSync(callerConfig, 'utf8'), originalConfig, 'the caller MCP config must remain untouched');
     assert.deepEqual(readdirSync(tmp), ['keep'], 'cleanup must preserve unrelated files');
     assert.equal(readFileSync(sibling, 'utf8'), 'untouched');
   });
@@ -91,6 +105,14 @@ jq() { [[ "$*" == *'has("credential_ref")'* || "$*" == *dogfood-ready.jq* ]] && 
 cargo() { :; }
 locus-mcp() { :; }
 sleep() { :; }
+find() (
+  [[ "$#" == 4 && "$2" == -type && "$3" == f && "$4" == -print0 ]] || return 76
+  shopt -s nullglob
+  local listings=("$TMPDIR"/.locus-hub-int-scan.$$.[0-9]*)
+  [[ "\${#listings[@]}" == 1 && -f "\${listings[0]}" ]] || return 76
+  printf '%s\\0' "$1" "\${listings[0]}" >> "$FIND_RECORD" || return
+  command find "$@"
+)
 locus() {
   case " $* " in
     *" mcp "*) return 1 ;;
@@ -112,7 +134,7 @@ locus() {
   esac
   return 0
 }
-export -f node jq cargo locus-mcp sleep locus
+export -f node jq cargo locus-mcp sleep find locus
 exec bash "$1"
 `;
 
@@ -121,7 +143,10 @@ function runStubbedSmoke(scratch, tmp, record, scanRecord) {
   mkdirSync(home);
   return spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
     cwd: scratch,
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record, SCAN_RECORD: scanRecord },
+    env: {
+      PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record,
+      SCAN_RECORD: scanRecord, FIND_RECORD: join(scratch, 'find.record'),
+    },
     encoding: 'utf8',
     timeout: 15_000,
     maxBuffer: 4 * 1024 * 1024,
@@ -174,7 +199,7 @@ test('successful run removes SMOKE_HOME under a relative TMPDIR after changing d
   assert.deepEqual(readdirSync(tmp), [], 'no temporary file or directory may remain');
 });
 
-test('spaced TMPDIR contains both temporary directories and preserves a sibling on cleanup', (t) => {
+test('spaced TMPDIR paths reach find intact and cleanup preserves a sibling', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-spaced-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const tmp = join(scratch, 'temporary directory with spaces');
@@ -196,6 +221,16 @@ test('spaced TMPDIR contains both temporary directories and preserves a sibling 
   for (const path of [home, project]) {
     assert.equal(dirname(path), tmp, 'temporary directory must be directly beneath TMPDIR');
     assert.equal(existsSync(path), false, 'temporary directory must be removed on exit');
+  }
+  // Each record has the single root argument followed by the listing that
+  // existed while find ran. NUL delimiters preserve whitespace in both paths.
+  const scans = readFileSync(join(scratch, 'find.record'), 'utf8').split('\0');
+  assert.equal(scans.pop(), '', 'every scan record must end with NUL');
+  const probe = join(project, 'canary scan');
+  assert.deepEqual(scans.filter((_, index) => index % 2 === 0), [probe, probe, home, project]);
+  for (const listing of scans.filter((_, index) => index % 2 === 1)) {
+    assert.equal(dirname(listing), tmp, 'scan listing must be directly beneath TMPDIR');
+    assert.equal(existsSync(listing), false, 'scan listing must be removed');
   }
   assert.deepEqual(readdirSync(tmp), ['existing sibling.txt']);
   assert.equal(existsSync(readFileSync(scanRecord, 'utf8').trim()), false,

@@ -2,6 +2,12 @@ name: Feature request
 description: Suggest an improvement or a new provider/adapter for Locus
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        For a new provider integration, check [docs/adapters.md](https://github.com/ashlrai/locus/blob/main/docs/adapters.md)
+        and [adapters/recipes.toml](https://github.com/ashlrai/locus/blob/main/adapters/recipes.toml) first.
+        Never paste credentials, tokens, or account secrets into an issue.
   - type: textarea
     id: problem
     attributes:

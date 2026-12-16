@@ -249,23 +249,8 @@ pub fn save_trust_keys_file(path: &Path, keys: &[RegistryTrustKey]) -> Result<()
 # CLI: locus adapter trust list | trust add --id <id> --ed25519-pub <b64>\n\
 # Docs: docs/adapter-sdk.md\n\n";
     let full = format!("{header}{body}");
-    write_restricted_file(path, full.as_bytes())
-}
-
-fn write_restricted_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    fs::write(path, bytes)
-        .map_err(|e| LocusError::msg(format!("write {}: {e}", path.display())))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(path)
-            .map_err(|e| LocusError::msg(format!("stat {}: {e}", path.display())))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(path, perms)
-            .map_err(|e| LocusError::msg(format!("chmod {}: {e}", path.display())))?;
-    }
-    Ok(())
+    crate::fs_atomic::write_private(path, full.as_bytes())
+        .map_err(|e| LocusError::msg(format!("write {}: {e}", path.display())))
 }
 
 /// Add (or replace) an ed25519 public trust key in `$LOCUS_HOME/trust/adapter-keys.toml`.

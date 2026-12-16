@@ -6,6 +6,10 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::stdout;
+
 fn locus(home: &Path, cwd: &Path, cap: Option<&str>, color: bool, args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_locus"));
     cmd.args(args)
@@ -44,10 +48,6 @@ fn pinned(ttl: &str) -> (tempfile::TempDir, tempfile::TempDir, String) {
     );
     assert!(enter.status.success(), "enter failed: {enter:?}");
     (home, cwd, cap)
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
 #[test]

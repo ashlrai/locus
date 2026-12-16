@@ -141,28 +141,33 @@ export type StatusOnelineKind =
 // Types (keep aligned with schema/agent-report.schema.json + hub-gate.schema.json)
 // ---------------------------------------------------------------------------
 
+export interface LocusAgentReportPin {
+  pinned?: boolean;
+  alias?: string | null;
+  tenant?: string | null;
+  binding_id?: string | null;
+  seal_ok?: boolean;
+  expired?: boolean;
+  frozen?: boolean;
+  expires_at?: string | null;
+  principal?: string | null;
+  client?: string | null;
+}
+
 export interface LocusAgentReport {
   version: string;
   ready: boolean;
   status: AgentStatus;
   status_oneline: string;
   home: string;
-  pin: {
-    pinned?: boolean;
-    alias?: string | null;
-    tenant?: string | null;
-    binding_id?: string | null;
-    seal_ok?: boolean;
-    expired?: boolean;
-    frozen?: boolean;
-    expires_at?: string | null;
-    principal?: string | null;
-    client?: string | null;
-  } | null;
+  pin: LocusAgentReportPin | null;
   mcp_registered: {
     claude: boolean;
     cursor: boolean;
     codex: boolean;
+    claude_scope?: string;
+    grok?: boolean;
+    gemini?: boolean;
   };
   doctor: unknown;
   commands: Record<string, string>;
@@ -372,6 +377,17 @@ export interface LocusSessionHandle {
   mint: LocusCiMint;
 }
 
+interface LocusWhoamiProvider {
+  provider: string;
+  account: string;
+  project_ref?: string | null;
+  team_id?: string | null;
+  account_id?: string | null;
+  read_only?: boolean | null;
+  orgs?: string[];
+  repos?: string[];
+}
+
 interface LocusWhoami {
   session_id: string;
   binding_alias: string;
@@ -386,21 +402,12 @@ interface LocusWhoami {
   backing_type: string;
   backing_path: string;
   frozen?: boolean;
-  providers?: Array<{
-    provider: string;
-    account: string;
-    project_ref?: string | null;
-    team_id?: string | null;
-    account_id?: string | null;
-    read_only?: boolean | null;
-    orgs?: string[];
-    repos?: string[];
-  }>;
+  providers?: LocusWhoamiProvider[];
 }
 
 /** Claude / Cursor style MCP config root. */
 export interface McpConfigJson {
-  mcpServers?: Record<string, McpServerEntry>;
+  mcpServers?: Record<string, McpServerEntry | Record<string, unknown>>;
   [key: string]: unknown;
 }
 
@@ -513,6 +520,262 @@ export interface RunWithLocusSessionOptions extends WithLocusSessionOptions {
 }
 
 // ---------------------------------------------------------------------------
+// Runtime boundary guards (pure, cast-free)
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseJsonUnknown(raw: string): unknown {
+  const parsed: unknown = JSON.parse(raw);
+  return parsed;
+}
+
+function errnoCode(error: unknown): string | undefined {
+  if (!isRecord(error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
+function isAgentStatus(value: unknown): value is AgentStatus {
+  return value === "ready" || value === "protected" || value === "unsafe";
+}
+
+function parseOptionalStringOrNull(
+  value: unknown,
+  field: string,
+): string | null | undefined {
+  if (value === undefined || value === null || typeof value === "string") {
+    return value;
+  }
+  throw new LocusMintError(`existing session verification returned invalid ${field}`);
+}
+
+function parseOptionalStringList(
+  value: unknown,
+  field: string,
+): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    !value.every((item): item is string => typeof item === "string")
+  ) {
+    throw new LocusMintError(`existing session verification returned invalid ${field}`);
+  }
+  return value;
+}
+
+function parseLocusWhoamiProvider(raw: unknown): LocusWhoamiProvider {
+  if (
+    !isRecord(raw) ||
+    typeof raw.provider !== "string" ||
+    typeof raw.account !== "string"
+  ) {
+    throw new LocusMintError("existing session verification returned invalid provider entry");
+  }
+  if (
+    raw.read_only !== undefined &&
+    raw.read_only !== null &&
+    typeof raw.read_only !== "boolean"
+  ) {
+    throw new LocusMintError("existing session verification returned invalid provider read_only");
+  }
+  const provider: LocusWhoamiProvider = {
+    provider: raw.provider,
+    account: raw.account,
+  };
+  const projectRef = parseOptionalStringOrNull(raw.project_ref, "provider.project_ref");
+  if (projectRef !== undefined) provider.project_ref = projectRef;
+  const teamId = parseOptionalStringOrNull(raw.team_id, "provider.team_id");
+  if (teamId !== undefined) provider.team_id = teamId;
+  const accountId = parseOptionalStringOrNull(raw.account_id, "provider.account_id");
+  if (accountId !== undefined) provider.account_id = accountId;
+  if (raw.read_only !== undefined) provider.read_only = raw.read_only;
+  const orgs = parseOptionalStringList(raw.orgs, "provider.orgs");
+  if (orgs !== undefined) provider.orgs = orgs;
+  const repos = parseOptionalStringList(raw.repos, "provider.repos");
+  if (repos !== undefined) provider.repos = repos;
+  return provider;
+}
+
+function parseLocusWhoami(raw: unknown): LocusWhoami {
+  if (!isRecord(raw)) {
+    throw new LocusMintError("existing session verification returned non-object JSON");
+  }
+  if (
+    typeof raw.session_id !== "string" ||
+    typeof raw.binding_alias !== "string" ||
+    typeof raw.binding_id !== "string" ||
+    typeof raw.tenant !== "string" ||
+    typeof raw.expires_at !== "string" ||
+    typeof raw.worker_home !== "string" ||
+    typeof raw.seal_ok !== "boolean" ||
+    typeof raw.seal !== "string" ||
+    typeof raw.authority !== "string" ||
+    typeof raw.authority_anchor_ok !== "boolean" ||
+    typeof raw.backing_type !== "string" ||
+    typeof raw.backing_path !== "string"
+  ) {
+    throw new LocusMintError("existing session verification returned malformed whoami payload");
+  }
+  if (raw.frozen !== undefined && typeof raw.frozen !== "boolean") {
+    throw new LocusMintError("existing session verification returned malformed frozen flag");
+  }
+  let providers: LocusWhoamiProvider[] | undefined;
+  if (raw.providers !== undefined) {
+    if (!Array.isArray(raw.providers)) {
+      throw new LocusMintError("existing session verification returned malformed providers list");
+    }
+    providers = raw.providers.map(parseLocusWhoamiProvider);
+  }
+  const whoami: LocusWhoami = {
+    session_id: raw.session_id,
+    binding_alias: raw.binding_alias,
+    binding_id: raw.binding_id,
+    tenant: raw.tenant,
+    expires_at: raw.expires_at,
+    worker_home: raw.worker_home,
+    seal_ok: raw.seal_ok,
+    seal: raw.seal,
+    authority: raw.authority,
+    authority_anchor_ok: raw.authority_anchor_ok,
+    backing_type: raw.backing_type,
+    backing_path: raw.backing_path,
+  };
+  if (raw.frozen !== undefined) whoami.frozen = raw.frozen;
+  if (providers !== undefined) whoami.providers = providers;
+  return whoami;
+}
+
+function parseLocusCiMint(raw: unknown): LocusCiMint {
+  if (!isRecord(raw)) {
+    throw new LocusMintError("ci mint JSON root is not an object");
+  }
+  if (
+    typeof raw.session_id !== "string" ||
+    !raw.session_id ||
+    raw.env === undefined ||
+    raw.env === null
+  ) {
+    throw new LocusMintError("ci mint JSON missing session_id or env");
+  }
+  if (raw.secrets_resolved === true) {
+    throw new LocusMintError("ci mint unexpectedly returned resolved secrets");
+  }
+  if (raw.secrets_resolved !== undefined && typeof raw.secrets_resolved !== "boolean") {
+    throw new LocusMintError("ci mint JSON has invalid secrets_resolved flag");
+  }
+  if (
+    typeof raw.binding !== "string" ||
+    typeof raw.binding_id !== "string" ||
+    typeof raw.tenant !== "string" ||
+    typeof raw.expires_at !== "string" ||
+    typeof raw.seal !== "string" ||
+    typeof raw.path !== "string" ||
+    typeof raw.worker_home !== "string"
+  ) {
+    throw new LocusMintError("ci mint JSON has malformed identity metadata");
+  }
+  return {
+    session_id: raw.session_id,
+    binding: raw.binding,
+    binding_id: raw.binding_id,
+    tenant: raw.tenant,
+    expires_at: raw.expires_at,
+    seal: raw.seal,
+    path: raw.path,
+    worker_home: raw.worker_home,
+    secrets_resolved: false,
+    env: validateMintEnv(raw.env),
+  };
+}
+
+function parseAgentReportPin(value: unknown): LocusAgentReportPin | null {
+  if (!isRecord(value)) return null;
+  const pin: LocusAgentReportPin = {};
+  if (typeof value.pinned === "boolean") pin.pinned = value.pinned;
+  if (typeof value.alias === "string" || value.alias === null) pin.alias = value.alias;
+  if (typeof value.tenant === "string" || value.tenant === null) pin.tenant = value.tenant;
+  if (typeof value.binding_id === "string" || value.binding_id === null) {
+    pin.binding_id = value.binding_id;
+  }
+  if (typeof value.seal_ok === "boolean") pin.seal_ok = value.seal_ok;
+  if (typeof value.expired === "boolean") pin.expired = value.expired;
+  if (typeof value.frozen === "boolean") pin.frozen = value.frozen;
+  if (typeof value.expires_at === "string" || value.expires_at === null) {
+    pin.expires_at = value.expires_at;
+  }
+  if (typeof value.principal === "string" || value.principal === null) {
+    pin.principal = value.principal;
+  }
+  if (typeof value.client === "string" || value.client === null) {
+    pin.client = value.client;
+  }
+  return pin;
+}
+
+function parseMcpRegistered(value: unknown): LocusAgentReport["mcp_registered"] {
+  if (!isRecord(value)) {
+    return { claude: false, cursor: false, codex: false };
+  }
+  const out: LocusAgentReport["mcp_registered"] = {
+    claude: value.claude === true,
+    cursor: value.cursor === true,
+    codex: value.codex === true,
+  };
+  if (typeof value.claude_scope === "string") out.claude_scope = value.claude_scope;
+  if (typeof value.grok === "boolean") out.grok = value.grok;
+  if (typeof value.gemini === "boolean") out.gemini = value.gemini;
+  return out;
+}
+
+function parseStringRecord(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  ));
+}
+
+function parseStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function parseSessionSafeNext(
+  value: unknown,
+): NonNullable<LocusSessionVerificationPack["safe_next"]> | null {
+  if (!isRecord(value)) return null;
+  const { action, ready, message, command, ...rest } = value;
+  const out: NonNullable<LocusSessionVerificationPack["safe_next"]> = { ...rest };
+  if (typeof action === "string") out.action = action;
+  if (typeof ready === "boolean") out.ready = ready;
+  if (typeof message === "string") out.message = message;
+  if (typeof command === "string") out.command = command;
+  return out;
+}
+
+function parseLocusFirmConfig(raw: unknown): LocusFirmConfig | undefined {
+  if (!isRecord(raw)) return undefined;
+  const slice: LocusFirmConfig = {};
+  if (raw.enforce !== undefined && raw.enforce !== null) {
+    slice.enforce = typeof raw.enforce === "string" ? raw.enforce : String(raw.enforce);
+  }
+  if (typeof raw.firm === "boolean") {
+    slice.firm = raw.firm;
+  }
+  return slice;
+}
+
+function parseMcpServersRecord(
+  raw: unknown,
+): Record<string, McpServerEntry | Record<string, unknown>> {
+  if (!isRecord(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter(
+    (entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]),
+  ));
+}
+
+// ---------------------------------------------------------------------------
 // Env / process helpers
 // ---------------------------------------------------------------------------
 
@@ -622,7 +885,7 @@ export function scrubbedChildEnv(
 
 /** Validate the non-secret identity/scope environment emitted by `ci mint`. */
 export function validateMintEnv(raw: unknown): Record<string, string> {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+  if (!isRecord(raw)) {
     throw new LocusMintError("ci mint JSON has invalid env map");
   }
   const clean: Record<string, string> = {};
@@ -759,12 +1022,13 @@ export function validateExistingLocusSession(
     throw new LocusMintError("existing session failed live authority verification");
   }
 
-  let whoami: LocusWhoami;
+  let parsedWhoami: unknown;
   try {
-    whoami = JSON.parse((result.stdout ?? "").trim()) as LocusWhoami;
+    parsedWhoami = parseJsonUnknown((result.stdout ?? "").trim());
   } catch {
     throw new LocusMintError("existing session verification returned invalid JSON");
   }
+  const whoami = parseLocusWhoami(parsedWhoami);
   const expiry = Date.parse(whoami.expires_at);
   const expectedBacking = join(canonicalHome, "sessions", `ci-${sessionId.slice(4)}.json`);
   const expectedWorker = join(canonicalHome, "workers", sessionId);
@@ -952,18 +1216,64 @@ export function hasRequiredServers(
 
 /**
  * Parse agent-report JSON text. Throws on invalid JSON / non-object.
- * Does not validate every schema field — hub may tolerate extra keys.
+ * Validates declared fields fail-closed while preserving additive keys.
  */
 export function parseAgentReportJson(raw: string): LocusAgentReport {
   const text = (raw ?? "").trim();
   if (!text) {
     throw new Error("empty agent report JSON");
   }
-  const v = JSON.parse(text) as unknown;
-  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+  const v = parseJsonUnknown(text);
+  if (!isRecord(v)) {
     throw new Error("agent report root is not an object");
   }
-  return v as LocusAgentReport;
+  const {
+    version,
+    ready,
+    status,
+    status_oneline,
+    home,
+    pin,
+    mcp_registered,
+    doctor,
+    commands,
+    required_servers,
+    mcp_command,
+    exit_code,
+    findings,
+    next_steps,
+    env_session_id,
+    ...rest
+  } = v;
+  const report: LocusAgentReport = {
+    ...rest,
+    version: typeof version === "string" ? version : "",
+    ready: ready === true,
+    status: isAgentStatus(status) ? status : "unsafe",
+    status_oneline: typeof status_oneline === "string" ? status_oneline : "unpinned",
+    home: typeof home === "string" ? home : "",
+    pin: parseAgentReportPin(pin),
+    mcp_registered: parseMcpRegistered(mcp_registered),
+    doctor: doctor ?? null,
+    commands: parseStringRecord(commands),
+    required_servers: parseRequiredServers(required_servers),
+    mcp_command: typeof mcp_command === "string" ? mcp_command : "",
+  };
+  if (typeof exit_code === "number" && Number.isFinite(exit_code)) {
+    report.exit_code = exit_code;
+  }
+  const parsedFindings = parseStringArray(findings);
+  if (parsedFindings !== undefined) {
+    report.findings = parsedFindings;
+  }
+  const parsedNextSteps = parseStringArray(next_steps);
+  if (parsedNextSteps !== undefined) {
+    report.next_steps = parsedNextSteps;
+  }
+  if (typeof env_session_id === "string" || env_session_id === null) {
+    report.env_session_id = env_session_id;
+  }
+  return report;
 }
 
 /**
@@ -977,21 +1287,31 @@ export function parseSessionVerificationPack(
   if (!text) {
     throw new Error("empty session verification JSON");
   }
-  const v = JSON.parse(text) as unknown;
-  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+  const v = parseJsonUnknown(text);
+  if (!isRecord(v)) {
     throw new Error("session verification root is not an object");
   }
-  const obj = v as Record<string, unknown>;
   const sessionOk =
-    obj.session_ok === true ||
-    obj.session_ok === "true" ||
-    obj.session_ok === 1;
-  return {
-    ...(obj as LocusSessionVerificationPack),
+    v.session_ok === true ||
+    v.session_ok === "true" ||
+    v.session_ok === 1;
+  const { whoami, doctor, safe_next, ...rest } = v;
+  const pack: LocusSessionVerificationPack = {
+    ...rest,
     kind: "session",
-    version: typeof obj.version === "string" ? obj.version : "",
+    version: typeof v.version === "string" ? v.version : "",
     session_ok: sessionOk,
   };
+  if (whoami !== undefined) {
+    pack.whoami = isRecord(whoami) ? whoami : null;
+  }
+  if (doctor !== undefined) {
+    pack.doctor = isRecord(doctor) ? doctor : null;
+  }
+  if (safe_next !== undefined) {
+    pack.safe_next = parseSessionSafeNext(safe_next);
+  }
+  return pack;
 }
 
 /**
@@ -1023,12 +1343,12 @@ export function parseWatchHeartbeat(
         .map((l) => l.trim())
         .filter(Boolean)
         .pop() ?? text;
-    const v = JSON.parse(line) as unknown;
-    if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    const v = parseJsonUnknown(line);
+    if (!isRecord(v)) {
       throw new Error("watch heartbeat root is not an object");
     }
-    obj = v as Record<string, unknown>;
-  } else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    obj = v;
+  } else if (isRecord(raw)) {
     obj = raw;
   } else {
     throw new Error("watch heartbeat root is not an object");
@@ -1119,8 +1439,8 @@ function coerceOptionalString(v: unknown): string | undefined {
 /** Accept string action or nested `{ action }` safe_next object. */
 function coerceSafeNextAction(v: unknown): string | undefined {
   if (typeof v === "string" && v.trim()) return v.trim();
-  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-    const action = (v as { action?: unknown }).action;
+  if (isRecord(v)) {
+    const action = v.action;
     if (typeof action === "string" && action.trim()) return action.trim();
   }
   return undefined;
@@ -1146,11 +1466,10 @@ export const AGENT_REPORT_STABLE_KEYS = [
 
 /** Return missing stable keys (empty when complete). */
 export function missingAgentReportKeys(report: unknown): string[] {
-  if (report === null || typeof report !== "object" || Array.isArray(report)) {
+  if (!isRecord(report)) {
     return ["root is not an object"];
   }
-  const obj = report as Record<string, unknown>;
-  return AGENT_REPORT_STABLE_KEYS.filter((k) => !(k in obj));
+  return AGENT_REPORT_STABLE_KEYS.filter((k) => !(k in report));
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,17 +1514,13 @@ export function blockersFromAgentReport(
     blockers.push("ready=false");
   }
 
-  const doctor =
-    report.doctor && typeof report.doctor === "object"
-      ? (report.doctor as { findings?: unknown })
-      : null;
+  const doctor = isRecord(report.doctor) ? report.doctor : null;
   const doctorFindings = Array.isArray(doctor?.findings) ? doctor.findings : [];
   if (
     doctorFindings.some(
       (finding) =>
-        finding !== null &&
-        typeof finding === "object" &&
-        (finding as { code?: unknown }).code === "credential_migration_incomplete",
+        isRecord(finding) &&
+        finding.code === "credential_migration_incomplete",
     )
   ) {
     blockers.push("credential migration reconciliation incomplete");
@@ -1363,17 +1678,13 @@ export function parseLocusEnforceToken(raw: unknown): LocusEnforceMode {
 function locusSliceFromConfig(
   config?: LocusEnforceConfigInput,
 ): LocusFirmConfig | undefined {
-  if (config == null || typeof config !== "object") return undefined;
+  if (!isRecord(config)) return undefined;
   // AshlrConfig or { locus?: { ... } }
   if ("locus" in config) {
-    const locus = (config as { locus?: unknown }).locus;
-    if (locus != null && typeof locus === "object" && !Array.isArray(locus)) {
-      return locus as LocusFirmConfig;
-    }
-    return undefined;
+    return parseLocusFirmConfig(config.locus);
   }
   // Bare { enforce?, firm? } (or any object without a locus key)
-  return config as LocusFirmConfig;
+  return parseLocusFirmConfig(config);
 }
 
 /**
@@ -1383,15 +1694,7 @@ function locusSliceFromConfig(
 export function extractLocusConfigEnforce(
   config?: LocusEnforceConfigInput,
 ): string | undefined {
-  const slice = locusSliceFromConfig(config);
-  if (
-    slice == null ||
-    slice.enforce === undefined ||
-    slice.enforce === null
-  ) {
-    return undefined;
-  }
-  return String(slice.enforce);
+  return locusSliceFromConfig(config)?.enforce;
 }
 
 /**
@@ -1420,12 +1723,9 @@ export function readLocusConfigFromAshlr(): LocusFirmConfig | undefined {
     const path = join(homedir(), ".ashlr", "config.json");
     if (!existsSync(path)) return undefined;
     const raw = readFileSync(path, "utf8");
-    const cfg = JSON.parse(raw) as { locus?: unknown };
-    const locus = cfg?.locus;
-    if (locus == null || typeof locus !== "object" || Array.isArray(locus)) {
-      return undefined;
-    }
-    return locus as LocusFirmConfig;
+    const cfg = parseJsonUnknown(raw);
+    if (!isRecord(cfg)) return undefined;
+    return parseLocusFirmConfig(cfg.locus);
   } catch {
     return undefined;
   }
@@ -1676,7 +1976,7 @@ async function runWithScrubbedProcessEnv<T>(
   env: NodeJS.ProcessEnv,
   fn: () => Promise<T> | T,
 ): Promise<T> {
-  let release!: () => void;
+  let release: () => void = () => {};
   const predecessor = callbackEnvTail;
   callbackEnvTail = new Promise<void>((resolveLock) => {
     release = resolveLock;
@@ -2036,29 +2336,19 @@ export function locusCiMint(
     throw new LocusMintError(`ci mint failed: ${r.error.message}`);
   }
   if (r.status !== 0) {
-    throw new LocusMintError(
-      `ci mint exit ${r.status}: ${(r.stderr ?? r.stdout ?? "").trim() || "unknown"}`,
-    );
+    throw new LocusMintError(`ci mint failed (${r.signal ?? `exit ${r.status}`})`);
   }
   const stdout = (r.stdout ?? "").trim();
   if (!stdout) {
     throw new LocusMintError("ci mint returned empty stdout");
   }
-  let mint: LocusCiMint;
+  let parsedMint: unknown;
   try {
-    mint = JSON.parse(stdout) as LocusCiMint;
-  } catch (e) {
-    throw new LocusMintError(
-      `ci mint JSON parse failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
+    parsedMint = parseJsonUnknown(stdout);
+  } catch {
+    throw new LocusMintError("ci mint output is not valid JSON");
   }
-  if (!mint.session_id || !mint.env) {
-    throw new LocusMintError("ci mint JSON missing session_id or env");
-  }
-  if (mint.secrets_resolved) {
-    throw new LocusMintError("ci mint unexpectedly returned resolved secrets");
-  }
-  mint.env = validateMintEnv(mint.env);
+  const mint = parseLocusCiMint(parsedMint);
   return validateMintBinding(binding, mint);
 }
 
@@ -2138,11 +2428,18 @@ export function parseMcpConfigJson(raw: string): McpConfigJson {
     return { mcpServers: {} };
   }
   try {
-    const v = JSON.parse(text) as unknown;
-    if (v === null || typeof v !== "object" || Array.isArray(v)) {
+    const v = parseJsonUnknown(text);
+    if (!isRecord(v)) {
       return { mcpServers: {} };
     }
-    return v as McpConfigJson;
+    const { mcpServers, ...rest } = v;
+    if (mcpServers === undefined) {
+      return { ...rest };
+    }
+    return {
+      ...rest,
+      mcpServers: parseMcpServersRecord(mcpServers),
+    };
   } catch {
     return { mcpServers: {} };
   }
@@ -2166,24 +2463,17 @@ export function mergeLocusIntoMcpConfig(
 ): MergeLocusMcpResult {
   const serverName = opts?.name ?? "locus";
   const entry = locusServerSpec(opts);
-  const base: McpConfigJson =
-    config && typeof config === "object" && !Array.isArray(config)
-      ? { ...(config as McpConfigJson) }
-      : { mcpServers: {} };
-
-  const existingServers =
-    base.mcpServers &&
-    typeof base.mcpServers === "object" &&
-    !Array.isArray(base.mcpServers)
-      ? { ...base.mcpServers }
-      : {};
+  const base: Record<string, unknown> = isRecord(config)
+    ? { ...config }
+    : { mcpServers: {} };
+  const { mcpServers, ...rest } = base;
+  const existingServers = parseMcpServersRecord(mcpServers);
 
   const prev = existingServers[serverName];
   const changed = !serverEntryEqual(prev, entry);
-  existingServers[serverName] = entry;
 
   return {
-    config: { ...base, mcpServers: existingServers },
+    config: { ...rest, mcpServers: { ...existingServers, [serverName]: entry } },
     changed,
     serverName,
   };
@@ -2250,7 +2540,7 @@ export function registerLocusInMcpConfig(
   try {
     previous = lstatSync(path);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (errnoCode(e) !== "ENOENT") {
       throw new LocusMcpConfigError("cannot inspect existing MCP config; left unchanged");
     }
   }
@@ -2270,27 +2560,29 @@ export function registerLocusInMcpConfig(
   }
   // The forgiving pure parser is useful for previews, but registration must
   // never replace an unreadable config and silently discard other servers.
-  let parsed: McpConfigJson = { mcpServers: {} };
+  let parsed: Record<string, unknown> = { mcpServers: {} };
   if (!created) {
     let value: unknown;
     try {
-      value = JSON.parse(raw);
+      value = parseJsonUnknown(raw);
     } catch {
       // Parser diagnostics may include configuration content. Do not echo it.
       throw new LocusMcpConfigError("existing MCP config is not valid JSON; left unchanged");
     }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    if (!isRecord(value)) {
       throw new LocusMcpConfigError("existing MCP config must be an object; left unchanged");
     }
-    parsed = value as McpConfigJson;
-    if (
-      "mcpServers" in parsed &&
-      (parsed.mcpServers === null ||
-        typeof parsed.mcpServers !== "object" ||
-        Array.isArray(parsed.mcpServers))
-    ) {
-      throw new LocusMcpConfigError("existing mcpServers must be an object; left unchanged");
+    if ("mcpServers" in value) {
+      if (!isRecord(value.mcpServers)) {
+        throw new LocusMcpConfigError("existing mcpServers must be an object; left unchanged");
+      }
+      for (const entry of Object.values(value.mcpServers)) {
+        if (!isRecord(entry)) {
+          throw new LocusMcpConfigError("existing mcpServers entries must be objects; left unchanged");
+        }
+      }
     }
+    parsed = value;
   }
   const merged = mergeLocusIntoMcpConfig(parsed, opts);
 
@@ -2476,20 +2768,19 @@ export function parseMcpMintOutput(raw: string): LocusMcpGrantMint {
   }
   let v: unknown;
   try {
-    v = JSON.parse(text);
+    v = parseJsonUnknown(text);
   } catch {
     throw new LocusMcpGrantError("mcp mint output is not valid JSON");
   }
-  if (v === null || typeof v !== "object" || Array.isArray(v)) {
+  if (!isRecord(v)) {
     throw new LocusMcpGrantError("mcp mint root is not an object");
   }
-  const obj = v as Record<string, unknown>;
-  const grantId = typeof obj.grant_id === "string" ? obj.grant_id : "";
-  const token = typeof obj.token === "string" ? obj.token : "";
-  const sessionId = typeof obj.session_id === "string" ? obj.session_id : "";
-  const binding = typeof obj.binding === "string" ? obj.binding : "";
-  const tenant = typeof obj.tenant === "string" ? obj.tenant : "";
-  const expiresAt = typeof obj.expires_at === "string" ? obj.expires_at : "";
+  const grantId = typeof v.grant_id === "string" ? v.grant_id : "";
+  const token = typeof v.token === "string" ? v.token : "";
+  const sessionId = typeof v.session_id === "string" ? v.session_id : "";
+  const binding = typeof v.binding === "string" ? v.binding : "";
+  const tenant = typeof v.tenant === "string" ? v.tenant : "";
+  const expiresAt = typeof v.expires_at === "string" ? v.expires_at : "";
   if (!GRANT_ID_RE.test(grantId)) {
     throw new LocusMcpGrantError("mcp mint grant_id is malformed");
   }
@@ -2509,8 +2800,8 @@ export function parseMcpMintOutput(raw: string): LocusMcpGrantMint {
     binding,
     tenant,
     expires_at: expiresAt,
-    label: typeof obj.label === "string" ? obj.label : null,
-    serve: typeof obj.serve === "string" ? obj.serve : undefined,
+    label: typeof v.label === "string" ? v.label : null,
+    serve: typeof v.serve === "string" ? v.serve : undefined,
   };
 }
 
@@ -2531,7 +2822,7 @@ export function parseMcpListOutput(raw: string): LocusMcpGrantListEntry[] {
   }
   let v: unknown;
   try {
-    v = JSON.parse(text);
+    v = parseJsonUnknown(text);
   } catch {
     throw new LocusMcpGrantError("mcp list output is not valid JSON");
   }
@@ -2539,30 +2830,29 @@ export function parseMcpListOutput(raw: string): LocusMcpGrantListEntry[] {
     throw new LocusMcpGrantError("mcp list root is not an array");
   }
   return v.map((row, i) => {
-    if (row === null || typeof row !== "object" || Array.isArray(row)) {
+    if (!isRecord(row)) {
       throw new LocusMcpGrantError(`mcp list row ${i} is not an object`);
     }
-    const r = row as Record<string, unknown>;
-    const grantId = typeof r.grant_id === "string" ? r.grant_id : "";
+    const grantId = typeof row.grant_id === "string" ? row.grant_id : "";
     if (!GRANT_ID_RE.test(grantId)) {
       throw new LocusMcpGrantError(`mcp list row ${i} grant_id is malformed`);
     }
-    if (typeof r.binding !== "string" || typeof r.tenant !== "string") {
+    if (typeof row.binding !== "string" || typeof row.tenant !== "string") {
       throw new LocusMcpGrantError(`mcp list row ${i} missing binding/tenant`);
     }
-    if (typeof r.expired !== "boolean" || typeof r.revoked !== "boolean") {
+    if (typeof row.expired !== "boolean" || typeof row.revoked !== "boolean") {
       throw new LocusMcpGrantError(`mcp list row ${i} expired/revoked not boolean`);
     }
-    const live = r.live_http_sessions;
+    const live = row.live_http_sessions;
     return {
       grant_id: grantId,
-      binding: r.binding,
-      tenant: r.tenant,
-      label: typeof r.label === "string" ? r.label : null,
-      expires_at: typeof r.expires_at === "string" ? r.expires_at : "",
-      expired: r.expired,
-      revoked: r.revoked,
-      session_id: typeof r.session_id === "string" ? r.session_id : "",
+      binding: row.binding,
+      tenant: row.tenant,
+      label: typeof row.label === "string" ? row.label : null,
+      expires_at: typeof row.expires_at === "string" ? row.expires_at : "",
+      expired: row.expired,
+      revoked: row.revoked,
+      session_id: typeof row.session_id === "string" ? row.session_id : "",
       live_http_sessions:
         typeof live === "number" && Number.isFinite(live) && live >= 0 ? live : 0,
     };
@@ -2607,19 +2897,13 @@ function tenantErrorObject(body: unknown): Record<string, unknown> | null {
     const text = body.trim();
     if (!text) return null;
     try {
-      const v = JSON.parse(text) as unknown;
-      if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-        return v as Record<string, unknown>;
-      }
+      const v = parseJsonUnknown(text);
+      return isRecord(v) ? v : null;
     } catch {
       return null;
     }
-    return null;
   }
-  if (body !== null && typeof body === "object" && !Array.isArray(body)) {
-    return body as Record<string, unknown>;
-  }
-  return null;
+  return isRecord(body) ? body : null;
 }
 
 /**
@@ -2745,10 +3029,7 @@ export function locusMcpMint(
     throw new LocusMcpGrantError(`mcp mint failed: ${r.error.message}`);
   }
   if (r.status !== 0) {
-    // stderr only — mint stdout is the one-time token payload, never echoed.
-    throw new LocusMcpGrantError(
-      `mcp mint exit ${r.status}: ${(r.stderr ?? "").trim() || "unknown"}`,
-    );
+    throw new LocusMcpGrantError(`mcp mint failed (${r.signal ?? `exit ${r.status}`})`);
   }
   const mint = parseMcpMintOutput(r.stdout ?? "");
   if (mint.binding !== binding.trim()) {
@@ -2931,7 +3212,7 @@ export async function withLocusMcpTenant<T>(
 /** Minimal fetch surface so the drop-in stays dependency- and lib-agnostic. */
 type FetchLike = (
   url: string,
-  init?: { headers?: Record<string, string>; signal?: unknown },
+  init?: { headers?: Record<string, string>; signal?: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 export interface LocusMtPreflightOptions {
@@ -2984,9 +3265,9 @@ export interface LocusMtPreflightResult {
 export async function locusMtPreflight(
   opts?: LocusMtPreflightOptions,
 ): Promise<LocusMtPreflightResult> {
-  const f =
+  const f: FetchLike | undefined =
     opts?.fetchFn ??
-    ((globalThis as { fetch?: FetchLike }).fetch as FetchLike | undefined);
+    (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined);
   if (!f) {
     return {
       reachable: false,
@@ -2997,12 +3278,10 @@ export async function locusMtPreflight(
   }
   const base = (opts?.baseUrl ?? DEFAULT_MCP_HTTP_URL).replace(/\/+$/, "");
   const timeoutMs = opts?.timeoutMs ?? TIMEOUT_MS;
-  const signalOf = () =>
-    (
-      globalThis as {
-        AbortSignal?: { timeout?: (ms: number) => unknown };
-      }
-    ).AbortSignal?.timeout?.(timeoutMs);
+  const signalOf = (): AbortSignal | undefined =>
+    typeof globalThis.AbortSignal?.timeout === "function"
+      ? globalThis.AbortSignal.timeout(timeoutMs)
+      : undefined;
 
   try {
     const health = await f(`${base}/health`, { signal: signalOf() });

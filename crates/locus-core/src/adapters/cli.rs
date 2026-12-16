@@ -21,28 +21,36 @@ impl CliRoute {
             .filter_map(|name| adapter_for(name))
             .find(|adapter| adapter.cli_name() == Some(cli))
             .ok_or_else(|| {
-                LocusError::msg("unsupported CLI for --for; use gh, vercel, supabase, or aws")
+                LocusError::msg(
+                    "unsupported CLI for --for: only gh, vercel, supabase, and aws have isolated CLI routes — \
+                     run `locus exec --for gh -- gh <args>` or omit `--for` and run `locus exec -- <command>`",
+                )
             })?;
         // An explicit executable path is supported, but a shell or a different
         // CLI cannot silently receive the selected provider's credentials.
         if Path::new(program).file_name().and_then(|s| s.to_str()) != Some(cli) {
-            return Err(LocusError::msg(
-                "--for CLI must match the command executable name",
-            ));
+            return Err(LocusError::msg(format!(
+                "--for {cli} must match the command executable name: Locus refuses to hand {cli} credentials to another executable — \
+                 run `locus exec --for {cli} -- {cli} <args>`"
+            )));
         }
+        let alias = crate::recovery::alias_or_placeholder(&binding.alias);
         let mut providers = binding
             .providers
             .iter()
             .filter(|p| p.provider.eq_ignore_ascii_case(adapter.name()));
         let provider = providers.next().ok_or_else(|| {
             LocusError::msg(format!(
-                "CLI {cli} is not pinned: the active binding has no {} provider",
+                "CLI {cli} is not pinned: the active binding `{alias}` has no {} provider — \
+                 inspect it with `locus binding show {alias}` or switch to a binding with {} via `locus enter <alias>`",
+                adapter.name(),
                 adapter.name()
             ))
         })?;
         if providers.next().is_some() {
             return Err(LocusError::msg(format!(
-                "ambiguous CLI route: the active binding has multiple {} providers",
+                "ambiguous CLI route: the active binding `{alias}` defines multiple {} providers so Locus will not guess — \
+                 inspect with `locus binding show {alias}` and split them into separate bindings",
                 adapter.name()
             )));
         }
@@ -72,8 +80,10 @@ impl CliRoute {
                 })
             })
         {
+            let alias = crate::recovery::alias_or_placeholder(&self.binding.alias);
             return Err(LocusError::msg(format!(
-                "credential resolve failed for routed {} CLI; a complete credential is required",
+                "credential resolve failed for routed {} CLI: a complete credential is required so the CLI cannot fall back to ambient login — \
+                 export the `env:VAR` variable referenced by `{alias}` (inspect with `locus binding show {alias}` and `locus doctor`)",
                 self.adapter.name()
             )));
         }

@@ -224,7 +224,8 @@ pub(crate) fn existing_store() -> Result<Store> {
     let home = locus_core::locus_home()?;
     Store::open_existing(&home).map_err(|_| {
         anyhow!(
-            "{} is not initialized — nothing to plan against (preview setup with `locus init --dry-run`)",
+            "{} is not initialized: there is no Locus home to plan against — \
+             run `locus init` first (preview it with `locus init --dry-run`)",
             home.display()
         )
     })

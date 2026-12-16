@@ -178,4 +178,10 @@ for (const [name, locus] of [["phantom", phantom], ["ashlr-hub", legacyHub]]) {
     assert.equal(fs.readFileSync(path, "utf8"), original);
     assert.equal(fs.readFileSync(second, "utf8"), original);
   });
+  test(`${name}: non-object lstatSync error fails closed with LocusMcpConfigError`, (t) => {
+    const { path } = fixture(t);
+    fault(t, "lstatSync", () => () => { throw null; });
+    assert.throws(() => locus.registerLocusInMcpConfig(path, options), locus.LocusMcpConfigError);
+    assert.equal(fs.readFileSync(path, "utf8"), original);
+  });
 }

@@ -1,5 +1,5 @@
 //! Validate documentation against help only: never execute a documented command.
-use super::doc_facts::{code_spans, help_commands, locus_output};
+use super::doc_facts::{code_spans, help_commands, locus_output, read_doc, DOCS};
 use std::collections::BTreeMap;
 #[derive(Default)]
 struct Catalog(BTreeMap<Vec<String>, String>);
@@ -82,6 +82,13 @@ fn expand(text: &str) -> Vec<String> {
     forms
 }
 fn audit(doc: &str) -> Vec<String> {
+    audit_named("README.md", doc, false)
+}
+/// `strict` is for docs other than the README: those mix TOML (`binding =`,
+/// `upstream = {…}`) and prose (`which locus locus-mcp`) into code spans, so
+/// only a fragment that starts with `locus ` (or follows a `-- ` runner, as in
+/// `claude mcp add locus -- locus mcp`) counts as an invocation.
+fn audit_named(name: &str, doc: &str, strict: bool) -> Vec<String> {
     let mut catalog = Catalog::default();
     let root = help_commands(&catalog.help(&[]));
     let mut failures = Vec::new();
@@ -117,8 +124,11 @@ fn audit(doc: &str) -> Vec<String> {
                 if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) {
                     continue;
                 }
+                if strict && !prefix.is_empty() && !prefix.ends_with("-- ") {
+                    continue;
+                }
                 rest
-            } else if root.contains(fragment.split_whitespace().next().unwrap_or("")) {
+            } else if !strict && root.contains(fragment.split_whitespace().next().unwrap_or("")) {
                 fragment
             } else {
                 continue;
@@ -137,7 +147,7 @@ fn audit(doc: &str) -> Vec<String> {
                             path.pop();
                             parent = path;
                         }
-                        Err(error) => failures.push(format!("README.md:{line}: {error} ({form})")),
+                        Err(error) => failures.push(format!("{name}:{line}: {error} ({form})")),
                     }
                 }
             }
@@ -289,6 +299,36 @@ fn readme_commands_and_flags_exist() {
     let failures = audit(include_str!("../../../README.md"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+/// Every agent-facing doc (doc_facts::DOCS) gets the same subcommand and flag
+/// audit as the README, so a renamed flag cannot survive in docs/mcp.md or
+/// CLAUDE.md after the README is fixed.
+#[test]
+fn agent_docs_commands_and_flags_exist() {
+    let failures: Vec<String> = DOCS
+        .iter()
+        .flat_map(|name| audit_named(name, &read_doc(name), true))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+/// `locus-cli` packages both `locus` and `locus-mcp`, so `cargo run -p locus-cli`
+/// without `--bin` fails. Verify documented `cargo run` snippets select `--bin`.
+#[test]
+fn documented_cargo_run_invocations_select_binary() {
+    let mut failures = Vec::new();
+    for rel in [
+        "CLAUDE.md",
+        "apps/dashboard/README.md",
+        "docs/registry-manifest-provenance.md",
+    ] {
+        for (line, span) in code_spans(&read_doc(rel)) {
+            if span.contains("cargo run") && span.contains("locus-cli") && !span.contains("--bin ")
+            {
+                failures.push(format!("{rel}:{line}: missing `--bin locus`: {span}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
 #[test]
 fn rejects_stale_commands_flags_and_compact_alternatives() {
     for sample in [
@@ -303,7 +343,18 @@ fn rejects_stale_commands_flags_and_compact_alternatives() {
         "`locus --json adapter --dry-run registry index nonexistent`",
     ] {
         assert!(!audit(sample).is_empty(), "accepted {sample}");
+        assert!(
+            !audit_named("doc.md", sample, true).is_empty(),
+            "strict accepted {sample}"
+        );
     }
+    // Strict mode ignores TOML keys and prose that merely mention `locus`.
+    assert!(audit_named(
+        "doc.md",
+        "```toml\nbinding = \"acme\"\nupstream = { recipe = \"github-mcp\" }\n```\n`which locus locus-mcp`\n`locus whoami --json`",
+        true,
+    )
+    .is_empty());
     assert!(audit(concat!(
         "`locus exec -- child --nonexistent`\n`locus exec --dry-run -- child`\n",
         "```sh\ncargo install --git https://github.com/ashlrai/locus locus-cli --locked\n",

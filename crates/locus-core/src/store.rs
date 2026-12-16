@@ -29,10 +29,10 @@ use crate::session::{
 use crate::ticket::{self, CapabilityTicket};
 use crate::workspace::{find_workspace, WorkspaceConfig};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 /// Home directory permissions (unix): [`Store::open`] creates a missing
 /// `$LOCUS_HOME` with mode 0700. An existing home that is a real directory
@@ -66,6 +66,28 @@ use std::path::{Path, PathBuf};
 /// with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, then `fstat` and
 /// `fchmod` act on that fd. A symlinked home fails the open with `ELOOP` (or
 /// `ENOTDIR` on some platforms) and is skipped with a warning.
+/// The active pin was not minted by a local operator (`locus enter`/`pin`):
+/// a CI, run, or delegated session cannot drive the control plane.
+fn local_control_required(operation: &str) -> LocusError {
+    LocusError::msg(format!(
+        "{operation} requires an authenticated local-control session: the active pin was minted \
+         for a CI, run, or delegated session, which cannot drive the control plane — \
+         human re-pin required: `locus leave --force`, then `locus enter <alias>` from an operator shell"
+    ))
+}
+
+/// An I/O failure creating or opening the Locus home: name the path, the OS
+/// reason, and how to point Locus at a usable directory.
+fn home_unusable_error(home: &Path, io: &std::io::Error) -> LocusError {
+    LocusError::msg(format!(
+        "cannot use Locus home {}: {io} — it must be a directory you own and can write; \
+         check it with `ls -ld {}`, or point Locus at another one with \
+         `export LOCUS_HOME=\"$HOME/.locus\"` and run `locus init`",
+        home.display(),
+        home.display()
+    ))
+}
+
 fn ensure_private_home(home: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -184,11 +206,55 @@ pub struct PinResolution {
     pub ttl_source: &'static str,
 }
 
-#[derive(Debug, Clone)]
 pub struct Store {
     home: PathBuf,
     /// Opened with [`Store::open_existing`]: never mint a seal key.
     existing_only: bool,
+    /// The seal key as first resolved by this store. `Store::open` already
+    /// mints-or-reads `daemon.key` once; before this cache every
+    /// `seal_key()` repeated the stat + open + read + hex parse — several
+    /// times inside one `whoami`/`exec`, and on every locus-mcp request.
+    /// Clones share the entry (same home ⇒ same key). `existing_only`
+    /// stores never populate it: their per-call strict file check is kept.
+    /// `daemon.key` has no runtime rotation path, so a process's cached key
+    /// is current; the authority broker remains the per-call live check.
+    seal_key: std::sync::Arc<std::sync::OnceLock<SealKey>>,
+}
+
+// Hand-rolled: `seal_key` holds secret material and must never be printed.
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("home", &self.home)
+            .field("existing_only", &self.existing_only)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for Store {
+    fn clone(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            existing_only: self.existing_only,
+            seal_key: self.seal_key.clone(),
+        }
+    }
+}
+
+/// A pinned session with each of its bindings, keyed by alias in
+/// [`Session::all_aliases`] order (primary first): see
+/// [`Store::check_drift_and_freeze_checked`].
+pub type PinnedBindings = (Session, Vec<(String, Binding)>);
+
+/// One read of the active pin for `status` / `whoami`: see [`Store::check_pin`].
+#[derive(Debug)]
+pub struct PinCheck {
+    /// The pin as stored (after any freeze the drift check wrote).
+    pub session: Session,
+    /// Seal HMAC verifies and the session has not expired.
+    pub seal_ok: bool,
+    /// What [`Store::whoami`] returns for this pin.
+    pub whoami: Result<Whoami>,
 }
 
 #[derive(Debug, Clone)]
@@ -206,24 +272,45 @@ impl Store {
 
     pub fn open(home: impl Into<PathBuf>) -> Result<Self> {
         let home = home.into();
-        ensure_private_home(&home)?;
-        let home = fs::canonicalize(home)?;
-        fs::create_dir_all(home.join("bindings"))?;
-        fs::create_dir_all(home.join("workspaces"))?;
-        fs::create_dir_all(home.join("sessions"))?;
-        fs::create_dir_all(home.join("workers"))?;
-        fs::create_dir_all(home.join("audit"))?;
-        fs::create_dir_all(home.join("approvals"))?;
-        fs::create_dir_all(home.join("engagements"))?;
-        fs::create_dir_all(home.join("archives"))?;
-        fs::create_dir_all(home.join("runtime"))?;
+        let home = Self::prepare_home(&home).map_err(|e| match e {
+            LocusError::Io(io) => home_unusable_error(&home, &io),
+            other => other,
+        })?;
         let s = Self {
             home,
             existing_only: false,
+            seal_key: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
         // Ensure seal key exists
         let _ = s.seal_key()?;
         Ok(s)
+    }
+
+    /// Create (0700) and canonicalize the home and its subdirectories.
+    fn prepare_home(home: &Path) -> Result<PathBuf> {
+        ensure_private_home(home)?;
+        let home = fs::canonicalize(home)?;
+        for dir in [
+            "bindings",
+            "workspaces",
+            "sessions",
+            "workers",
+            "audit",
+            "approvals",
+            "engagements",
+            "archives",
+            "runtime",
+        ] {
+            // `create_dir_all` issues a failing mkdir before it stats an
+            // existing directory; the steady state is "already there", so
+            // probe first (one stat instead of mkdir + stat, nine times per
+            // open, which every MCP request pays).
+            let path = home.join(dir);
+            if !path.is_dir() {
+                fs::create_dir_all(&path)?;
+            }
+        }
+        Ok(home)
     }
 
     /// Open an initialized home without creating, chmod-ing or minting
@@ -234,7 +321,7 @@ impl Store {
         let home = home.into();
         let not_initialized = || {
             LocusError::msg(format!(
-                "{} is not initialized (no seal key)",
+                "{} is not initialized (no seal key): run `locus quickstart` (or `locus init`) to create it, or point LOCUS_HOME at an initialized home",
                 home.display()
             ))
         };
@@ -243,6 +330,7 @@ impl Store {
         let s = Self {
             home: canonical,
             existing_only: true,
+            seal_key: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
         if !s.seal_key_path().exists() && fs::symlink_metadata(s.seal_key_path()).is_err() {
             return Err(not_initialized());
@@ -278,7 +366,7 @@ impl Store {
     }
 
     pub fn config_path(&self) -> PathBuf {
-        self.home.join("config.toml")
+        config::config_path(&self.home)
     }
 
     pub fn seal_key_path(&self) -> PathBuf {
@@ -308,15 +396,21 @@ impl Store {
         if self.existing_only {
             return self.seal_key_existing();
         }
+        if let Some(key) = self.seal_key.get() {
+            return Ok(key.clone());
+        }
         let path = self.seal_key_path();
-        if path.exists() {
+        let key = if path.exists() {
             let hex = fs::read_to_string(&path)?;
-            SealKey::from_hex(hex.trim())
+            SealKey::from_hex(hex.trim())?
         } else {
             let key = SealKey::generate();
-            write_secret_file(&path, key.to_hex().as_bytes())?;
-            Ok(key)
-        }
+            crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
+            key
+        };
+        // `set` can only lose to a same-process racing open; the winner read
+        // or minted the same path a syscall earlier, so reuse its key.
+        Ok(self.seal_key.get_or_init(|| key).clone())
     }
 
     /// Read the existing seal key without ever generating one. Opens with
@@ -454,9 +548,7 @@ impl Store {
         resolved.session.verify_seal(&self.seal_key()?)?;
         self.validate_session_authority(&resolved.session)?;
         if resolved.session.authority != SessionAuthority::LocalControl {
-            return Err(LocusError::msg(format!(
-                "{operation} requires an authenticated local-control session"
-            )));
+            return Err(local_control_required(operation));
         }
         Ok(())
     }
@@ -502,9 +594,7 @@ impl Store {
         // the operator explicitly clears it with `locus leave --force`.
         session.verify_seal(&self.seal_key()?)?;
         if session.authority != SessionAuthority::LocalControl {
-            return Err(LocusError::msg(format!(
-                "{operation} requires an authenticated local-control session"
-            )));
+            return Err(local_control_required(operation));
         }
         // Authenticate the capability BEFORE classifying the old pin, and
         // before any new broker can start under the presented capability:
@@ -578,9 +668,7 @@ impl Store {
         }
         session.verify(&key)?;
         if session.authority != SessionAuthority::LocalControl {
-            return Err(LocusError::msg(
-                "renew requires an authenticated local-control session",
-            ));
+            return Err(local_control_required("renew"));
         }
         self.validate_session_authority(&session)?;
 
@@ -655,14 +743,8 @@ impl Store {
 
     /// [`Store::save_binding`] that refuses, under the bindings lock, to
     /// replace an existing binding unless `replace` is set, so a check made
-    /// before the write cannot be raced by another writer.
-    pub fn create_binding(&self, binding: &Binding, replace: bool) -> Result<PathBuf> {
-        self.create_binding_with_outcome(binding, replace)
-            .map(|(path, _)| path)
-    }
-
-    /// Create a binding and report whether its file was written, determined
-    /// while holding the bindings lock.
+    /// before the write cannot be raced by another writer. Also reports
+    /// whether the file was written, determined while holding the lock.
     pub fn create_binding_with_outcome(
         &self,
         binding: &Binding,
@@ -685,8 +767,8 @@ impl Store {
         if metadata.file_type().is_symlink() {
             return Ok(false);
         }
-        let raw = fs::read_to_string(&path)
-            .map_err(|_| LocusError::msg(format!("binding '{}' is unreadable", binding.alias)))?;
+        let raw =
+            fs::read_to_string(&path).map_err(|_| binding_unreadable_error(&binding.alias))?;
         let existing = parse_binding_safely(&raw, &binding.alias)?;
         Ok(existing.to_toml()? == binding.to_toml()?)
     }
@@ -710,9 +792,7 @@ impl Store {
         let _lock = crate::credential_migration::lock_bindings(self)?;
         let path = self.bindings_dir().join(format!("{}.toml", binding.alias));
         ensure_under_dir(&self.bindings_dir(), &path)?;
-        // `fs::write` follows a symlink, and a dangling one passes the
-        // containment check above, so a planted `bindings/x.toml` link would
-        // send the binding to wherever it points. Never write through one.
+        // Refuse an existing binding link even when replacement is requested.
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(LocusError::msg(format!(
@@ -723,21 +803,22 @@ impl Store {
                 )));
             }
             Ok(_) if !replace => {
-                let existing = fs::read_to_string(&path).map_err(|_| {
-                    LocusError::msg(format!("binding '{}' is unreadable", binding.alias))
-                })?;
+                let existing = fs::read_to_string(&path)
+                    .map_err(|_| binding_unreadable_error(&binding.alias))?;
                 let existing = parse_binding_safely(&existing, &binding.alias)?;
                 if existing.to_toml()? == binding.to_toml()? {
                     return Ok((path, false));
                 }
                 return Err(LocusError::msg(format!(
-                    "binding '{}' already exists; nothing written",
-                    binding.alias
+                    "binding '{alias}' already exists; nothing written — inspect it with \
+                     `locus binding show {alias}`, replace it with `locus binding add {alias} --force`, \
+                     or choose another alias",
+                    alias = binding.alias
                 )));
             }
             _ => {}
         }
-        fs::write(&path, binding.to_toml()?)?;
+        crate::fs_atomic::write_private(&path, binding.to_toml()?.as_bytes())?;
         self.audit("binding.save", &binding.alias, None)?;
         Ok((path, true))
     }
@@ -750,7 +831,7 @@ impl Store {
             || alias_or_id.contains('\0')
         {
             return Err(LocusError::msg(format!(
-                "invalid binding name '{alias_or_id}': path separators and '..' are not allowed"
+                "invalid binding name '{alias_or_id}': path separators and '..' are not allowed; use the alias shown by `locus binding list`"
             )));
         }
         // Prefer alias filename (alias charset validated on save; still constrain join)
@@ -758,8 +839,8 @@ impl Store {
         let by_alias = self.bindings_dir().join(format!("{alias_or_id}.toml"));
         if by_alias.exists() {
             ensure_under_dir(&self.bindings_dir(), &by_alias)?;
-            let raw = fs::read_to_string(&by_alias)
-                .map_err(|_| LocusError::msg(format!("binding '{alias_or_id}' is unreadable")))?;
+            let raw =
+                fs::read_to_string(&by_alias).map_err(|_| binding_unreadable_error(alias_or_id))?;
             let binding = parse_binding_safely(&raw, alias_or_id)?;
             validate_loaded_binding(&binding, alias_or_id)?;
             return Ok(binding);
@@ -775,6 +856,16 @@ impl Store {
     }
 
     pub fn list_bindings(&self) -> Result<Vec<BindingSummary>> {
+        Ok(self
+            .load_bindings()?
+            .iter()
+            .map(BindingSummary::from)
+            .collect())
+    }
+
+    /// Every binding, sorted by file name, read and parsed once under one
+    /// bindings lock. Fails closed on the first unreadable or invalid file.
+    pub fn load_bindings(&self) -> Result<Vec<Binding>> {
         let _lock = self.lock_bindings_for_read()?;
         let mut out = Vec::new();
         let dir = self.bindings_dir();
@@ -793,11 +884,10 @@ impl Store {
                 .and_then(|s| s.to_str())
                 .filter(|s| validate_name_component("alias", s).is_ok())
                 .unwrap_or("unknown");
-            let raw = fs::read_to_string(&path)
-                .map_err(|_| LocusError::msg(format!("binding '{label}' is unreadable")))?;
+            let raw = fs::read_to_string(&path).map_err(|_| binding_unreadable_error(label))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
-            out.push(BindingSummary::from(&binding));
+            out.push(binding);
         }
         Ok(out)
     }
@@ -848,22 +938,8 @@ impl Store {
         fs::create_dir_all(self.workspaces_dir())?;
         let path = self.workspaces_dir().join(format!("{name}.toml"));
         ensure_under_dir(&self.workspaces_dir(), &path)?;
-        fs::write(&path, cfg.to_toml()?)?;
+        crate::fs_atomic::write_private(&path, cfg.to_toml()?.as_bytes())?;
         Ok(path)
-    }
-
-    /// Load one workspace template by name.
-    pub fn load_workspace_template(&self, name: &str) -> Result<WorkspaceConfig> {
-        validate_name_component("workspace name", name)?;
-        let path = self.workspaces_dir().join(format!("{name}.toml"));
-        ensure_under_dir(&self.workspaces_dir(), &path)?;
-        if !path.exists() {
-            return Err(LocusError::msg(format!(
-                "workspace template not found: {name}"
-            )));
-        }
-        let raw = fs::read_to_string(&path)?;
-        WorkspaceConfig::parse(&raw)
     }
 
     /// List workspace templates as `(name, config)`.
@@ -1007,7 +1083,8 @@ impl Store {
         }
         if bindings.is_empty() {
             return Err(LocusError::msg(
-                "no bindings to export — add bindings first or pass --bindings",
+                "no bindings to export: this store has no bindings yet — add one with \
+                 `locus binding add <alias>` (or `locus init --with-samples`), then re-run `locus graph export`",
             ));
         }
 
@@ -1070,8 +1147,13 @@ impl Store {
         force: bool,
         write: bool,
     ) -> Result<GraphImportResult> {
-        let file_bytes = fs::read(path)
-            .map_err(|e| LocusError::msg(format!("read graph file {}: {e}", path.display())))?;
+        let file_bytes = fs::read(path).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read graph file {}: {e} — pass the path of a file written by \
+                     `locus graph export --out <file>`",
+                path.display()
+            ))
+        })?;
         let plain = decrypt_graph(&file_bytes, passphrase)?;
         let envelope = GraphEnvelope::from_json_bytes(&plain)?;
 
@@ -1169,23 +1251,12 @@ impl Store {
         self.pin_with_opts(alias_or_id, cwd, client, force, None, true, ttl)
     }
 
-    /// Experimental namespaced multi-binding pin.
+    /// Experimental namespaced multi-binding pin, with an explicit auto-leave
+    /// TTL request capped by the primary binding's `policy.max_ttl`.
     ///
     /// `aliases` must contain at least two distinct binding aliases. Tools are
     /// exposed as `alias__toolname` in locus-mcp. Primary (first) alias owns
     /// whoami tenant display and seal binding_id.
-    pub fn pin_namespaced(
-        &self,
-        aliases: &[String],
-        cwd: &Path,
-        client: Option<String>,
-        force: bool,
-    ) -> Result<Session> {
-        self.pin_namespaced_with_ttl(aliases, cwd, client, force, None)
-    }
-
-    /// [`Store::pin_namespaced`] with an explicit auto-leave TTL request,
-    /// capped by the primary binding's `policy.max_ttl`.
     pub fn pin_namespaced_with_ttl(
         &self,
         aliases: &[String],
@@ -1211,7 +1282,7 @@ impl Store {
         }
         if seen.len() < 2 {
             return Err(LocusError::msg(
-                "namespaced pin requires at least two distinct bindings",
+                "namespaced pin requires at least two distinct bindings: pass them as `--ns <alias1>,<alias2>` (list aliases with `locus binding list`), or pin one with `locus enter <alias>`",
             ));
         }
         let primary = seen[0].clone();
@@ -1415,12 +1486,8 @@ impl Store {
         force: bool,
     ) -> Result<(Session, McpGrant, String)> {
         let (session, _ci_path) = self.create_ci_session(alias_or_id, cwd, force, ttl)?;
-        let mut id_bytes = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut id_bytes);
-        let grant_id = hex::encode(id_bytes);
-        let mut secret_bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut secret_bytes);
-        let secret = hex::encode(secret_bytes);
+        let grant_id = crate::seal::random_hex(8);
+        let secret = crate::seal::random_hex(32);
         let token = format!("lmt_{grant_id}.{secret}");
         let token_seal = self
             .seal_key()?
@@ -1438,18 +1505,20 @@ impl Store {
             revoked: false,
         };
         fs::create_dir_all(self.mcp_grants_dir())?;
-        let path = self
-            .mcp_grant_path(&grant_id)
-            .ok_or_else(|| LocusError::msg("invalid grant id"))?;
+        let path = self.mcp_grant_path(&grant_id).ok_or_else(|| {
+            LocusError::msg("invalid grant id: list grants with `locus mcp list`")
+        })?;
         // Fail closed on grant_id collision: never overwrite an existing
         // grant record (create_new / O_EXCL semantics).
-        write_secret_file_new(&path, serde_json::to_string_pretty(&grant)?.as_bytes()).map_err(
-            |e| {
-                LocusError::msg(format!(
-                    "refusing to mint MCP grant `{grant_id}`: {e} (existing grant file is never overwritten)"
-                ))
-            },
-        )?;
+        crate::fs_atomic::write_private_new(
+            &path,
+            serde_json::to_string_pretty(&grant)?.as_bytes(),
+        )
+        .map_err(|e| {
+            LocusError::msg(format!(
+                "refusing to mint MCP grant `{grant_id}`: {e} (existing grant file is never overwritten)"
+            ))
+        })?;
         self.audit(
             "mcp.grant_mint",
             &grant.binding_alias,
@@ -1574,7 +1643,10 @@ impl Store {
         if let Some(path) = self.mcp_grant_path(grant_id) {
             // Mark revoked first so a crash between steps still fails closed,
             // then delete the record.
-            let _ = write_secret_file(&path, serde_json::to_string_pretty(&revoked)?.as_bytes());
+            let _ = crate::fs_atomic::write_private(
+                &path,
+                serde_json::to_string_pretty(&revoked)?.as_bytes(),
+            );
             let _ = fs::remove_file(&path);
         }
         if let Ok(Some(resolved)) = self.load_session_by_id_resolved(&grant.session_id) {
@@ -1591,26 +1663,13 @@ impl Store {
         Ok(Some(revoked))
     }
 
-    /// Load a session by `session_id` from `sessions/*.json` (active, run-*, ci-*).
-    pub fn load_session_by_id(&self, session_id: &str) -> Result<Option<Session>> {
-        Ok(self
-            .load_session_by_id_resolved(session_id)?
-            .map(|resolved| resolved.session))
-    }
-
     pub fn load_session_by_id_resolved(&self, session_id: &str) -> Result<Option<ResolvedSession>> {
         let Some(path) = self.session_path_by_id(session_id)? else {
             return Ok(None);
         };
         let backing_type = self.backing_type_for_path(&path)?;
-        let session = self.read_session_file(&path, backing_type)?;
-        Ok(
-            (session.session_id == session_id).then_some(ResolvedSession {
-                session,
-                path: self.canonical_session_path(&path)?,
-                backing_type,
-            }),
-        )
+        let resolved = self.read_session_resolved(&path, backing_type)?;
+        Ok((resolved.session.session_id == session_id).then_some(resolved))
     }
 
     fn session_path_by_id(&self, session_id: &str) -> Result<Option<PathBuf>> {
@@ -1918,49 +1977,27 @@ impl Store {
             .parent()
             .ok_or_else(|| LocusError::msg("session path has no parent"))?;
         fs::create_dir_all(parent)?;
-        // Write a fresh temp file, then rename over the target: rename
-        // replaces a symlink planted at the target instead of following it
-        // (plain `fs::write` would write through it to wherever it points).
-        let name = path.file_name().ok_or(LocusError::InvalidSeal)?;
-        let tmp = parent.join(format!(
-            ".{}.{}.tmp",
-            name.to_string_lossy(),
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&tmp);
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        // 0600 at creation: the session (control seal) is never readable by
-        // others, not even between open and a later chmod.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let written = opts
-            .open(&tmp)
-            .and_then(|mut f| {
-                use std::io::Write;
-                f.write_all(serde_json::to_string_pretty(session)?.as_bytes())?;
-                f.sync_all()
-            })
-            .and_then(|()| fs::rename(&tmp, path));
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
+        // Owner-only temp + rename: the session (control seal) is never
+        // readable by others, and rename replaces a symlink planted at the
+        // target instead of writing through it.
+        let bytes = serde_json::to_string_pretty(session)?;
+        crate::fs_atomic::write_private(path, bytes.as_bytes())?;
         // Make the rename itself durable.
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        crate::fs_atomic::sync_dir(parent)?;
         Ok(())
     }
 
     fn canonical_session_path(&self, path: &Path) -> Result<PathBuf> {
-        let sessions = fs::canonicalize(self.home.join("sessions"))?;
+        let sessions_dir = self.home.join("sessions");
+        let sessions = fs::canonicalize(&sessions_dir)?;
         let parent = path
             .parent()
             .ok_or_else(|| LocusError::msg("session path has no parent"))?;
-        if fs::canonicalize(parent)? != sessions {
+        // Every store-built session path sits directly in `sessions/`; its
+        // parent then canonicalizes to `sessions` by construction, so only a
+        // parent spelled differently needs its own realpath (one per pin read
+        // on the prompt hot path).
+        if parent != sessions_dir && fs::canonicalize(parent)? != sessions {
             return Err(LocusError::InvalidSeal);
         }
         let file_name = path.file_name().ok_or(LocusError::InvalidSeal)?;
@@ -1984,11 +2021,26 @@ impl Store {
     }
 
     fn read_session_file(&self, path: &Path, backing_type: SessionBackingType) -> Result<Session> {
+        Ok(self.read_session_resolved(path, backing_type)?.session)
+    }
+
+    /// Read and backing-check the session at `path`, returning it with the
+    /// canonical path it was read from (the path its backing was verified
+    /// against), so callers do not resolve that path a second time.
+    fn read_session_resolved(
+        &self,
+        path: &Path,
+        backing_type: SessionBackingType,
+    ) -> Result<ResolvedSession> {
         let canonical = self.canonical_session_path(path)?;
         let raw = fs::read_to_string(&canonical)?;
         let session: Session = serde_json::from_str(&raw)?;
         session.verify_backing(backing_type, &canonical)?;
-        Ok(session)
+        Ok(ResolvedSession {
+            session,
+            path: canonical,
+            backing_type,
+        })
     }
 
     fn save_session_at(&self, path: &Path, session: &Session) -> Result<()> {
@@ -2101,12 +2153,10 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let session = self.read_session_file(&path, SessionBackingType::Active)?;
-        Ok(Some(ResolvedSession {
-            session,
-            path: self.canonical_session_path(&path)?,
-            backing_type: SessionBackingType::Active,
-        }))
+        Ok(Some(self.read_session_resolved(
+            &path,
+            SessionBackingType::Active,
+        )?))
     }
 
     pub fn active_session(&self) -> Result<Option<Session>> {
@@ -2193,7 +2243,7 @@ impl Store {
         let report = crate::autopin_suggest::suggest(&self.home, cwd)?;
         let Some(alias) = report.suggestion.clone() else {
             return Err(LocusError::msg(format!(
-                "no autopin suggestion to apply ({}); nothing was written",
+                "no autopin suggestion to apply ({}); nothing was written. Pin by hand with `locus enter <alias>`, or re-check with `locus autopin suggest`",
                 report.reason
             )));
         };
@@ -2231,9 +2281,7 @@ impl Store {
                 // generation may already be gone, so revoke best-effort and
                 // clear it like an absent pin.
                 if s.authority != SessionAuthority::LocalControl {
-                    return Err(LocusError::msg(
-                        "leave active session requires authenticated local-control authority",
-                    ));
+                    return Err(local_control_required("leave active session"));
                 }
                 let _ = self.revoke_session_authority(s);
                 self.remove_worker_home_if_safe(&s.worker_home);
@@ -2253,9 +2301,7 @@ impl Store {
             if authentic {
                 self.validate_session_authority(s)?;
                 if s.authority != SessionAuthority::LocalControl {
-                    return Err(LocusError::msg(
-                        "leave active session requires authenticated local-control authority",
-                    ));
+                    return Err(local_control_required("leave active session"));
                 }
             }
             self.revoke_session_authority(s)?;
@@ -2489,13 +2535,17 @@ impl Store {
     ) -> Result<EngagementInitPlan> {
         validate_name_component("alias", alias)?;
         if tenant.trim().is_empty() {
-            return Err(LocusError::msg("tenant must be non-empty"));
+            return Err(LocusError::msg(
+                "tenant must be non-empty: pass `--tenant <name>`",
+            ));
         }
 
         let binding_path = self.bindings_dir().join(format!("{alias}.toml"));
         if binding_path.exists() && !force {
             return Err(LocusError::msg(format!(
-                "binding '{alias}' already exists — use --force to overwrite"
+                "binding '{alias}' already exists; nothing written — inspect it with \
+                 `locus binding show {alias}`, overwrite it with \
+                 `locus engagement init {alias} --tenant <tenant> --force`, or choose another alias"
             )));
         }
 
@@ -2616,7 +2666,7 @@ impl Store {
             lines.push_str(&serde_json::to_string(e)?);
             lines.push('\n');
         }
-        fs::write(&path, lines)?;
+        crate::fs_atomic::write_private(&path, lines.as_bytes())?;
         self.audit(
             "engagement.archive",
             alias,
@@ -2626,10 +2676,6 @@ impl Store {
             })),
         )?;
         Ok(path)
-    }
-
-    pub fn load_engagement_meta(&self, alias: &str) -> Result<Option<EngagementMeta>> {
-        engagement::read_meta(&self.engagements_dir(), alias)
     }
 
     // ── Whoami / isolation surface ────────────────────────────────────────
@@ -2655,6 +2701,63 @@ impl Store {
 
     fn whoami_from_session(&self, session: Session) -> Result<Whoami> {
         let binding = self.load_binding(&session.binding_alias)?;
+        Self::whoami_from_parts(session, &binding)
+    }
+
+    /// [`Store::check_drift_and_freeze`] followed by [`Store::whoami`], for
+    /// `locus status` and `locus whoami` (the shell prompt hook runs
+    /// `status --oneline` on every prompt). Same checks and outcomes, but the
+    /// pin is read and parsed once, the broker is asked once and the binding
+    /// is loaded once; the two separate calls did each of those two or three
+    /// times.
+    ///
+    /// `Ok(None)` means unpinned. The drift check runs only when the seal
+    /// (expiry aside) and the broker both accept the session: otherwise it
+    /// can never freeze, and these callers discarded its report anyway. A
+    /// freeze asks the broker again before writing (see
+    /// [`Store::check_drift_and_freeze_fresh`]); the frozen pin is then
+    /// re-read and checked from scratch.
+    pub fn check_pin(&self) -> Result<Option<PinCheck>> {
+        let Some(resolved) = self.resolve_active_session()? else {
+            return Ok(None);
+        };
+        let key = self.seal_key()?;
+        let seal = resolved.session.verify_seal(&key);
+        let seal_ok = seal.is_ok();
+        let seal_usable = matches!(seal, Ok(()) | Err(LocusError::SessionExpired(_)));
+        let authority = self.validate_session_authority(&resolved.session);
+        let binding = self.load_binding(&resolved.session.binding_alias);
+
+        if seal_usable && authority.is_ok() {
+            // Drift-check errors were always ignored here (`let _ =`).
+            let drift =
+                self.check_drift_and_freeze_inner(&resolved, true, binding.as_ref().ok(), None);
+            if drift.is_ok_and(|d| d.frozen) && !resolved.session.frozen {
+                return Ok(self.resolve_active_session()?.map(|fresh| PinCheck {
+                    seal_ok: fresh.session.verify_seal(&key).is_ok(),
+                    whoami: self.whoami_for(&fresh),
+                    session: fresh.session,
+                }));
+            }
+        }
+
+        let whoami = seal
+            .and(authority)
+            .and(binding)
+            .and_then(|binding| Self::whoami_from_parts(resolved.session.clone(), &binding));
+        Ok(Some(PinCheck {
+            session: resolved.session,
+            seal_ok,
+            whoami,
+        }))
+    }
+
+    /// Build a [`Whoami`] from a session + its binding already verified by a
+    /// caller-side check ([`Store::check_drift_and_freeze_checked`]): skips
+    /// the second session read, seal verify, broker round trip and binding
+    /// parse [`Store::whoami`] would repeat. `binding` must be
+    /// `session.binding_alias`'s — the pair is trusted as already proven.
+    pub fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
         let backing = session.backing.as_ref().ok_or(LocusError::InvalidSeal)?;
         Ok(Whoami {
             session_id: session.session_id,
@@ -2687,26 +2790,23 @@ impl Store {
         })
     }
 
-    /// Continuous identity check: re-load active session + binding and report drift.
-    ///
-    /// Never returns secrets. Returns `Ok` with a populated [`RuntimeDrift`] even
-    /// when unpinned (drift flags set). Does **not** mutate the session (see
-    /// [`check_drift_and_freeze`]).
+    /// Test shorthand: [`Self::verify_runtime_for`] on the active pin, or
+    /// [`RuntimeDrift::unpinned`] when there is none.
+    #[cfg(test)]
     pub fn verify_runtime(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.verify_runtime_for(&resolved),
-            None => {
-                let mut drift = empty_runtime_drift();
-                drift.issues.push("not_pinned".into());
-                Ok(drift)
-            }
+            None => Ok(RuntimeDrift::unpinned()),
         }
     }
 
-    /// [`Store::verify_runtime`] against an explicit resolved session (MCP
-    /// tenant grants) — identical checks, no `active.json` involvement.
+    /// Continuous identity check against an explicit resolved session (the
+    /// active pin, MCP tenant grants): re-load the binding and report drift.
+    ///
+    /// Never returns secrets. Does **not** mutate the session (see
+    /// [`check_drift_and_freeze`]). No `active.json` involvement.
     pub fn verify_runtime_for(&self, resolved: &ResolvedSession) -> Result<RuntimeDrift> {
-        self.verify_runtime_inner(resolved, false, None)
+        self.verify_runtime_inner(resolved, false, None, None)
     }
 
     /// Seal and broker checks, optionally reusing a validation and binding the
@@ -2716,11 +2816,16 @@ impl Store {
     /// skip the seal HMAC. `known_binding` is used only when its alias is the
     /// session's binding alias; otherwise the file is loaded again. A shared
     /// id with a different alias is not reused.
+    ///
+    /// `checked`, when given, receives every binding the check compared
+    /// against the pin, keyed by alias in [`Session::all_aliases`] order. It is
+    /// only meaningful when the returned drift is `ok`.
     fn verify_runtime_inner(
         &self,
         resolved: &ResolvedSession,
         authority_already_validated: bool,
         known_binding: Option<&Binding>,
+        mut checked: Option<&mut Vec<(String, Binding)>>,
     ) -> Result<RuntimeDrift> {
         let key = self.seal_key()?;
         let mut drift = empty_runtime_drift();
@@ -2828,6 +2933,12 @@ impl Store {
 
             drift.providers = binding.providers.iter().map(ProviderView::from).collect();
         }
+        if let Some(out) = checked.as_deref_mut() {
+            let primary = loaded_binding.or_else(|| known_binding.filter(|_| use_known).cloned());
+            if let Some(binding) = primary {
+                out.push((session.binding_alias.clone(), binding));
+            }
+        }
 
         // Namespaced secondary bindings
         for (i, alias) in session.namespaces.iter().enumerate() {
@@ -2842,6 +2953,11 @@ impl Store {
                         }
                         if !drift.issues.iter().any(|i| i == "namespace_drift") {
                             drift.issues.push("namespace_drift".into());
+                        }
+                    }
+                    if let Some(out) = checked.as_deref_mut() {
+                        if !out.iter().any(|(a, _)| a == alias) {
+                            out.push((alias.clone(), b));
                         }
                     }
                 }
@@ -2885,7 +3001,7 @@ impl Store {
     pub fn check_drift_and_freeze(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.check_drift_and_freeze_for(&resolved),
-            None => self.verify_runtime(),
+            None => Ok(RuntimeDrift::unpinned()),
         }
     }
 
@@ -2893,7 +3009,37 @@ impl Store {
     /// (MCP tenant grants). A freeze writes ONLY the resolved session's file
     /// (`save_session_at`) — `active.json` and other grants stay untouched.
     pub fn check_drift_and_freeze_for(&self, resolved: &ResolvedSession) -> Result<RuntimeDrift> {
-        self.check_drift_and_freeze_inner(resolved, false, None)
+        self.check_drift_and_freeze_inner(resolved, false, None, None)
+    }
+
+    /// [`Store::check_drift_and_freeze_for`] that also returns, when the pin
+    /// is healthy (`drift.ok`), the session and every binding the check just
+    /// compared against it, keyed by alias in [`Session::all_aliases`] order.
+    ///
+    /// For callers that would otherwise follow a healthy drift check with
+    /// [`Store::require_active`] (or [`Store::require_session_by_id`]) and a
+    /// load of each binding: MCP `tools/list` and `tools/call`. A healthy
+    /// drift already proved what those prove (seal, expiry, not frozen,
+    /// broker authority, every binding present and matching its pinned
+    /// fingerprint), so the second pin read, broker round trip and binding
+    /// parses were the same verdict paid for twice per request.
+    ///
+    /// `None` whenever the drift is not `ok` (including a freeze this call
+    /// wrote), so a caller can never get a session the check refused.
+    pub fn check_drift_and_freeze_checked(
+        &self,
+        resolved: &ResolvedSession,
+    ) -> Result<(RuntimeDrift, Option<PinnedBindings>)> {
+        let mut bindings = Vec::new();
+        let drift =
+            self.check_drift_and_freeze_inner(resolved, false, None, Some(&mut bindings))?;
+        let complete = bindings.iter().map(|(alias, _)| alias.as_str()).eq(resolved
+            .session
+            .all_aliases()
+            .iter()
+            .map(String::as_str));
+        let checked = (drift.ok && complete).then(|| (resolved.session.clone(), bindings));
+        Ok((drift, checked))
     }
 
     /// Drift check for a session [`Store::require_active_resolved`] just
@@ -2908,7 +3054,7 @@ impl Store {
         resolved: &ResolvedSession,
         binding: &Binding,
     ) -> Result<RuntimeDrift> {
-        self.check_drift_and_freeze_inner(resolved, true, Some(binding))
+        self.check_drift_and_freeze_inner(resolved, true, Some(binding), None)
     }
 
     fn check_drift_and_freeze_inner(
@@ -2916,9 +3062,14 @@ impl Store {
         resolved: &ResolvedSession,
         authority_already_validated: bool,
         known_binding: Option<&Binding>,
+        checked: Option<&mut Vec<(String, Binding)>>,
     ) -> Result<RuntimeDrift> {
-        let mut drift =
-            self.verify_runtime_inner(resolved, authority_already_validated, known_binding)?;
+        let mut drift = self.verify_runtime_inner(
+            resolved,
+            authority_already_validated,
+            known_binding,
+            checked,
+        )?;
         if !drift.pinned {
             return Ok(drift);
         }
@@ -3014,37 +3165,6 @@ impl Store {
         ticket::mint_ticket(&key, session_id, binding_id, tool, None)
     }
 
-    /// Mint with an explicit TTL (tests / longer CI windows).
-    pub fn mint_capability_ticket_ttl(
-        &self,
-        session_id: &str,
-        binding_id: &str,
-        tool: &str,
-        ttl: Duration,
-    ) -> Result<CapabilityTicket> {
-        let key = self.seal_key()?;
-        ticket::mint_ticket(&key, session_id, binding_id, tool, Some(ttl))
-    }
-
-    /// Verify a capability ticket against the daemon seal key (HMAC + TTL).
-    pub fn verify_capability_ticket(&self, ticket: &CapabilityTicket) -> Result<()> {
-        let key = self.seal_key()?;
-        ticket::verify_ticket(&key, ticket)
-    }
-
-    /// Verify from discrete fields (e.g. reconstructed from audit).
-    pub fn verify_capability_ticket_parts(
-        &self,
-        ticket_id: &str,
-        session_id: &str,
-        binding_id: &str,
-        tool: &str,
-        exp: i64,
-    ) -> Result<()> {
-        let key = self.seal_key()?;
-        ticket::verify_ticket_parts(&key, ticket_id, session_id, binding_id, tool, exp)
-    }
-
     // ── Audit ─────────────────────────────────────────────────────────────
 
     pub fn audit(&self, op: &str, binding: &str, detail: Option<serde_json::Value>) -> Result<()> {
@@ -3076,21 +3196,93 @@ impl Store {
         Ok(())
     }
 
+    /// [`Store::audit`] for long-running request loops (locus-mcp): the line
+    /// is still appended under the audit file lock before returning — the
+    /// same ack point [`Store::audit_via_broker`] uses — but the durability
+    /// `sync_all` runs on a dedicated flusher thread instead of the request
+    /// path. A crash between append and fsync can lose the line, the same
+    /// window the broker path already accepts; the write ordering and the
+    /// record are unchanged. If the flusher is busy or unavailable, the
+    /// caller syncs inline. Short-lived CLI calls also keep the inline fsync.
+    pub fn audit_deferred(
+        &self,
+        op: &str,
+        binding: &str,
+        detail: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let file = append_audit_line(&self.home, &audit_event_line(op, binding, detail, None))?;
+        // Release the file lock before queueing — the flusher owns the File
+        // until it fsyncs, and a still-held lock would stall the next append.
+        if file.unlock().is_err() {
+            // Lock could not be released for the flusher; pay the sync here
+            // rather than leave the record under a held lock.
+            file.sync_all()?;
+            return Ok(());
+        }
+        sync_or_defer(file, audit_sync_queue())?;
+        Ok(())
+    }
+
     /// Read all audit events (jsonl). Corrupt lines are skipped.
     pub fn read_audit_events(&self) -> Result<Vec<AuditEvent>> {
-        let path = self.audit_path();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(path)?;
         let mut out = Vec::new();
-        for line in raw.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        scan_audit_events(&self.audit_path(), |_, ev| {
+            out.push(ev);
+            std::ops::ControlFlow::Continue(())
+        })?;
+        Ok(out)
+    }
+
+    /// Like [`Store::read_audit_events`] for callers that only count and
+    /// classify events (doctor, forensics): `detail` is skipped, not built,
+    /// for all but the last `full_tail` events, which are parsed completely.
+    /// Validity is identical to the full read (same required fields, corrupt
+    /// lines skipped), so counts match; only the per-event JSON tree
+    /// allocation is avoided, which dominates on a large log.
+    pub fn read_audit_events_light(&self, full_tail: usize) -> Result<Vec<AuditEvent>> {
+        #[derive(serde::Deserialize)]
+        struct Light<'a> {
+            #[serde(borrow)]
+            ts: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            op: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            binding: std::borrow::Cow<'a, str>,
+            #[serde(default)]
+            #[allow(dead_code)]
+            detail: Option<serde::de::IgnoredAny>,
+        }
+        // Stream with the shared line loop: no whole-file String, and only the
+        // last `full_tail` raw lines are retained for the full re-parse.
+        let mut out: Vec<AuditEvent> = Vec::new();
+        let mut tail: std::collections::VecDeque<String> =
+            std::collections::VecDeque::with_capacity(full_tail + 1);
+        for_each_audit_line(&self.audit_path(), |_, line| {
+            let l = serde_json::from_str::<Light>(line).ok()?;
+            out.push(AuditEvent {
+                ts: l.ts.into_owned(),
+                op: l.op.into_owned(),
+                binding: l.binding.into_owned(),
+                detail: None,
+            });
+            if full_tail > 0 {
+                // Recycle the evicted line's buffer: one allocation per
+                // retained slot instead of one per audit line.
+                let mut slot = if tail.len() == full_tail {
+                    tail.pop_front().unwrap_or_default()
+                } else {
+                    String::with_capacity(line.len())
+                };
+                slot.clear();
+                slot.push_str(line);
+                tail.push_back(slot);
             }
-            if let Ok(ev) = serde_json::from_str::<AuditEvent>(line) {
-                out.push(ev);
+            Some(std::ops::ControlFlow::Continue(()))
+        })?;
+        let start = out.len() - tail.len();
+        for (ev, line) in out[start..].iter_mut().zip(&tail) {
+            if let Ok(full) = serde_json::from_str::<AuditEvent>(line) {
+                *ev = full;
             }
         }
         Ok(out)
@@ -3108,7 +3300,7 @@ impl Store {
     fn write_approval(&self, rec: &ApprovalRecord) -> Result<()> {
         fs::create_dir_all(self.approvals_dir())?;
         let path = self.approval_path(&rec.id)?;
-        fs::write(&path, serde_json::to_string_pretty(rec)?)?;
+        crate::fs_atomic::write_private(&path, &serde_json::to_vec_pretty(rec)?)?;
         Ok(())
     }
 
@@ -3119,7 +3311,10 @@ impl Store {
     pub fn load_approval(&self, id: &str) -> Result<ApprovalRecord> {
         let path = self.approval_path(id)?;
         if !path.exists() {
-            return Err(LocusError::msg(format!("approval not found: {id}")));
+            return Err(LocusError::msg(format!(
+                "approval not found: {id} — no approval record with that id exists under $LOCUS_HOME/approvals; \
+                 run `locus approve list` to see active approval ids"
+            )));
         }
         let raw = fs::read_to_string(&path)?;
         Ok(serde_json::from_str(&raw)?)
@@ -3127,27 +3322,7 @@ impl Store {
 
     /// All approval records on disk (any status). Corrupt files are skipped.
     pub fn list_approvals(&self) -> Result<Vec<ApprovalRecord>> {
-        let dir = self.approvals_dir();
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
-        let mut out = Vec::new();
-        let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let raw = match fs::read_to_string(&path) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
-            if let Ok(rec) = serde_json::from_str::<ApprovalRecord>(&raw) {
-                out.push(rec);
-            }
-        }
-        Ok(out)
+        Ok(list_approvals_in(&self.approvals_dir())?)
     }
 
     /// Pending tool calls blocked by `require_approval` (for `locus approve list`).
@@ -3248,7 +3423,8 @@ impl Store {
         let mut rec = self.load_approval(id)?;
         if rec.status == ApprovalStatus::Denied {
             return Err(LocusError::msg(format!(
-                "approval {id} was denied — request a new one"
+                "approval {id} was denied: a denied approval is final and cannot be granted — \
+                 re-run the tool call to open a new request, then find it with `locus approve list`"
             )));
         }
         if rec.status == ApprovalStatus::Approved {
@@ -3259,7 +3435,7 @@ impl Store {
 
         if rec.has_grant_from(principal) {
             return Err(LocusError::msg(format!(
-                "local advisory label '{principal}' is already recorded for approval {id}"
+                "local advisory label '{principal}' is already recorded for approval {id}; record a different label with `locus approve grant {id} --as <other-name>`, or check state with `locus approve list`"
             )));
         }
 
@@ -3359,7 +3535,7 @@ impl Store {
         let rec = self.load_approval(id)?;
         if !rec.is_valid_grant() {
             return Err(LocusError::msg(format!(
-                "approval {id} is not a valid grant (status={}, expired={})",
+                "approval {id} is not a valid grant (status={}, expired={}); re-run the tool call to open a new request, then find it with `locus approve list`",
                 rec.status.as_str(),
                 rec.expires_at
                     .map(|e| (Utc::now() > e).to_string())
@@ -3369,7 +3545,7 @@ impl Store {
         let digest = args_digest(args);
         if !rec.matches_call(tool, binding, &digest) {
             return Err(LocusError::msg(format!(
-                "approval {id} does not match this call (tool/binding/args_digest)"
+                "approval {id} does not match this call (tool/binding/args_digest); a grant covers exactly one call, so re-run the tool call to open a new request and find it with `locus approve list`"
             )));
         }
         Ok(rec)
@@ -3391,10 +3567,7 @@ impl Store {
         let mut writable = false;
 
         if exists {
-            // Probe writability without leaving debris when possible
-            let probe = dir.join(".locus_write_probe");
-            writable = fs::write(&probe, b"ok").is_ok();
-            let _ = fs::remove_file(&probe);
+            writable = dir_is_writable(&dir);
 
             if let Ok(entries) = fs::read_dir(&dir) {
                 for ent in entries.flatten() {
@@ -3506,6 +3679,33 @@ pub(crate) fn append_audit_line(home: &Path, line: &str) -> Result<fs::File> {
     Ok(f)
 }
 
+/// Process-wide fsync worker for [`Store::audit_deferred`]: receives each
+/// appended (and unlocked) audit file and `sync_all`s it off the request
+/// path. At most one file waits behind the sync in progress.
+fn audit_sync_queue() -> &'static mpsc::SyncSender<fs::File> {
+    static QUEUE: std::sync::OnceLock<mpsc::SyncSender<fs::File>> = std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<fs::File>(1);
+        // If spawning fails, dropping the receiver selects the inline fallback.
+        let _ = std::thread::Builder::new()
+            .name("locus-audit-fsync".into())
+            .spawn(move || {
+                while let Ok(file) = rx.recv() {
+                    let _ = file.sync_all();
+                }
+            });
+        tx
+    })
+}
+
+fn sync_or_defer(file: fs::File, queue: &mpsc::SyncSender<fs::File>) -> std::io::Result<()> {
+    use mpsc::TrySendError::{Disconnected, Full};
+    match queue.try_send(file) {
+        Ok(()) => Ok(()),
+        Err(Full(file) | Disconnected(file)) => file.sync_all(),
+    }
+}
+
 fn sanitize_audit_value(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(object) => serde_json::Value::Object(
@@ -3556,44 +3756,81 @@ fn sanitize_session_suffix(suffix: &str) -> String {
         .collect()
 }
 
+/// Whether this process may create entries in `dir`.
+///
+/// Unix asks the kernel (`faccessat` with the effective ids) instead of
+/// creating and unlinking a probe file, so a read-only diagnostic such as
+/// `locus doctor` writes nothing and pays no create/unlink per run.
+#[cfg(unix)]
+fn dir_is_writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the whole call.
+    let rc = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    };
+    rc == 0
+}
+
+/// Whether this process may create entries in `dir` (create-and-remove probe).
+#[cfg(not(unix))]
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(".locus_write_probe");
+    let writable = fs::write(&probe, b"ok").is_ok();
+    let _ = fs::remove_file(&probe);
+    writable
+}
+
 /// Ensure `path` resolves under `base` (no path traversal escapes).
 fn ensure_under_dir(base: &Path, path: &Path) -> Result<()> {
+    ensure_under_dir_labeled(base, path, "store")
+}
+
+/// Ensure `path` resolves under `base`, reporting `label` in refusal errors.
+pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) -> Result<()> {
+    let refused = || LocusError::msg(format!("refusing path outside {label}: {}", path.display()));
     // Lexical check: no parent components after join
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err(LocusError::msg(format!(
-            "refusing path outside store: {}",
-            path.display()
-        )));
+        return Err(refused());
     }
-    // When both exist, also compare canonical prefixes
-    if base.exists() && path.exists() {
-        let base_c = fs::canonicalize(base)?;
-        let path_c = fs::canonicalize(path)?;
+    // Compare canonical prefixes. Canonicalizing is itself the existence
+    // probe (NotFound = absent), so no separate stat per path.
+    let Some(base_c) = canonicalize_if_exists(base)? else {
+        return Ok(());
+    };
+    if let Some(path_c) = canonicalize_if_exists(path)? {
         if !path_c.starts_with(&base_c) {
-            return Err(LocusError::msg(format!(
-                "refusing path outside store: {}",
-                path.display()
-            )));
+            return Err(refused());
         }
-    } else if base.exists() {
-        let base_c = fs::canonicalize(base)?;
-        // Resolve parent + file name against base
-        if let Some(parent) = path.parent() {
-            if parent.exists() {
-                let parent_c = fs::canonicalize(parent)?;
-                if !parent_c.starts_with(&base_c) {
-                    return Err(LocusError::msg(format!(
-                        "refusing path outside store: {}",
-                        path.display()
-                    )));
-                }
+    } else if let Some(parent) = path.parent() {
+        // Resolve the parent (when present) against base instead.
+        if let Some(parent_c) = canonicalize_if_exists(parent)? {
+            if !parent_c.starts_with(&base_c) {
+                return Err(refused());
             }
         }
     }
     Ok(())
+}
+
+/// `fs::canonicalize`, mapping NotFound to `None` (replaces `exists()` +
+/// `canonicalize`, which stat the same path twice).
+fn canonicalize_if_exists(path: &Path) -> Result<Option<PathBuf>> {
+    match fs::canonicalize(path) {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Doctor / ops view of `$LOCUS_HOME/approvals`.
@@ -3639,17 +3876,40 @@ pub struct CredentialRefMigration {
     pub recovered: bool,
 }
 
+fn binding_unreadable_error(label: &str) -> LocusError {
+    let safe = crate::recovery::alias_or_placeholder(label);
+    LocusError::msg(format!(
+        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` (fail closed) — \
+         check file permissions or diagnose with `locus doctor`"
+    ))
+}
+
 fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
-    Binding::parse_toml(raw).map_err(|_| LocusError::msg(format!("binding '{label}' is malformed")))
+    let safe = crate::recovery::alias_or_placeholder(label);
+    Binding::parse_toml(raw).map_err(|_| {
+        LocusError::msg(format!(
+            "binding '{label}' is malformed: TOML failed to parse and Locus fails closed rather than dropping scope rules — \
+             run `locus doctor` to diagnose, fix `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with `locus binding add {safe} --force`"
+        ))
+    })
 }
 
 fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
+    let safe = crate::recovery::alias_or_placeholder(label);
     // Checked before `validate` below so the failure names the policy field
-    // instead of the catch-all credential message.
-    if binding.policy.normalized_default().is_none() {
+    // instead of the catch-all credential message. Policy errors echo only
+    // policy values, never a credential ref, so they are safe to print.
+    binding.validate_policy().map_err(|e| {
+        LocusError::msg(format!(
+            "binding '{label}' has {e} (fail closed) — \
+             edit `$LOCUS_HOME/bindings/{safe}.toml` and verify with `locus doctor`"
+        ))
+    })?;
+    if binding.providers.is_empty() {
         return Err(LocusError::msg(format!(
-            "binding '{label}' has invalid policy.default '{}': use \"allow\" or \"deny\"",
-            binding.policy.default
+            "binding '{label}' declares no providers (fail closed) — add a `[[binding.providers]]` \
+             table to `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with \
+             `locus binding add {safe} --force`"
         )));
     }
     if binding
@@ -3658,12 +3918,13 @@ fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
         .any(|p| crate::credential::migrate_legacy_phantom_ref(&p.credential_ref).is_some())
     {
         return Err(LocusError::msg(format!(
-            "binding '{label}' uses legacy bare Phantom names; run `locus binding migrate-credential-refs {label} --write`"
+            "binding '{label}' uses legacy bare Phantom names; run `locus binding migrate-credential-refs {safe} --write`"
         )));
     }
     binding.validate().map_err(|_| {
         LocusError::msg(format!(
-            "binding '{label}' has invalid credential configuration; use explicit phm:NAME or env:VAR"
+            "binding '{label}' has invalid credential configuration: bindings require explicit `env:VAR` or `phm:NAME` pointers — \
+             edit `$LOCUS_HOME/bindings/{safe}.toml` or run `locus binding migrate-credential-refs {safe} --write` (verify with `locus doctor`)"
         ))
     })
 }
@@ -3741,7 +4002,7 @@ pub fn renew_bounds(
     let lifetime_ends_at = session
         .pinned_at
         .checked_add_signed(lifetime)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     if now >= lifetime_ends_at {
         return Err(LocusError::msg(format!(
             "pin reached policy.max_session_lifetime ({lifetime_raw}) at {}; renew refused, \
@@ -3752,7 +4013,7 @@ pub fn renew_bounds(
     }
     let by_ttl = now
         .checked_add_signed(max_ttl)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     let (new_expiry, capped_by) = if by_ttl <= lifetime_ends_at {
         (by_ttl, "max_ttl")
     } else {
@@ -3760,11 +4021,11 @@ pub fn renew_bounds(
     };
     // Round down to whole seconds so the rfc3339 seal tuple is stable.
     let new_expiry = DateTime::<Utc>::from_timestamp(new_expiry.timestamp(), 0)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     let min_extension = session
         .expires_at
         .checked_add_signed(Duration::minutes(1))
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     if new_expiry < min_extension {
         let why = if capped_by == "max_session_lifetime" {
             format!(
@@ -3777,7 +4038,7 @@ pub fn renew_bounds(
             "pin is already at policy.max_ttl; renew again later".to_string()
         };
         return Err(LocusError::msg(format!(
-            "renew would not extend the pin by at least 1m (expires {}): {why}",
+            "renew would not extend the pin by at least 1m (expires {}): {why}; pin fresh with `locus enter <alias>` if it has expired",
             session.expires_at.to_rfc3339()
         )));
     }
@@ -3823,7 +4084,7 @@ fn default_mode_exclusive() -> String {
     "exclusive".into()
 }
 
-/// Result of [`Store::verify_runtime`] — continuous identity / drift check.
+/// Result of [`Store::verify_runtime_for`] — continuous identity / drift check.
 ///
 /// Never contains secret values. Safe for agent-facing heartbeats.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3844,7 +4105,7 @@ pub struct RuntimeDrift {
     pub binding_id_match: bool,
     pub tenant_match: bool,
     /// True when binding fingerprint (providers/scopes) still matches pin time.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::config::default_true")]
     pub providers_match: bool,
     /// Session has been frozen after detected drift.
     #[serde(default)]
@@ -3870,6 +4131,14 @@ pub struct RuntimeDrift {
 }
 
 impl RuntimeDrift {
+    /// Report an observed absence of a session without re-reading the active pin.
+    pub fn unpinned() -> Self {
+        Self {
+            issues: vec!["not_pinned".into()],
+            ..empty_runtime_drift()
+        }
+    }
+
     /// Degraded drift facts for a **wedged** active session — one whose file
     /// exists but cannot even be read/resolved (corrupt JSON, invalid backing,
     /// unavailable seal key). Doctor uses this to keep reporting (with a
@@ -3996,10 +4265,6 @@ pub struct ForceLeaveOutcome {
     pub diagnosis: Vec<String>,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 /// All-false baseline drift record (shared by active + per-session paths).
 fn empty_runtime_drift() -> RuntimeDrift {
     RuntimeDrift {
@@ -4071,7 +4336,7 @@ fn apply_target(cwd: &Path) -> Result<PathBuf> {
     let root_c = fs::canonicalize(&root)?;
     if !fs::canonicalize(cwd)?.starts_with(&root_c) {
         return Err(LocusError::msg(
-            "git toplevel does not contain the current directory; refusing to write .locus.toml",
+            "git toplevel does not contain the current directory; refusing to write .locus.toml. cd into the repository root and re-run, or write the file by hand",
         ));
     }
     match find_workspace(cwd)? {
@@ -4131,45 +4396,186 @@ pub fn audit_events_path(home: &Path) -> PathBuf {
     home.join("audit").join("events.jsonl")
 }
 
+/// Stream parsed [`AuditEvent`] records from `path`, skipping blank and
+/// corrupt lines. Returns `Ok(None)` when `path` does not exist; otherwise
+/// calls `visit(position, event)` with the 1-based parsed record index and
+/// stops early on [`std::ops::ControlFlow::Break`], returning `Ok(Some(parsed))`.
+pub fn scan_audit_events(
+    path: &Path,
+    mut visit: impl FnMut(usize, AuditEvent) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<Option<usize>> {
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<AuditEvent>(line) {
+            Ok(event) => Some(visit(parsed, event)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// [`scan_audit_events`] for observers that classify by `op` and only need
+/// the full record for a few lines: `visit(position, op, line)` gets the
+/// borrowed `op` and the raw trimmed line, and no `detail` tree is built.
+/// A line counts as parsed under exactly the same rule as the full scan
+/// (valid JSON object with string `ts`, `op`, `binding`; any `detail`), so
+/// positions are identical; callers parse `line` as [`AuditEvent`] when they
+/// need the rest. This is the large-log fast path: a full parse allocates a
+/// JSON tree per line, which dominates a 200k-event scan.
+pub fn scan_audit_ops(
+    path: &Path,
+    mut visit: impl FnMut(usize, &str, &str) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<Option<usize>> {
+    #[derive(serde::Deserialize)]
+    struct Light<'a> {
+        #[serde(borrow)]
+        #[allow(dead_code)]
+        ts: std::borrow::Cow<'a, str>,
+        #[serde(borrow)]
+        op: std::borrow::Cow<'a, str>,
+        #[serde(borrow)]
+        #[allow(dead_code)]
+        binding: std::borrow::Cow<'a, str>,
+        #[serde(default)]
+        #[allow(dead_code)]
+        detail: Option<serde::de::IgnoredAny>,
+    }
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<Light>(line) {
+            Ok(light) => Some(visit(parsed, &light.op, line)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// Shared line loop: one reused buffer, blank lines skipped, `each` returns
+/// `None` for a corrupt line (not counted) or `Some(flow)` for a parsed one
+/// (`parsed` is the 1-based count including this line).
+fn for_each_audit_line(
+    path: &Path,
+    mut each: impl FnMut(usize, &str) -> Option<std::ops::ControlFlow<()>>,
+) -> std::io::Result<Option<usize>> {
+    use std::io::BufRead as _;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+    let mut buf = String::new();
+    let mut parsed = 0usize;
+    loop {
+        buf.clear();
+        if reader.read_line(&mut buf)? == 0 {
+            break;
+        }
+        let trimmed = buf.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(flow) = each(parsed + 1, trimmed) {
+            parsed += 1;
+            if flow.is_break() {
+                break;
+            }
+        }
+    }
+    Ok(Some(parsed))
+}
+
+/// Read all valid [`ApprovalRecord`] files under `dir`, sorted by file name.
+/// Returns an empty list if `dir` does not exist; skips corrupt/unreadable entries.
+pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
+    let entries_iter = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    let mut entries: Vec<_> = entries_iter.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let path = ent.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(rec) = serde_json::from_str::<ApprovalRecord>(&raw) {
+            out.push(rec);
+        }
+    }
+    Ok(out)
+}
+
 pub fn locus_home() -> Result<PathBuf> {
-    if let Ok(h) = std::env::var("LOCUS_HOME") {
+    if let Some(h) = std::env::var_os("LOCUS_HOME").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
     }
-    let home = dirs::home_dir().ok_or_else(|| LocusError::msg("cannot resolve home directory"))?;
+    let home = dirs::home_dir().ok_or_else(|| {
+        LocusError::msg(
+            "cannot find the Locus home: LOCUS_HOME is unset and this user has no home directory — \
+             set one explicitly, e.g. `export LOCUS_HOME=/path/to/.locus`, then run `locus init`",
+        )
+    })?;
     Ok(home.join(".locus"))
-}
-
-fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    fs::write(path, bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(path)?.permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(path, perms)?;
-    }
-    Ok(())
-}
-
-/// Like [`write_secret_file`] but with `create_new` (O_EXCL) semantics: errors
-/// if `path` already exists instead of overwriting — fail closed on id
-/// collision. Mode 0600 on Unix at creation (no chmod window).
-fn write_secret_file_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn containment_check_keeps_refusing_escapes_and_allows_missing_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("base");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(base.join("inner")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let check = |p: &std::path::Path| super::ensure_under_dir_labeled(&base, p, "store");
+
+        // Existing path inside, and a not-yet-created file inside an existing dir.
+        assert!(check(&base.join("inner")).is_ok());
+        assert!(check(&base.join("inner/new.toml")).is_ok());
+        // Missing base: nothing to compare against.
+        assert!(super::ensure_under_dir_labeled(&d.path().join("nope"), &base, "store").is_ok());
+        // Lexical traversal.
+        assert!(check(&base.join("../outside")).is_err());
+        // A path (or only its parent) outside the base is refused.
+        assert!(check(&outside).is_err());
+        assert!(check(&outside.join("new.toml")).is_err());
+        #[cfg(unix)]
+        {
+            // Symlink escape: existing target, missing leaf through it, and dangling.
+            std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
+            assert!(check(&base.join("link")).is_err());
+            assert!(check(&base.join("link/new.toml")).is_err());
+            std::os::unix::fs::symlink(d.path().join("gone"), base.join("dangling")).unwrap();
+            assert!(check(&base.join("dangling")).is_ok());
+        }
+    }
+
+    #[test]
+    fn terse_refusals_name_the_command_that_fixes_them() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let err = super::Store::open_existing(&home).unwrap_err().to_string();
+        assert!(err.contains("`locus quickstart`"), "{err}");
+
+        let s = super::Store::open(&home).unwrap();
+        let err = s.load_binding("../x").unwrap_err().to_string();
+        assert!(err.contains("`locus binding list`"), "{err}");
+
+        let err = s
+            .pin_namespaced_with_ttl(&["a".into(), "a".into()], d.path(), None, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--ns <alias1>,<alias2>"), "{err}");
+
+        let err = s
+            .engagement_init_preflight("acme", " ", d.path(), false, false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`--tenant <name>`"), "{err}");
+    }
+
     #[test]
     fn open_existing_never_creates_a_home_or_seal_key() {
         let d = tempfile::tempdir().unwrap();
@@ -4282,7 +4688,7 @@ mod tests {
             assert_eq!(cfg.default_binding.as_deref(), Some("acme"));
             assert!(cfg.require_pin);
             assert_eq!(fs::read_dir(parent)?.count(), 1, "temp already renamed");
-            fs::File::open(parent)?.sync_all()?;
+            crate::fs_atomic::sync_dir(parent)?;
             synced = true;
             Ok(())
         })
@@ -4327,6 +4733,34 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn seal_key_is_read_once_and_never_re_minted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let store = Store::open(&home).unwrap();
+        let key = store.seal_key().unwrap();
+        let key_path = home.join("daemon.key");
+
+        // A vanished daemon.key used to silently re-mint a *different* key
+        // (breaking every seal this store wrote). The cached key is the one
+        // authority this store must keep using.
+        std::fs::remove_file(&key_path).unwrap();
+        let again = store.seal_key().unwrap();
+        assert_eq!(again.to_hex(), key.to_hex());
+        assert!(
+            !key_path.exists(),
+            "cached key must not write a new daemon.key"
+        );
+
+        // A clone shares the same cached key; a fresh store on that home
+        // re-mints (documenting the boundary of the per-store cache).
+        assert_eq!(store.clone().seal_key().unwrap().to_hex(), key.to_hex());
+        let reopened = Store::open(&home).unwrap();
+        let reminted = reopened.seal_key().unwrap();
+        assert_ne!(reminted.to_hex(), key.to_hex());
+        assert!(key_path.exists());
     }
 
     #[cfg(unix)]
@@ -4853,6 +5287,122 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
     }
 
+    #[test]
+    fn audit_deferred_appends_under_the_same_lock_and_stays_readable() {
+        // Only the fsync is deferred — the line is appended under the audit
+        // lock before returning, so it must read back identically to `audit`
+        // and compose with later direct writes.
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .audit_deferred("probe", "deferred", Some(serde_json::json!({"exit": 0})))
+            .unwrap();
+        store.audit("probe2", "direct", None).unwrap();
+        let events = store.read_audit_events().unwrap();
+        let ops: Vec<_> = events.iter().map(|event| event.op.as_str()).collect();
+        assert_eq!(ops[..2], ["probe", "probe2"], "{ops:?}");
+        let event = events.iter().find(|event| event.op == "probe").unwrap();
+        assert_eq!(event.binding, "deferred");
+        assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_or_disconnected_audit_flusher_propagates_inline_sync_errors() {
+        use std::os::fd::OwnedFd;
+
+        // A pipe cannot be fsynced, so a returned error proves the caller
+        // attempted the sync rather than silently dropping its file.
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let file = fs::File::from(OwnedFd::from(writer));
+        let (tx, rx) = mpsc::sync_channel(1);
+        sync_or_defer(tempfile::tempfile().unwrap(), &tx).unwrap();
+        assert!(sync_or_defer(file.try_clone().unwrap(), &tx).is_err());
+        drop(rx);
+        assert!(sync_or_defer(file, &tx).is_err());
+    }
+
+    #[test]
+    fn light_audit_read_matches_full_read_counts_and_tail_detail() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..6 {
+            store
+                .audit("op", "b", Some(serde_json::json!({"n": i})))
+                .unwrap();
+        }
+        // Corrupt, blank and detail-less lines are handled like the full read.
+        let mut raw = fs::read_to_string(store.audit_path()).unwrap();
+        raw.push_str("not json\n\n{\"ts\":\"t\",\"op\":\"x\"}\n");
+        raw.push_str("{\"ts\":\"t\",\"op\":\"nodetail\",\"binding\":\"b\"}\n");
+        fs::write(store.audit_path(), raw).unwrap();
+
+        let full = store.read_audit_events().unwrap();
+        let light = store.read_audit_events_light(2).unwrap();
+        assert_eq!(full.len(), light.len());
+        for (f, l) in full.iter().zip(&light) {
+            assert_eq!((&f.ts, &f.op, &f.binding), (&l.ts, &l.op, &l.binding));
+        }
+        let split = full.len() - 2;
+        assert!(light[..split].iter().all(|e| e.detail.is_none()));
+        assert_eq!(full[split..], light[split..]);
+    }
+
+    #[test]
+    fn scan_audit_ops_positions_and_validity_match_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let raw = concat!(
+            "{\"ts\":\"t\",\"op\":\"a.deny\",\"binding\":\"b\",\"detail\":{\"x\":[1,{\"y\":null}]}}\n",
+            "not json\n",
+            "\n",
+            "{\"ts\":\"t\",\"op\":\"missing-binding\"}\n",
+            "{\"ts\":1,\"op\":\"num-ts\",\"binding\":\"b\"}\n",
+            "{\"ts\":\"t\",\"op\":\"esc\\u0041pe\",\"binding\":\"b\",\"detail\":null}\n",
+            "  {\"ts\":\"t\",\"op\":\"padded\",\"binding\":\"b\"}  \n",
+            "{\"ts\":\"t\",\"op\":\"trailing\",\"binding\":\"b\"} junk\n",
+            "{\"ts\":\"t\",\"op\":\"last\",\"binding\":\"b\"}",
+        );
+        fs::write(&path, raw).unwrap();
+
+        let mut full = Vec::new();
+        let full_count = scan_audit_events(&path, |n, ev| {
+            full.push((n, ev.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let light_count = scan_audit_ops(&path, |n, op, line| {
+            // The raw line is the same record the full scan parsed.
+            assert_eq!(serde_json::from_str::<AuditEvent>(line).unwrap().op, op);
+            light.push((n, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(full, light);
+        assert_eq!(full_count, light_count);
+        assert_eq!(full_count, Some(4));
+        assert_eq!(full[1].1, "escApe");
+
+        // Early break reports the same count; a missing log is `None`.
+        let broke = scan_audit_ops(&path, |n, _, _| {
+            if n == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(broke, Some(2));
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("none"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn broken_workspace_link_blocks_pin_force_and_run() {
@@ -4915,6 +5465,75 @@ credential_ref = "ghp_UNSAFE/CANARY"
             store.require_active().unwrap_err(),
             LocusError::InvalidSeal
         ));
+    }
+
+    /// `check_pin` must report what `check_drift_and_freeze` + `whoami`
+    /// reported, in every pin state `status` and `whoami` distinguish.
+    #[test]
+    fn check_pin_matches_drift_check_then_whoami() {
+        let _env_guard = lock_session_env();
+        std::env::remove_var("LOCUS_SESSION_ID");
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut acme = sample_binding("acme", "acme-corp", "p1");
+        store.save_binding(&acme).unwrap();
+
+        // Unpinned.
+        assert!(store.check_pin().unwrap().is_none());
+
+        // Healthy pin: same identity as whoami, nothing frozen.
+        let pinned = store.pin("acme", dir.path(), None, false).unwrap();
+        let pin = store.check_pin().unwrap().unwrap();
+        assert!(pin.seal_ok);
+        assert!(!pin.session.frozen);
+        let w = pin.whoami.unwrap();
+        let expected = store.whoami().unwrap();
+        assert_eq!(w.session_id, pinned.session_id);
+        assert_eq!(w.session_id, expected.session_id);
+        assert_eq!(w.binding_alias, expected.binding_alias);
+        assert_eq!(w.seal, expected.seal);
+        assert_eq!(w.providers.len(), expected.providers.len());
+        assert!(!w.frozen);
+
+        // Binding drift under the pin: frozen on disk and reported frozen,
+        // with a freshly verifying seal and an audit event.
+        acme.providers[0].scope.project_ref = Some("drifted".into());
+        store.save_binding(&acme).unwrap();
+        let pin = store.check_pin().unwrap().unwrap();
+        assert!(pin.session.frozen);
+        assert!(pin.seal_ok, "freeze reseals the pin");
+        let w = pin.whoami.unwrap();
+        assert!(w.frozen);
+        assert_eq!(w.frozen_reason.as_deref(), Some("providers_drift"));
+        assert!(store.active_session().unwrap().unwrap().frozen);
+        let freezes = store
+            .read_audit_events()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.op == "session.freeze")
+            .count();
+        assert_eq!(freezes, 1);
+        // A second pass does not freeze (or audit) again.
+        assert!(store.check_pin().unwrap().unwrap().session.frozen);
+        let freezes_after = store
+            .read_audit_events()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.op == "session.freeze")
+            .count();
+        assert_eq!(freezes_after, 1);
+
+        // Tampered seal: not ok, whoami refuses, and nothing is rewritten.
+        let path = store.active_session_path();
+        let mut s: Session = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        s.seal = "deadbeef".into();
+        let tampered = serde_json::to_string(&s).unwrap();
+        fs::write(&path, &tampered).unwrap();
+        let pin = store.check_pin().unwrap().unwrap();
+        assert!(!pin.seal_ok);
+        assert!(matches!(pin.whoami, Err(LocusError::InvalidSeal)));
+        assert!(matches!(store.whoami(), Err(LocusError::InvalidSeal)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), tampered);
     }
 
     #[test]
@@ -5417,6 +6036,33 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert_eq!(h.total, 0);
     }
 
+    /// Doctor's approvals check is a pure read: it must not create (or leave)
+    /// a probe file, and it must still notice a directory it cannot write.
+    #[cfg(unix)]
+    #[test]
+    fn approvals_health_probes_writability_without_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let approvals = store.approvals_dir();
+        let entries = || fs::read_dir(&approvals).unwrap().count();
+        let mtime = || fs::metadata(&approvals).unwrap().modified().unwrap();
+        let (before_entries, before_mtime) = (entries(), mtime());
+        assert!(store.approvals_health().unwrap().writable);
+        assert_eq!(entries(), before_entries);
+        assert_eq!(mtime(), before_mtime, "health check modified the dir");
+
+        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o500)).unwrap();
+        let h = store.approvals_health().unwrap();
+        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!h.writable, "read-only approvals dir reported writable");
+            assert!(!h.ok);
+        }
+        assert!(!dir_is_writable(&approvals.join("missing")));
+    }
+
     #[test]
     fn dual_control_one_grant_insufficient() {
         use crate::adapters::{call_tool_gated, ApprovalGate};
@@ -5793,6 +6439,71 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(store.verify_runtime().unwrap().ok);
     }
 
+    #[test]
+    fn resolved_pin_path_is_the_canonical_path_it_was_verified_against() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .save_binding(&sample_binding("acme", "acme-corp", "p1"))
+            .unwrap();
+        store.pin("acme", dir.path(), None, false).unwrap();
+
+        let resolved = store.resolve_active_session().unwrap().unwrap();
+        let expected = fs::canonicalize(dir.path().join("sessions"))
+            .unwrap()
+            .join("active.json");
+        assert_eq!(resolved.path, expected);
+        assert_eq!(resolved.backing_type, SessionBackingType::Active);
+        let backing = resolved.session.backing.as_ref().unwrap();
+        assert_eq!(Path::new(&backing.canonical_path), expected);
+
+        // The by-id lookup resolves to the same file and path.
+        let by_id = store
+            .load_session_by_id_resolved(&resolved.session.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(by_id.path, expected);
+        assert_eq!(by_id.session.session_id, resolved.session.session_id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_session_path_checks_parents_not_spelled_as_sessions() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let home = store.home().to_path_buf();
+        let sessions = fs::canonicalize(home.join("sessions")).unwrap();
+
+        // Store-built spelling: no second realpath, same canonical answer.
+        assert_eq!(
+            store
+                .canonical_session_path(&home.join("sessions").join("active.json"))
+                .unwrap(),
+            sessions.join("active.json")
+        );
+        // A different spelling that still resolves to sessions/ is accepted.
+        std::os::unix::fs::symlink(home.join("sessions"), home.join("alias")).unwrap();
+        assert_eq!(
+            store
+                .canonical_session_path(&home.join("alias").join("active.json"))
+                .unwrap(),
+            sessions.join("active.json")
+        );
+        // A parent outside sessions/ is refused, however it is spelled.
+        fs::create_dir_all(home.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(home.join("elsewhere"), home.join("decoy")).unwrap();
+        for parent in [
+            home.join("elsewhere"),
+            home.join("decoy"),
+            home.join("sessions").join(".."),
+        ] {
+            assert!(matches!(
+                store.canonical_session_path(&parent.join("active.json")),
+                Err(LocusError::InvalidSeal)
+            ));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn pin_does_not_write_through_a_symlink_at_active_json() {
@@ -5957,9 +6668,74 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let err = store.save_binding(&b).unwrap_err().to_string();
         assert!(err.contains("symlink"), "{err}");
         assert!(!victim.exists(), "nothing written outside the store");
-        let err = store.create_binding(&b, true).unwrap_err().to_string();
+        let err = store
+            .create_binding_with_outcome(&b, true)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("symlink"), "{err}");
         assert!(!victim.exists());
+    }
+
+    #[test]
+    fn workspace_template_replacement_preserves_the_previous_readers_snapshot() {
+        use std::io::Read;
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut config = WorkspaceConfig {
+            version: 1,
+            default_binding: Some("personal".into()),
+            ..Default::default()
+        };
+        let path = store.save_workspace_template("team", &config).unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+        config.default_binding = Some("team".into());
+        store.save_workspace_template("team", &config).unwrap();
+
+        let mut snapshot = String::new();
+        reader.read_to_string(&mut snapshot).unwrap();
+        assert_eq!(
+            WorkspaceConfig::parse(&snapshot)
+                .unwrap()
+                .default_binding
+                .as_deref(),
+            Some("personal")
+        );
+        assert_eq!(
+            WorkspaceConfig::parse(&fs::read_to_string(path).unwrap()).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn open_on_an_unusable_home_names_the_path_and_a_fix() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        let home = file.join("lh");
+        let Err(err) = Store::open(&home) else {
+            panic!("a regular-file parent must fail");
+        };
+        let err = err.to_string();
+        assert!(
+            err.starts_with(&format!("cannot use Locus home {}: ", home.display())),
+            "{err}"
+        );
+        assert!(err.contains("`export LOCUS_HOME="), "{err}");
+        assert!(!err.contains("io: "), "{err}");
+    }
+
+    #[test]
+    fn local_control_refusal_names_why_and_the_re_pin() {
+        let err = local_control_required("renew").to_string();
+        assert!(
+            err.starts_with("renew requires an authenticated local-control session: "),
+            "{err}"
+        );
+        assert!(err.contains("CI, run, or delegated session"), "{err}");
+        assert!(
+            err.contains("`locus leave --force`, then `locus enter <alias>`"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -5967,16 +6743,18 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .create_binding(&sample_binding("acme", "acme-corp", "p1"), false)
+            .create_binding_with_outcome(&sample_binding("acme", "acme-corp", "p1"), false)
             .unwrap();
         let err = store
-            .create_binding(&sample_binding("acme", "other", "p2"), false)
+            .create_binding_with_outcome(&sample_binding("acme", "other", "p2"), false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("already exists"), "{err}");
+        assert!(err.contains("`locus binding show acme`"), "{err}");
+        assert!(err.contains("`locus binding add acme --force`"), "{err}");
         assert_eq!(store.load_binding("acme").unwrap().tenant, "acme-corp");
         store
-            .create_binding(&sample_binding("acme", "other", "p2"), true)
+            .create_binding_with_outcome(&sample_binding("acme", "other", "p2"), true)
             .unwrap();
         assert_eq!(store.load_binding("acme").unwrap().tenant, "other");
     }
@@ -6130,8 +6908,10 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(closed.archive_path.is_some());
         let ap = PathBuf::from(closed.archive_path.as_ref().unwrap());
         assert!(ap.exists());
-        let meta = store.load_engagement_meta("acme").unwrap().unwrap();
-        assert!(meta.is_closed());
+        let meta = engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .unwrap();
+        assert_eq!(meta.status, "closed");
         // Binding file kept; vault secrets untouched
         assert!(store.load_binding("acme").is_ok());
         assert!(matches!(
@@ -6161,7 +6941,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
             store.load_binding("acme").unwrap_err(),
             LocusError::BindingNotFound(_)
         ));
-        assert!(store.load_engagement_meta("acme").unwrap().is_none());
+        assert!(engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .is_none());
         assert_eq!(
             fs::read_to_string(project.join(".locus.toml")).unwrap(),
             existing
@@ -6230,7 +7012,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
             "{err}"
         );
         assert!(store.load_binding("acme").is_err());
-        assert!(store.load_engagement_meta("acme").unwrap().is_none());
+        assert!(engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .is_none());
 
         // `.locus.toml` is a directory: even --force cannot replace it.
         let p2 = dir.path().join("p2");
@@ -6241,7 +7025,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .to_string();
         assert!(err.contains("not a regular file"), "{err}");
         assert!(store.load_binding("acme").is_err());
-        assert!(store.load_engagement_meta("acme").unwrap().is_none());
+        assert!(engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .is_none());
         assert_eq!(fs::read_dir(&p2).unwrap().count(), 1, "no staged file left");
 
         // The retry the first error names succeeds.
@@ -6531,23 +7317,6 @@ allowed_bindings = ["acme"]
         let listed = store.list_mcp_grants().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].grant_id, grant.grant_id);
-    }
-
-    #[test]
-    fn secret_file_create_new_refuses_overwrite() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("grant.json");
-        write_secret_file_new(&path, b"first").unwrap();
-        // Second write to the same path must fail closed, leaving the
-        // original bytes untouched.
-        assert!(write_secret_file_new(&path, b"second").is_err());
-        assert_eq!(fs::read(&path).unwrap(), b"first");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
     }
 
     #[test]
@@ -7372,11 +8141,12 @@ allowed_bindings = ["acme"]
             .unwrap();
 
         let s = store
-            .pin_namespaced(
+            .pin_namespaced_with_ttl(
                 &["acme".into(), "personal".into()],
                 dir.path(),
                 Some("cli".into()),
                 false,
+                None,
             )
             .unwrap();
         assert!(s.is_namespaced());
@@ -7401,6 +8171,86 @@ allowed_bindings = ["acme"]
             .any(|i| i == "namespace_drift" || i == "providers_drift"));
     }
 
+    /// `check_drift_and_freeze_checked` hands back exactly what a healthy
+    /// drift check followed by `require_active` + per-alias `load_binding`
+    /// returned (MCP's old two-pass path), and nothing for an unhealthy pin.
+    #[test]
+    fn checked_drift_returns_require_active_bindings_only_when_healthy() {
+        let _env_guard = lock_session_env();
+        std::env::remove_var("LOCUS_SESSION_ID");
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .save_binding(&sample_binding("acme", "acme-corp", "p1"))
+            .unwrap();
+        store
+            .save_binding(&sample_binding("personal", "personal", "p2"))
+            .unwrap();
+        let checked = |store: &Store| {
+            let resolved = store.resolve_active_session().unwrap().unwrap();
+            store.check_drift_and_freeze_checked(&resolved).unwrap()
+        };
+        let two_pass = |store: &Store| {
+            let session = store.require_active().unwrap();
+            let bindings: Vec<(String, Binding)> = session
+                .all_aliases()
+                .into_iter()
+                .map(|alias| {
+                    let b = store.load_binding(&alias).unwrap();
+                    (alias, b)
+                })
+                .collect();
+            (session, bindings)
+        };
+
+        // Exclusive pin.
+        store.pin("acme", dir.path(), None, false).unwrap();
+        let (drift, got) = checked(&store);
+        assert!(drift.ok);
+        assert_eq!(got.unwrap(), two_pass(&store));
+
+        // Namespaced pin, primary first then namespaces.
+        store
+            .pin_namespaced_with_ttl(
+                &["acme".into(), "personal".into()],
+                dir.path(),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let (drift, got) = checked(&store);
+        assert!(drift.ok);
+        let got = got.unwrap();
+        assert_eq!(
+            got.1.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(),
+            ["acme", "personal"]
+        );
+        assert_eq!(got, two_pass(&store));
+
+        // Secondary drift: the check freezes and returns no session.
+        let mut personal = store.load_binding("personal").unwrap();
+        personal.providers[0].account = "mutated".into();
+        store.save_binding(&personal).unwrap();
+        let (drift, got) = checked(&store);
+        assert!(drift.frozen && !drift.ok);
+        assert!(got.is_none());
+        // Already frozen: still nothing.
+        assert!(checked(&store).1.is_none());
+
+        // Tampered seal: nothing, and nothing rewritten.
+        store.pin("acme", dir.path(), None, false).unwrap();
+        let path = store.active_session_path();
+        let mut s: Session = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        s.seal = "deadbeef".into();
+        let tampered = serde_json::to_string(&s).unwrap();
+        fs::write(&path, &tampered).unwrap();
+        let (drift, got) = checked(&store);
+        assert!(!drift.ok && !drift.seal_ok);
+        assert!(got.is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), tampered);
+    }
+
     #[test]
     fn pin_namespaced_requires_two() {
         let dir = tempdir().unwrap();
@@ -7409,7 +8259,7 @@ allowed_bindings = ["acme"]
             .save_binding(&sample_binding("acme", "acme-corp", "p1"))
             .unwrap();
         assert!(store
-            .pin_namespaced(&["acme".into()], dir.path(), None, false)
+            .pin_namespaced_with_ttl(&["acme".into()], dir.path(), None, false, None)
             .is_err());
     }
 
@@ -7473,7 +8323,13 @@ allowed_bindings = ["acme"]
                 .as_deref(),
             Some("proj_acme")
         );
-        let ws = dest.load_workspace_template("acme").unwrap();
+        let ws = dest
+            .list_workspace_templates()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "acme")
+            .unwrap()
+            .config;
         assert_eq!(ws.default_binding.as_deref(), Some("acme"));
         assert!(ws.require_pin);
 
@@ -7578,43 +8434,17 @@ allowed_bindings = ["acme"]
             .mint_capability_ticket("ses_1", "bnd_acme", "github.scope")
             .unwrap();
         assert!(t.ticket_id.starts_with("cap_"));
-        store.verify_capability_ticket(&t).unwrap();
-        store
-            .verify_capability_ticket_parts(
-                &t.ticket_id,
-                &t.session_id,
-                &t.binding_id,
-                &t.tool,
-                t.exp,
-            )
-            .unwrap();
+        let key = store.seal_key().unwrap();
+        ticket::verify_ticket(&key, &t).unwrap();
 
         // Wrong tool fails
-        let err = store
-            .verify_capability_ticket_parts(
-                &t.ticket_id,
-                &t.session_id,
-                &t.binding_id,
-                "other.tool",
-                t.exp,
-            )
-            .unwrap_err();
+        let mut wrong_tool = t.clone();
+        wrong_tool.tool = "other.tool".into();
+        let err = ticket::verify_ticket(&key, &wrong_tool).unwrap_err();
         assert!(err.to_string().contains("HMAC") || err.to_string().contains("mismatch"));
 
         // Cross-store with different daemon key fails
         let other = Store::open(dir.path().join("other-home")).unwrap();
-        assert!(other.verify_capability_ticket(&t).is_err());
-    }
-
-    #[test]
-    fn capability_ticket_ttl_override() {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let t = store
-            .mint_capability_ticket_ttl("ses", "bnd", "tool.x", Duration::seconds(120))
-            .unwrap();
-        let now = Utc::now().timestamp();
-        assert!(t.exp >= now + 100);
-        store.verify_capability_ticket(&t).unwrap();
+        assert!(ticket::verify_ticket(&other.seal_key().unwrap(), &t).is_err());
     }
 }

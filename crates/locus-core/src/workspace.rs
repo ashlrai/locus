@@ -58,7 +58,10 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
                 let metadata = if link_metadata.file_type().is_symlink() {
                     fs::metadata(&candidate).map_err(|_| {
                         LocusError::msg(format!(
-                            "workspace policy link is broken or unreadable at {}",
+                            "workspace policy link is broken or unreadable at {} — \
+                             Locus fails closed on dangling `.locus.toml` symlinks; remove it (`rm {}`) \
+                             or replace it with `locus workspace --default <alias> --force`",
+                            candidate.display(),
                             candidate.display()
                         ))
                     })?
@@ -67,19 +70,26 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
                 };
                 if !metadata.is_file() {
                     return Err(LocusError::msg(format!(
-                        "workspace policy is not a regular file at {}",
+                        "workspace policy is not a regular file at {} — \
+                         `.locus.toml` must be a TOML file; remove or move it aside, then run `locus workspace --default <alias>`",
                         candidate.display()
                     )));
                 }
                 let raw = fs::read_to_string(&candidate).map_err(|e| {
                     LocusError::msg(format!(
-                        "workspace policy unreadable at {}: {e}",
+                        "workspace policy unreadable at {}: {e} — \
+                         Locus fails closed when `.locus.toml` cannot be read; check permissions (`ls -la {}`) \
+                         or regenerate it with `locus workspace --default <alias> --force`",
+                        candidate.display(),
                         candidate.display()
                     ))
                 })?;
                 let cfg = WorkspaceConfig::parse(&raw).map_err(|e| {
                     LocusError::msg(format!(
-                        "workspace policy malformed at {}: {e}",
+                        "workspace policy malformed at {}: {e} — \
+                         Locus fails closed so broken policy cannot drop allowlists; fix the TOML in {} \
+                         or regenerate it with `locus workspace --default <alias> --force`",
+                        candidate.display(),
                         candidate.display()
                     ))
                 })?;
@@ -87,9 +97,12 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
+                let dir = candidate.parent().unwrap_or(&cur);
                 return Err(LocusError::msg(format!(
-                    "workspace policy discovery failed at {}: {e}",
-                    candidate.display()
+                    "workspace policy discovery failed at {}: {e} — \
+                     Locus fails closed when `.locus.toml` cannot be inspected; check permissions with `ls -la {}`",
+                    candidate.display(),
+                    dir.display()
                 )));
             }
         }
@@ -123,7 +136,14 @@ impl StagedFile {
     /// destination is replaced itself; its target is never written.
     pub fn commit(mut self) -> Result<PathBuf> {
         fs::rename(&self.tmp, &self.target).map_err(|e| {
-            LocusError::msg(format!("could not write {}: {e}", self.target.display()))
+            LocusError::msg(format!(
+                "could not write {}: {e}; check the directory is writable (`ls -ld {}`) and re-run",
+                self.target.display(),
+                self.target
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .display()
+            ))
         })?;
         self.committed = true;
         Ok(self.target.clone())
@@ -150,14 +170,15 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
         Ok(_) => {
             return Err(LocusError::msg(format!(
-                "{} exists and is not a regular file; refusing to replace it",
+                "{} exists and is not a regular file; refusing to replace it — \
+                 remove or move it aside, then re-run `locus workspace --default <alias>`",
                 target.display()
             )));
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(LocusError::msg(format!(
-                "could not inspect {}: {e}",
+                "could not inspect {}: {e}; check its permissions, or remove it and re-run",
                 target.display()
             )));
         }
@@ -171,9 +192,9 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         .and_then(|n| n.to_str())
         .ok_or_else(|| LocusError::msg(format!("invalid file path {}", target.display())))?;
     let tmp = dir.join(format!(
-        ".{name}.tmp-{}-{:016x}",
+        ".{name}.tmp-{}-{}",
         std::process::id(),
-        rand::random::<u64>()
+        crate::fs_atomic::temp_nonce()
     ));
     // create_new (O_EXCL) never follows a symlink planted at the temp name.
     let mut file = fs::OpenOptions::new()
@@ -380,6 +401,18 @@ require_pin = true
 
         let err = find_workspace(&nested).unwrap_err().to_string();
         assert!(err.contains("unreadable"), "{err}");
+    }
+
+    #[test]
+    fn stage_file_replace_on_directory_names_fix_command() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join(".locus.toml");
+        fs::create_dir(&target).unwrap();
+        let err = stage_file_replace(&target, b"version = 1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
     }
 }
 

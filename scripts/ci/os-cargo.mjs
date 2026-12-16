@@ -51,9 +51,13 @@ export function selectPackages(files, metadata) {
   return [...hit].sort();
 }
 
-function cargoArgs(packages, metadata) {
-  const every = packages.length === metadata.packages.length;
-  return every ? ["--workspace", "--locked"] : [...packages.flatMap((name) => ["-p", name]), "--locked"];
+export function cargoArgs(verb, packages, metadata) {
+  const selection = packages.length === metadata.packages.length
+    ? ["--workspace"]
+    : packages.flatMap((name) => ["-p", name]);
+  // Cargo test stops after the first failing test executable by default.
+  const targets = verb === "test" ? [] : ["--all-targets"];
+  return [verb, ...selection, "--locked", ...targets];
 }
 
 function runCargo(args) {
@@ -120,17 +124,17 @@ function main() {
   const verbs = cargoVerbs();
   const files = changedFiles(event, process.env.BASE_SHA ?? "", process.env.HEAD_SHA ?? "");
   const meta = metadata();
-  const packages = selectPackages(files, meta);
+  // Dispatch and schedule runs have no diff: OS_CARGO_ALL=1 selects every crate.
+  const packages = process.env.OS_CARGO_ALL === "1" && files.length === 0
+    ? meta.packages.map((pkg) => pkg.name).sort()
+    : selectPackages(files, meta);
   if (packages.length === 0) {
     console.log(`no affected crates; skipping cargo ${verbs.join(", ")}`);
     return;
   }
   console.log(`affected crates: ${packages.join(" ")}`);
-  const selected = cargoArgs(packages, meta);
   for (const verb of verbs) {
-    // cargo test fails fast by default. Pass it explicitly so a later flag cannot turn that off.
-    const extra = verb === "test" ? ["--fail-fast"] : ["--all-targets"];
-    const result = runCargo([verb, ...selected, ...extra]);
+    const result = runCargo(cargoArgs(verb, packages, meta));
     if (result.error || result.status !== 0) fail(result.output, result.status);
     console.log(`cargo ${verb} ok (${packages.length} crate${packages.length === 1 ? "" : "s"})`);
   }

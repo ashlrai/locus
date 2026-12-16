@@ -8,9 +8,9 @@ use chrono::Duration;
 use locus_core::adapters::freeze_string_arg;
 use locus_core::{
     args_digest, build_isolated_env, call_tool, control_tools, decrypt_graph, encrypt_graph,
-    notifications_enabled, required_grant_count, Binding, BindingBody, GraphEnvelope, GraphMeta,
-    LocusConfig, LocusError, NotifyConfig, PinSource, Policy, ProviderBinding, Scope, SealKey,
-    Session, Store, GRAPH_MAGIC,
+    notifications_enabled, required_grant_count, ApprovalStatus, Binding, BindingBody,
+    GraphEnvelope, GraphMeta, LocusConfig, LocusError, NotifyConfig, PinSource, Policy,
+    ProviderBinding, Scope, SealKey, Session, Store, GRAPH_MAGIC,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -341,11 +341,11 @@ fn prop_freeze_string_arg_rejects_mismatches() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// INV-5: agents cannot pin — request_pin only; agent_can_pin default false
+// INV-5: agents cannot pin — request_pin only; no config knob grants it
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[test]
-fn inv_agent_cannot_pin_without_agent_can_pin() {
+fn inv_agent_cannot_pin() {
     // Structural: MCP control surface has request_pin / enter_hint only
     let tools = control_tools(false);
     let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
@@ -365,16 +365,11 @@ fn inv_agent_cannot_pin_without_agent_can_pin() {
         );
     }
 
-    // Config default: agent_can_pin is unset/false
-    let cfg = LocusConfig::default();
-    assert_eq!(
-        cfg.daemon.agent_can_pin, None,
-        "agent_can_pin must default unset (false)"
-    );
-    let parsed = LocusConfig::parse("").unwrap();
-    assert_eq!(parsed.daemon.agent_can_pin, None);
-    let parsed2 = LocusConfig::parse("[daemon]\nagent_can_pin = false\n").unwrap();
-    assert_eq!(parsed2.daemon.agent_can_pin, Some(false));
+    // Config has no agent-pin knob: even `agent_can_pin = true` parses to the
+    // default config, so no config.toml can grant agents a pin primitive.
+    let parsed = LocusConfig::parse("[daemon]\nagent_can_pin = true\n").unwrap();
+    assert_eq!(parsed, LocusConfig::default());
+    assert!(!parsed.to_toml().unwrap().contains("agent_can_pin"));
 
     // request_pin does not mutate pin state (audit-only path via store.pin absence)
     let dir = tempdir().unwrap();
@@ -766,12 +761,13 @@ fn inv_dual_control_requires_two_principals() {
             "agent",
         )
         .unwrap();
-    assert!(pending.is_pending());
+    assert_eq!(pending.status, ApprovalStatus::Pending);
     assert!(store.tool_requires_dual_control("acme", "supabase.table.delete"));
 
     let one = store.grant_approval(&pending.id, None, "alice").unwrap();
-    assert!(
-        one.is_pending(),
+    assert_eq!(
+        one.status,
+        ApprovalStatus::Pending,
         "single principal must leave dual-control pending"
     );
     assert_eq!(one.grants.len(), 1);

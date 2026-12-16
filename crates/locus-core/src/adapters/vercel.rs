@@ -1,36 +1,53 @@
-use super::{freeze_string_arg, AdapterTool, ProviderAdapter, ToolCallResult};
+use super::{freeze_string_arg, scope_freeze_error, AdapterTool, ProviderAdapter, ToolCallResult};
 use crate::binding::{Binding, ProviderBinding};
-use crate::error::{LocusError, Result};
+use crate::error::Result;
 use serde_json::{json, Value};
 
 pub struct VercelAdapter;
 
 /// Freeze env target (production / preview / development / …) against scope.env allowlist.
 ///
-/// Accepts `env` or `target` arg keys. Empty allowlist ⇒ no restriction.
+/// Accepts `env` and its alias `target`. Every supplied spelling is checked —
+/// an empty or null `env` can never hide a `target`, and two spellings that
+/// name different targets are refused as ambiguous rather than guessed at.
+/// While an allowlist is set, a non-string value is refused (type games cannot
+/// dodge the freeze). Empty allowlist ⇒ no restriction; `"*"` allows any target.
 fn freeze_env_target(args: &Value, allowlist: &[String]) -> Result<Option<String>> {
-    let model = args
-        .get("env")
-        .or_else(|| args.get("target"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    match model {
-        Some(m) if !allowlist.is_empty() => {
-            let ok = allowlist
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(m) || a == "*");
-            if !ok {
-                return Err(LocusError::msg(format!(
-                    "scope freeze: refusing env/target={m:?}; binding freezes env={allowlist:?}"
+    let mut chosen: Option<String> = None;
+    for key in ["env", "target"] {
+        let m = match args.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::String(s)) => s.trim(),
+            Some(other) if !allowlist.is_empty() => {
+                return Err(scope_freeze_error(format_args!(
+                    "refusing non-string {key} ({other}); binding freezes env={allowlist:?}"
                 )));
             }
-            Ok(Some(m.to_string()))
+            Some(_) => continue,
+        };
+        if m.is_empty() {
+            continue;
         }
-        Some(m) => Ok(Some(m.to_string())),
-        None => Ok(None),
+        if !allowlist.is_empty()
+            && !allowlist
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(m) || a == "*")
+        {
+            return Err(scope_freeze_error(format_args!(
+                "refusing {key}={m:?}; binding freezes env={allowlist:?}"
+            )));
+        }
+        match &chosen {
+            Some(prev) if !prev.eq_ignore_ascii_case(m) => {
+                return Err(scope_freeze_error(format_args!(
+                    "refusing conflicting env={prev:?} and target={m:?}; name one env target"
+                )));
+            }
+            Some(_) => {}
+            None => chosen = Some(m.to_string()),
+        }
     }
+    Ok(chosen)
 }
 
 impl ProviderAdapter for VercelAdapter {

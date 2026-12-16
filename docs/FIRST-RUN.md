@@ -83,7 +83,7 @@ matrix](dry-run-matrix-q8.md) for supported commands and limitations.
 | `binding add --dry-run --json` | 0 | `dry_run` true, TOML in the JSON, 0.002 s |
 | `binding add --non-interactive --json` | 0 | wrote the binding file, 0.026 s |
 | same add again | 1 | `binding 'dryalias' already exists; nothing written`, names `--force` and `locus binding show` |
-| `binding rm` without `--yes` | 1 | `refusing to remove without --yes` |
+| `binding rm` without `--yes` | 1 | `refusing to remove binding ... without confirmation; re-run ... --yes` |
 | `binding rm --yes --json` | 0 | `{"removed":"dryalias"}` |
 | `agent setup --dry-run --json` | 0 | `apply` false, `dry_run` true, lists files it would write |
 | `agent setup` with neither flag | 1 | `pass --apply or --dry-run` |
@@ -117,7 +117,7 @@ Tracked as issues. The titles describe the 0.5.1 run; each note says what the cu
 - [Dead-broker recovery hint names leave --force before enter](https://github.com/ashlrai/locus/issues/166): the current hint says `locus enter` first, and `leave --force` only if enter is refused ([broker recovery](broker-recovery-q8.md)).
 - [cargo install --git fails on rustc 1.83: declare rust-version](https://github.com/ashlrai/locus/issues/167): the workspace declares `rust-version = "1.89"` and every install path names it ([MSRV](MSRV.md)).
 - [cargo install compiles locus-core twice](https://github.com/ashlrai/locus/issues/168): still being investigated; how to reproduce it is in [CONTRIBUTING](../CONTRIBUTING.md#investigating-repeated-compilation-during-install).
-- [Shell installer for the release archive (one command without npm or Rust)](https://github.com/ashlrai/locus/issues/169): the checkout has `scripts/install.sh`, but release assets for every version and platform are not guaranteed ([README](../README.md#proposed-shell-installer)).
+- [Shell installer for the release archive (one command without npm or Rust)](https://github.com/ashlrai/locus/issues/169): `scripts/install.sh` now does this for macOS and Linux x86_64 ([shell installer](installer.md)).
 - [locus exec is 3 to 5x slower than direnv exec and sops exec-env](https://github.com/ashlrai/locus/issues/170): the reproduction, phase timings and later changes are in [exec latency](exec-latency.md).
 - [--dry-run missing on most mutating commands](https://github.com/ashlrai/locus/issues/171): `--dry-run` is now a global flag ([dry-run matrix](dry-run-matrix-q8.md)).
 - [doctor exits 1 right after a fresh quickstart](https://github.com/ashlrai/locus/issues/172): a `WARN` made only of setup advice now exits 0 (see above).

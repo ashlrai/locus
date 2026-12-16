@@ -53,7 +53,7 @@ SMOKE_PROJ="$(make_smoke_dir locus-hub-int-proj)"
 
 # Keep the documented prerequisites and verification commands covered by this suite.
 node --test "$ROOT/integrations/phantom/readme.test.mjs"
-node --experimental-strip-types --test "$ROOT/integrations/phantom/mcp-config.test.mjs" "$ROOT/integrations/phantom/mcp-atomic-write.test.mjs" "$ROOT/integrations/phantom/mcp-preflight.test.mjs"
+node --experimental-strip-types --test "$ROOT/integrations/phantom/mcp-config.test.mjs" "$ROOT/integrations/phantom/mcp-atomic-write.test.mjs" "$ROOT/integrations/phantom/mcp-preflight.test.mjs" "$ROOT/integrations/phantom/boundary-types.test.mjs"
 
 if ! locus agent report --help >/dev/null 2>&1; then
   echo "building locus with agent report…"
