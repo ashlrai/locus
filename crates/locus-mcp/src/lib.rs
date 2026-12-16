@@ -1824,8 +1824,7 @@ fn query_flag(query: &str, name: &str) -> bool {
         }
         if let Some((k, v)) = part.split_once('=') {
             if k == name {
-                let v = v.trim().to_ascii_lowercase();
-                return matches!(v.as_str(), "1" | "true" | "yes" | "on");
+                return locus_core::config::parse_env_bool(v) == Some(true);
             }
         }
     }
@@ -4956,6 +4955,17 @@ mod stdio_framing_tests {
             !err.to_string().contains("exceeds max"),
             "cap must not fire at exactly the limit: {err}"
         );
+    }
+
+    #[test]
+    fn query_flag_uses_the_shared_boolean_tokens() {
+        assert!(query_flag("once", "once"));
+        assert!(query_flag("a=1&once= YES ", "once"));
+        assert!(query_flag("once=On", "once"));
+        assert!(!query_flag("once=0", "once"));
+        assert!(!query_flag("once=maybe", "once"));
+        assert!(!query_flag("onceish=1", "once"));
+        assert!(!query_flag("", "once"));
     }
 
     #[test]

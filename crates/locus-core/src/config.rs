@@ -242,10 +242,14 @@ impl LocusConfig {
     }
 }
 
+/// `$LOCUS_HOME/config.toml` — the one place the config file name lives.
+pub fn config_path(home: &Path) -> PathBuf {
+    home.join("config.toml")
+}
+
 /// Load `$LOCUS_HOME/config.toml`, or defaults if missing/corrupt.
 pub fn load_config(home: &Path) -> LocusConfig {
-    let path = home.join("config.toml");
-    match fs::read_to_string(&path) {
+    match fs::read_to_string(config_path(home)) {
         Ok(raw) => LocusConfig::parse(&raw).unwrap_or_default(),
         Err(_) => LocusConfig::default(),
     }
@@ -253,7 +257,7 @@ pub fn load_config(home: &Path) -> LocusConfig {
 
 /// Write config (creates parent dirs as needed).
 pub(crate) fn save_config(home: &Path, cfg: &LocusConfig) -> Result<PathBuf> {
-    let path = home.join("config.toml");
+    let path = config_path(home);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -473,6 +477,20 @@ enabled = true
         let s = cfg.to_toml().unwrap();
         let parsed = LocusConfig::parse(&s).unwrap();
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn load_and_save_share_config_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        assert_eq!(config_path(&home), home.join("config.toml"));
+        assert_eq!(load_config(&home), LocusConfig::default());
+        let mut cfg = LocusConfig::default();
+        cfg.notify.enabled = true;
+        assert_eq!(save_config(&home, &cfg).unwrap(), config_path(&home));
+        assert!(load_config(&home).notify.enabled);
+        fs::write(config_path(&home), "not = [valid").unwrap();
+        assert_eq!(load_config(&home), LocusConfig::default());
     }
 
     #[test]

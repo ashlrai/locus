@@ -181,9 +181,9 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         .and_then(|n| n.to_str())
         .ok_or_else(|| LocusError::msg(format!("invalid file path {}", target.display())))?;
     let tmp = dir.join(format!(
-        ".{name}.tmp-{}-{:016x}",
+        ".{name}.tmp-{}-{}",
         std::process::id(),
-        rand::random::<u64>()
+        crate::fs_atomic::temp_nonce()
     ));
     // create_new (O_EXCL) never follows a symlink planted at the temp name.
     let mut file = fs::OpenOptions::new()

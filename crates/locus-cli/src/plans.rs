@@ -50,7 +50,7 @@ pub(super) fn plan_init(
         );
     }
     plan_capability_bootstrap(&mut plan, home, persist);
-    let config = home.join("config.toml");
+    let config = locus_core::config::config_path(home);
     if !config.exists() {
         plan.change(
             "create",

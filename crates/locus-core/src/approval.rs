@@ -284,15 +284,7 @@ pub fn notifications_enabled() -> bool {
         return true;
     }
     // Config opt-in (best-effort; never fail)
-    if let Ok(home) = crate::store::locus_home() {
-        let path = home.join("config.toml");
-        if let Ok(Some(cfg)) = crate::config::LocusConfig::load(&path) {
-            if cfg.notify.enabled {
-                return true;
-            }
-        }
-    }
-    false
+    crate::store::locus_home().is_ok_and(|home| crate::config::load_config(&home).notify.enabled)
 }
 
 /// Best-effort desktop notification when a **new** pending approval is created.
