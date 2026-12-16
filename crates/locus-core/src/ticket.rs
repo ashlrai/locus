@@ -7,7 +7,7 @@
 
 use crate::error::{LocusError, Result};
 use crate::seal::SealKey;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Default capability ticket lifetime (matches DESIGN tools/call path).
@@ -101,28 +101,6 @@ pub fn verify_ticket(key: &SealKey, ticket: &CapabilityTicket) -> Result<()> {
     Ok(())
 }
 
-/// Verify from discrete fields (store helper / external reconstruct).
-pub fn verify_ticket_parts(
-    key: &SealKey,
-    ticket_id: &str,
-    session_id: &str,
-    binding_id: &str,
-    tool: &str,
-    exp: i64,
-) -> Result<()> {
-    let ticket = CapabilityTicket {
-        ticket_id: ticket_id.to_string(),
-        session_id: session_id.to_string(),
-        binding_id: binding_id.to_string(),
-        tool: tool.to_string(),
-        exp,
-        expires_at: DateTime::from_timestamp(exp, 0)
-            .map(|t| t.to_rfc3339())
-            .unwrap_or_default(),
-    };
-    verify_ticket(key, &ticket)
-}
-
 fn ticket_id_from_material(key: &SealKey, material: &str) -> String {
     // SealKey exposes seal() as `hmac-sha256:<hex>`; we want a compact audit id.
     // Recompute with the same key bytes via a thin re-seal and strip prefix,
@@ -152,15 +130,6 @@ mod tests {
         assert_eq!(t.ticket_id.len(), 4 + 64); // cap_ + sha256 hex
         assert!(!t.is_expired());
         verify_ticket(&key, &t).unwrap();
-        verify_ticket_parts(
-            &key,
-            &t.ticket_id,
-            &t.session_id,
-            &t.binding_id,
-            &t.tool,
-            t.exp,
-        )
-        .unwrap();
     }
 
     #[test]

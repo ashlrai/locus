@@ -700,14 +700,8 @@ impl Store {
 
     /// [`Store::save_binding`] that refuses, under the bindings lock, to
     /// replace an existing binding unless `replace` is set, so a check made
-    /// before the write cannot be raced by another writer.
-    pub fn create_binding(&self, binding: &Binding, replace: bool) -> Result<PathBuf> {
-        self.create_binding_with_outcome(binding, replace)
-            .map(|(path, _)| path)
-    }
-
-    /// Create a binding and report whether its file was written, determined
-    /// while holding the bindings lock.
+    /// before the write cannot be raced by another writer. Also reports
+    /// whether the file was written, determined while holding the lock.
     pub fn create_binding_with_outcome(
         &self,
         binding: &Binding,
@@ -2646,10 +2640,6 @@ impl Store {
         Ok(path)
     }
 
-    pub fn load_engagement_meta(&self, alias: &str) -> Result<Option<EngagementMeta>> {
-        engagement::read_meta(&self.engagements_dir(), alias)
-    }
-
     // ── Whoami / isolation surface ────────────────────────────────────────
 
     /// Public identity snapshot for the active pin — never secrets.
@@ -3133,25 +3123,6 @@ impl Store {
     ) -> Result<CapabilityTicket> {
         let key = self.seal_key()?;
         ticket::mint_ticket(&key, session_id, binding_id, tool, None)
-    }
-
-    /// Verify a capability ticket against the daemon seal key (HMAC + TTL).
-    pub fn verify_capability_ticket(&self, ticket: &CapabilityTicket) -> Result<()> {
-        let key = self.seal_key()?;
-        ticket::verify_ticket(&key, ticket)
-    }
-
-    /// Verify from discrete fields (e.g. reconstructed from audit).
-    pub fn verify_capability_ticket_parts(
-        &self,
-        ticket_id: &str,
-        session_id: &str,
-        binding_id: &str,
-        tool: &str,
-        exp: i64,
-    ) -> Result<()> {
-        let key = self.seal_key()?;
-        ticket::verify_ticket_parts(&key, ticket_id, session_id, binding_id, tool, exp)
     }
 
     // ── Audit ─────────────────────────────────────────────────────────────
@@ -6313,7 +6284,10 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let err = store.save_binding(&b).unwrap_err().to_string();
         assert!(err.contains("symlink"), "{err}");
         assert!(!victim.exists(), "nothing written outside the store");
-        let err = store.create_binding(&b, true).unwrap_err().to_string();
+        let err = store
+            .create_binding_with_outcome(&b, true)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("symlink"), "{err}");
         assert!(!victim.exists());
     }
@@ -6355,10 +6329,10 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .create_binding(&sample_binding("acme", "acme-corp", "p1"), false)
+            .create_binding_with_outcome(&sample_binding("acme", "acme-corp", "p1"), false)
             .unwrap();
         let err = store
-            .create_binding(&sample_binding("acme", "other", "p2"), false)
+            .create_binding_with_outcome(&sample_binding("acme", "other", "p2"), false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("already exists"), "{err}");
@@ -6366,7 +6340,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(err.contains("`locus binding add acme --force`"), "{err}");
         assert_eq!(store.load_binding("acme").unwrap().tenant, "acme-corp");
         store
-            .create_binding(&sample_binding("acme", "other", "p2"), true)
+            .create_binding_with_outcome(&sample_binding("acme", "other", "p2"), true)
             .unwrap();
         assert_eq!(store.load_binding("acme").unwrap().tenant, "other");
     }
@@ -6520,7 +6494,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(closed.archive_path.is_some());
         let ap = PathBuf::from(closed.archive_path.as_ref().unwrap());
         assert!(ap.exists());
-        let meta = store.load_engagement_meta("acme").unwrap().unwrap();
+        let meta = engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .unwrap();
         assert_eq!(meta.status, "closed");
         // Binding file kept; vault secrets untouched
         assert!(store.load_binding("acme").is_ok());
@@ -6551,7 +6527,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
             store.load_binding("acme").unwrap_err(),
             LocusError::BindingNotFound(_)
         ));
-        assert!(store.load_engagement_meta("acme").unwrap().is_none());
+        assert!(engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .is_none());
         assert_eq!(
             fs::read_to_string(project.join(".locus.toml")).unwrap(),
             existing
@@ -6620,7 +6598,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
             "{err}"
         );
         assert!(store.load_binding("acme").is_err());
-        assert!(store.load_engagement_meta("acme").unwrap().is_none());
+        assert!(engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .is_none());
 
         // `.locus.toml` is a directory: even --force cannot replace it.
         let p2 = dir.path().join("p2");
@@ -6631,7 +6611,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .to_string();
         assert!(err.contains("not a regular file"), "{err}");
         assert!(store.load_binding("acme").is_err());
-        assert!(store.load_engagement_meta("acme").unwrap().is_none());
+        assert!(engagement::read_meta(&store.engagements_dir(), "acme")
+            .unwrap()
+            .is_none());
         assert_eq!(fs::read_dir(&p2).unwrap().count(), 1, "no staged file left");
 
         // The retry the first error names succeeds.
@@ -8031,31 +8013,17 @@ allowed_bindings = ["acme"]
             .mint_capability_ticket("ses_1", "bnd_acme", "github.scope")
             .unwrap();
         assert!(t.ticket_id.starts_with("cap_"));
-        store.verify_capability_ticket(&t).unwrap();
-        store
-            .verify_capability_ticket_parts(
-                &t.ticket_id,
-                &t.session_id,
-                &t.binding_id,
-                &t.tool,
-                t.exp,
-            )
-            .unwrap();
+        let key = store.seal_key().unwrap();
+        ticket::verify_ticket(&key, &t).unwrap();
 
         // Wrong tool fails
-        let err = store
-            .verify_capability_ticket_parts(
-                &t.ticket_id,
-                &t.session_id,
-                &t.binding_id,
-                "other.tool",
-                t.exp,
-            )
-            .unwrap_err();
+        let mut wrong_tool = t.clone();
+        wrong_tool.tool = "other.tool".into();
+        let err = ticket::verify_ticket(&key, &wrong_tool).unwrap_err();
         assert!(err.to_string().contains("HMAC") || err.to_string().contains("mismatch"));
 
         // Cross-store with different daemon key fails
         let other = Store::open(dir.path().join("other-home")).unwrap();
-        assert!(other.verify_capability_ticket(&t).is_err());
+        assert!(ticket::verify_ticket(&other.seal_key().unwrap(), &t).is_err());
     }
 }

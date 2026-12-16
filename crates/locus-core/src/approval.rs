@@ -197,29 +197,6 @@ pub fn format_grants_progress(grants: usize, required: usize) -> String {
     format!("{grants}/{required}")
 }
 
-/// Agent-facing hint when a tool is blocked pending approval (MCP / policy gate).
-///
-/// The legacy `grant` command only records local review evidence. It is named
-/// here so operators can inspect that evidence without confusing it with the
-/// independently authenticated authority required for provider execution.
-pub fn agent_approval_hint(
-    approval_id: &str,
-    dual_control: bool,
-    required: usize,
-    grants: usize,
-) -> String {
-    let mode = if dual_control {
-        "dual-control"
-    } else {
-        "single-approval"
-    };
-    format!(
-        "locus approve grant {approval_id} --as <principal> records local advisory evidence only \
-         ({grants} advisory labels observed; {mode} requires {required} externally authenticated \
-         approver(s)); provider execution remains blocked: {EXTERNAL_APPROVAL_AUTHORITY_BLOCKER}"
-    )
-}
-
 /// CLI / status line for dual-control progress after a grant.
 ///
 /// Examples:
@@ -250,19 +227,6 @@ pub fn format_dual_control_progress(
         let remaining = required.saturating_sub(grants);
         format!(
             "{prefix}  local advisory only; {remaining} more label(s) for review display; external authority required"
-        )
-    }
-}
-
-/// Next review action after a local advisory assertion.
-pub fn next_grant_command(approval_id: &str, externally_authenticated: bool) -> String {
-    if externally_authenticated {
-        format!(
-            "External authority for {approval_id} must be verified by the peer-authenticated broker before provider execution"
-        )
-    } else {
-        format!(
-            "locus approve grant {approval_id} --as <other-principal> records another local advisory only; external authority remains required"
         )
     }
 }
@@ -874,33 +838,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_approval_hint_dual_control() {
-        let id = "appr_aabbccddeeff001122334455";
-        let zero = agent_approval_hint(id, true, 2, 0);
-        assert!(zero.contains("locus approve grant"));
-        assert!(zero.contains(id));
-        assert!(zero.contains("--as"));
-        assert!(zero.contains("records local advisory evidence only"));
-        assert!(zero.contains("requires 2 externally authenticated"));
-        assert!(zero.contains(EXTERNAL_APPROVAL_AUTHORITY_BLOCKER));
-
-        let partial = agent_approval_hint(id, true, 2, 1);
-        assert!(partial.contains("1 advisory labels observed"));
-        assert!(partial.contains("dual-control"));
-        assert!(partial.contains("provider execution remains blocked"));
-    }
-
-    #[test]
-    fn agent_approval_hint_single() {
-        let id = "appr_aabbccddeeff001122334455";
-        let h = agent_approval_hint(id, false, 1, 0);
-        assert!(h.contains("locus approve grant"));
-        assert!(h.contains(id));
-        assert!(h.contains("single-approval requires 1 externally authenticated"));
-        assert!(h.contains("records local advisory evidence only"));
-    }
-
-    #[test]
     fn format_dual_control_progress_partial_and_full() {
         let partial = format_dual_control_progress(1, 2, &["alice".into()], true, false);
         assert!(partial.contains("dual_control"));
@@ -921,16 +858,8 @@ mod tests {
     }
 
     #[test]
-    fn next_grant_command_and_notification_body() {
+    fn notification_body_names_the_advisory() {
         let id = "appr_aabbccddeeff001122334455";
-        let next = next_grant_command(id, false);
-        assert!(next.contains(&format!("locus approve grant {id}")));
-        assert!(next.contains("another local advisory only"));
-        assert!(next.contains("external authority remains required"));
-        let done = next_grant_command(id, true);
-        assert!(done.contains("peer-authenticated broker"));
-        assert!(done.contains(id));
-
         let rec = ApprovalRecord {
             id: id.into(),
             tool: "vercel.deploy.prod".into(),

@@ -143,11 +143,7 @@ pub struct NearMissSummary {
     pub require_approval: usize,
 }
 
-/// Whether an audit op is a "near miss" (scope freeze or require_approval block).
-pub fn is_near_miss_op(op: &str) -> bool {
-    is_scope_freeze_near_miss(op) || is_require_approval_near_miss(op)
-}
-
+/// Near miss: an audit op blocked by a scope freeze.
 pub fn is_scope_freeze_near_miss(op: &str) -> bool {
     op.contains("scope_freeze")
 }

@@ -83,11 +83,7 @@ pub fn namespace_upstream_tool(provider: &str, tool_name: &str) -> String {
 }
 
 /// Strip `provider.` prefix for upstream fan-out (case-insensitive provider).
-pub fn strip_provider_prefix(provider: &str, tool: &str) -> String {
-    strip_provider_prefix_ref(provider, tool).to_owned()
-}
-
-fn strip_provider_prefix_ref<'a>(provider: &str, tool: &'a str) -> &'a str {
+fn strip_provider_prefix<'a>(provider: &str, tool: &'a str) -> &'a str {
     if tool
         .get(..provider.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(provider))
@@ -443,7 +439,7 @@ impl CompositeWorkerManager {
             {
                 return self.synthetic.call_tool(&slot, binding, tool, args);
             }
-            let upstream_name = strip_provider_prefix_ref(provider, tool);
+            let upstream_name = strip_provider_prefix(provider, tool);
             return backend.call_tool(&slot, binding, upstream_name, &scoped_args);
         }
 
@@ -746,9 +742,8 @@ for line in sys.stdin:
             ("github", "github.雪", "雪"),
             ("github", "雪.ping", "雪.ping"),
         ] {
-            let stripped = strip_provider_prefix_ref(provider, tool);
+            let stripped = strip_provider_prefix(provider, tool);
             assert_eq!(stripped, expected);
-            assert_eq!(strip_provider_prefix(provider, tool), expected);
             assert_eq!(
                 stripped.as_ptr(),
                 tool.as_ptr().wrapping_add(tool.len() - expected.len())

@@ -99,10 +99,10 @@ pub use agent_report::{
 };
 pub use approval::notifications_enabled;
 pub use approval::{
-    agent_approval_hint, args_digest, escape_applescript, external_approval_authority_enabled,
-    format_dual_control_progress, format_grants_progress, mint_approval_id, next_grant_command,
-    notification_body, partial_grant_notification_body, required_grant_count, validate_approval_id,
-    ApprovalAuthority, ApprovalGrant, ApprovalRecord, ApprovalStatus, ExternalApprovalEnvelope,
+    args_digest, escape_applescript, external_approval_authority_enabled,
+    format_dual_control_progress, format_grants_progress, mint_approval_id, notification_body,
+    partial_grant_notification_body, required_grant_count, validate_approval_id, ApprovalAuthority,
+    ApprovalGrant, ApprovalRecord, ApprovalStatus, ExternalApprovalEnvelope,
     EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
 };
 pub use authority_anchor::{
@@ -128,9 +128,9 @@ pub use credential::{
 };
 pub use doctor::{
     build_doctor_report, control_capability_findings, count_near_misses,
-    doctor_json_has_stable_keys, filter_audit_events, gather_doctor_external, is_near_miss_op,
-    AuditSummary, DoctorExternal, DoctorIssue, DoctorPin, DoctorReport, DoctorVerdict,
-    IssueSeverity, McpMultiTenantHealth, NearMissSummary, WorkspaceStatus as DoctorWorkspaceStatus,
+    doctor_json_has_stable_keys, filter_audit_events, gather_doctor_external, AuditSummary,
+    DoctorExternal, DoctorIssue, DoctorPin, DoctorReport, DoctorVerdict, IssueSeverity,
+    McpMultiTenantHealth, NearMissSummary, WorkspaceStatus as DoctorWorkspaceStatus,
     DOCTOR_JSON_KEYS,
 };
 pub use engagement::{
@@ -196,8 +196,7 @@ pub use store::{
 };
 pub use swarm::{SwarmAgent, SwarmGraph};
 pub use ticket::{
-    mint_ticket, verify_ticket, verify_ticket_parts, CapabilityTicket, DEFAULT_TICKET_TTL_SECS,
-    TICKET_ID_PREFIX,
+    mint_ticket, verify_ticket, CapabilityTicket, DEFAULT_TICKET_TTL_SECS, TICKET_ID_PREFIX,
 };
 pub use verify::{
     count_low_confidence_audit_signals, doctor_low_confidence_message, verify_claim,
@@ -207,10 +206,10 @@ pub use verify::{
 pub use workers::{
     idle_timeout_from_env, mcp_config_from_upstream, namespace_upstream_tool,
     provider_from_tool_name, restricted_worker_path, sandbox_enabled, sandbox_from_env,
-    sandbox_no_network_enabled, sandbox_no_network_from_env, strip_provider_prefix,
-    CompositeWorkerManager, InMemoryWorkerManager, McpStdioBackend, McpStdioClient, McpStdioConfig,
-    SyntheticBackend, UpstreamTool, WorkerBackend, WorkerKey, WorkerManager, WorkerSlot,
-    WorkerState, WorkerToolResult, ENV_WORKER_IDLE_SECS, ENV_WORKER_SANDBOX, ENV_WORKER_SANDBOXED,
+    sandbox_no_network_enabled, sandbox_no_network_from_env, CompositeWorkerManager,
+    InMemoryWorkerManager, McpStdioBackend, McpStdioClient, McpStdioConfig, SyntheticBackend,
+    UpstreamTool, WorkerBackend, WorkerKey, WorkerManager, WorkerSlot, WorkerState,
+    WorkerToolResult, ENV_WORKER_IDLE_SECS, ENV_WORKER_SANDBOX, ENV_WORKER_SANDBOXED,
     ENV_WORKER_SANDBOX_BACKEND, ENV_WORKER_SANDBOX_NO_NETWORK,
 };
 pub use workspace::{
