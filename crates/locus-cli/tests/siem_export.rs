@@ -6,6 +6,10 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{stderr, stdout};
+
 /// Minimal env: a temporary `LOCUS_HOME` holding a hand-written audit log.
 /// `events export` only reads `audit/events.jsonl` — no init, pin or
 /// capability is needed, so lines with raw canaries can be seeded directly.
@@ -51,14 +55,6 @@ impl Env {
             .output()
             .expect("locus binary runs")
     }
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 fn ev(ts: &str, op: &str, binding: &str, detail: Value) -> Value {

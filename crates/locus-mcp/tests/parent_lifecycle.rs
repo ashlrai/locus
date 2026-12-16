@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::mcp_bin;
+
 const MARKER_ENV: &str = "LOCUS_LIFECYCLE_MARKER";
 /// Read end of a pipe the driver keeps open — the marker-mode "parent" gives
 /// it to the server as stdin so no EOF can arrive after the parent dies.
@@ -102,10 +106,6 @@ fn assert_gone_within(pid: u32, budget: Duration, context: &str) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn mcp_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_locus-mcp"))
 }
 
 fn clean_env(cmd: &mut Command, home: &Path) {

@@ -18,6 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::mcp_bin;
+
 /// Pin one control capability for the whole test process (env-derived brokers
 /// stay consistent) and share it with every spawned server.
 fn control_cap() -> &'static str {
@@ -45,19 +49,6 @@ fn control_cap() -> &'static str {
         std::env::set_var("LOCUS_CONTROL_CAPABILITY", &cap);
         cap
     })
-}
-
-fn mcp_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("CARGO_BIN_EXE_locus-mcp") {
-        return PathBuf::from(p);
-    }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.pop();
-    p.push("target");
-    p.push("debug");
-    p.push("locus-mcp");
-    p
 }
 
 fn free_port() -> u16 {

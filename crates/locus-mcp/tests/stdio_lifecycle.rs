@@ -5,23 +5,14 @@
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
-fn mcp_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("CARGO_BIN_EXE_locus-mcp") {
-        return PathBuf::from(p);
-    }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.pop();
-    p.push("target");
-    p.push("debug");
-    p.push("locus-mcp");
-    p
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::mcp_bin;
 
 /// NDJSON client. The executor capability is always cleared, as for the
 /// plain entry `locus setup` writes into client configs.

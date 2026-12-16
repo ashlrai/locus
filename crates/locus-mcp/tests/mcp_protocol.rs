@@ -10,20 +10,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 use tempfile::tempdir;
 
-fn mcp_bin() -> PathBuf {
-    // cargo sets CARGO_BIN_EXE_<name> for integration tests in the same package
-    if let Ok(p) = std::env::var("CARGO_BIN_EXE_locus-mcp") {
-        return PathBuf::from(p);
-    }
-    // Fallback: workspace target
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); // crates
-    p.pop(); // workspace root
-    p.push("target");
-    p.push("debug");
-    p.push("locus-mcp");
-    p
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::mcp_bin;
 
 struct McpClient {
     child: Child,

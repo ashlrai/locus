@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{stderr, stdout};
+
 /// A throwaway operator: `LOCUS_HOME`, a fake `$HOME` (agent/client setup
 /// paths) and a project directory, all temporary.
 struct Env {
@@ -107,14 +111,6 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
             out.insert(rel, std::fs::read(&path).unwrap_or_default());
         }
     }
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 /// Exactly one JSON document on stdout, carrying `schema`.

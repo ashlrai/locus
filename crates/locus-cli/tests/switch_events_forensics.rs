@@ -15,6 +15,10 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{stderr, stdout};
+
 struct Env {
     root: tempfile::TempDir,
     cap: Option<String>,
@@ -120,14 +124,6 @@ impl Env {
             .filter_map(|v| v["op"].as_str().map(str::to_string))
             .collect()
     }
-}
-
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 fn ev(ts: &str, op: &str, binding: &str, detail: Value) -> Value {
