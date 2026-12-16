@@ -1382,3 +1382,43 @@ fn capability_mismatch_and_dead_anchor_name_exact_fix_commands() {
     );
     assert!(!err.contains(&other), "capability value leaked: {err}");
 }
+
+#[test]
+fn usage_errors_end_with_a_hint_naming_the_command_to_type() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    for (args, needle) in [
+        (
+            &["run", "--", "true"][..],
+            "locus run --binding <alias> -- <cmd>",
+        ),
+        (&["exec"], "locus exec -- <cmd>"),
+        (&["hook"], "locus hook zsh"),
+        (&["workspace", "init"], "locus workspace --default <alias>"),
+        (&["binding", "show"], "locus binding show <alias>"),
+        (&["bogus"], "locus --help"),
+    ] {
+        let out = run_locus(home.path(), cwd.path(), None, &[], args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = stderr_str(&out);
+        let hint_line = err.lines().find(|l| l.trim_start().starts_with("hint:"));
+        assert!(
+            hint_line.is_some_and(|l| l.contains(needle)),
+            "{args:?}: want hint containing {needle:?}:\n{err}"
+        );
+    }
+
+    // --json carries the same hint in the one-line envelope.
+    let out = run_locus(home.path(), cwd.path(), None, &[], &["--json", "hook"]);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stderr).expect("valid JSON");
+    assert!(
+        doc["error"].as_str().unwrap().contains("hint: try `eval"),
+        "{doc}"
+    );
+
+    // Help is not an error and gets no hint.
+    let out = run_locus(home.path(), cwd.path(), None, &[], &["hook", "--help"]);
+    assert!(out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("hint:"));
+}
