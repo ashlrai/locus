@@ -3451,6 +3451,48 @@ fn stale_pin_recovery_fallback_with_alias(
 }
 
 #[cfg(test)]
+mod actionable_error_tests {
+    use super::*;
+
+    #[test]
+    fn usage_errors_show_an_example() {
+        for usage in [EXEC_USAGE, CI_RUN_USAGE, RUN_USAGE] {
+            assert!(
+                usage.starts_with("no command given. Usage: locus "),
+                "{usage}"
+            );
+            assert!(usage.contains("(example: locus "), "{usage}");
+        }
+    }
+
+    #[test]
+    fn registry_errors_name_the_fixing_command() {
+        assert!(NO_INDEXES.contains("`locus adapter registry index add <HTTPS URL>`"));
+        assert!(NO_TRUST_KEYS.contains("`locus adapter trust add`"));
+    }
+
+    #[test]
+    fn pin_check_failure_says_nothing_ran_and_how_to_recover() {
+        let msg = pin_check_failed_message(&["a".into(), "b".into()]);
+        assert!(
+            msg.starts_with("pin check failed before exec (a, b)"),
+            "{msg}"
+        );
+        assert!(msg.contains("nothing was run"), "{msg}");
+        assert!(msg.contains("`locus enter <alias>`"), "{msg}");
+    }
+
+    #[test]
+    fn session_not_ready_names_whoami_and_enter() {
+        let msg = verify_session_exit(false).unwrap_err().to_string();
+        assert!(
+            msg.contains("`locus whoami`") && msg.contains("`locus enter <alias>`"),
+            "{msg}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod stale_pin_fallback_tests {
     use super::*;
 
@@ -4209,6 +4251,21 @@ impl ExecTrace {
 /// Stop `locus exec` before secret resolution when the drift check is not a
 /// healthy pin. A frozen session keeps its existing error. Any other failure,
 /// including a broker re-check that declined to freeze, is named here.
+const EXEC_USAGE: &str =
+    "no command given. Usage: locus exec -- <command> [args...]  (example: locus exec -- env)";
+const CI_RUN_USAGE: &str = "no command given. Usage: locus ci run -b <alias> -- <command> [args...]  (example: locus ci run -b personal -- env)";
+const RUN_USAGE: &str = "no command given. Usage: locus run -b <alias> -- <command> [args...]  (example: locus run -b personal -- env)";
+const NO_INDEXES: &str =
+    "no community indexes configured; add one with `locus adapter registry index add <HTTPS URL>`";
+const NO_TRUST_KEYS: &str = "install requires explicit trusted publisher trust keys and none is configured; add one with `locus adapter trust add` after verifying it out of band";
+
+fn pin_check_failed_message(issues: &[String]) -> String {
+    format!(
+        "pin check failed before exec ({}); nothing was run. Run `locus status` to inspect the pin, then `locus enter <alias>` to re-pin",
+        issues.join(", ")
+    )
+}
+
 fn refuse_exec_drift(drift: &locus_core::RuntimeDrift) -> Result<()> {
     if drift.frozen {
         bail!(
@@ -4217,7 +4274,7 @@ fn refuse_exec_drift(drift: &locus_core::RuntimeDrift) -> Result<()> {
         );
     }
     if !drift.ok {
-        bail!("pin check failed before exec ({})", drift.issues.join(", "));
+        bail!("{}", pin_check_failed_message(&drift.issues));
     }
     Ok(())
 }
@@ -4289,7 +4346,7 @@ fn cmd_exec(
     for_cli: Option<&str>,
 ) -> Result<()> {
     if cmd.is_empty() {
-        bail!("usage: locus exec -- <command> [args...]");
+        bail!("{EXEC_USAGE}");
     }
     // Allow `locus exec -- foo` style; clap already collected trailing
     let mut args = cmd;
@@ -4297,7 +4354,7 @@ fn cmd_exec(
         args.remove(0);
     }
     if args.is_empty() {
-        bail!("usage: locus exec -- <command> [args...]");
+        bail!("{EXEC_USAGE}");
     }
     reject_option_as_command("exec", &args)?;
 
@@ -4586,14 +4643,14 @@ fn cmd_ci_run(
     cmd: Vec<String>,
 ) -> Result<()> {
     if cmd.is_empty() {
-        bail!("usage: locus ci run -b <alias> -- <command> [args...]");
+        bail!("{CI_RUN_USAGE}");
     }
     let mut args = cmd;
     if args.first().map(|s| s.as_str()) == Some("--") {
         args.remove(0);
     }
     if args.is_empty() {
-        bail!("usage: locus ci run -b <alias> -- <command> [args...]");
+        bail!("{CI_RUN_USAGE}");
     }
     reject_option_as_command("ci run", &args)?;
     // Same bounds as `locus enter --ttl`: a zero or negative TTL would mint an
@@ -4730,14 +4787,14 @@ fn cmd_run(
     force: bool,
 ) -> Result<()> {
     if cmd.is_empty() {
-        bail!("usage: locus run -b <alias> -- <command> [args...]");
+        bail!("{RUN_USAGE}");
     }
     let mut args = cmd;
     if args.first().map(|s| s.as_str()) == Some("--") {
         args.remove(0);
     }
     if args.is_empty() {
-        bail!("usage: locus run -b <alias> -- <command> [args...]");
+        bail!("{RUN_USAGE}");
     }
     reject_option_as_command("run", &args)?;
 
@@ -5515,11 +5572,11 @@ fn community_search_in(
 ) -> Result<Vec<locus_core::marketplace::CommunityIndexEntry>> {
     let sources = locus_core::marketplace::load_index_sources(home)?;
     if sources.is_empty() {
-        bail!("no community indexes configured; use locus adapter registry index add <HTTPS URL>");
+        bail!("{NO_INDEXES}");
     }
     let (hits, warnings) = locus_core::marketplace::search_indexes(&sources, query.unwrap_or(""));
     if !warnings.is_empty() {
-        bail!("community index fetch failed; no partial search/install selection accepted");
+        bail!("community index fetch failed, so nothing was selected (partial results are never used); check network access and the configured URLs with `locus adapter registry index list`");
     }
     Ok(hits.into_iter().map(|hit| hit.entry).collect())
 }
@@ -5606,7 +5663,7 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
     }
     if !yes {
         if !dry_run::interactive(json) {
-            bail!("onboarding requires an operator TTY; --yes applies only a reviewed refs-only saved plan, never detected candidates");
+            bail!("onboarding is interactive and needs a terminal (stdin is not a TTY, or --json/non-interactive is set). Run `locus onboard` in your terminal, or apply a plan you already reviewed with `locus onboard --yes`");
         }
         println!("Candidates are hints. Supply and review each binding; nothing is pinned and no credential values are requested.");
         if plan.bindings.is_empty() {
@@ -5771,14 +5828,14 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                 .ok_or_else(|| anyhow!("community adapter not found in configured indexes"))?;
             let keys = load_merged_trust_keys(s.home());
             if keys.is_empty() {
-                bail!("install requires explicit trusted publisher trust keys (locus adapter trust add)");
+                bail!("{NO_TRUST_KEYS}");
             }
             let manifest = locus_core::marketplace::fetch_manifest(&hit)?;
             locus_core::marketplace::verify_community_manifest_with_keys(&manifest, &keys)?;
             eprintln!("Community adapter upstream executes publisher-supplied code. Its signature authenticates against a configured key, not publisher identity or code safety; review the command, args and sandbox policy.");
             if !yes {
                 if !dry_run::interactive(json) {
-                    bail!("install requires explicit --yes after reviewing executable code");
+                    bail!("install runs publisher-supplied code and needs your review; re-run `locus adapter install <id> --yes` after reading the command, args and sandbox policy");
                 }
                 eprintln!("{}", serde_json::to_string_pretty(&manifest)?);
                 if !prompt_confirm(
@@ -6549,7 +6606,7 @@ fn cmd_binding(sub: BindingCmd, json: bool, dry_run: bool) -> Result<()> {
         }
         BindingCmd::Rm { alias, yes } => {
             if !yes {
-                bail!("refusing to remove without --yes");
+                bail!("refusing to remove binding `{alias}` without confirmation; re-run `locus binding rm {alias} --yes` (`locus binding show {alias}` to review it first)");
             }
             s.remove_binding(&alias)
                 .map_err(|e| with_alias_suggestions(&s, e))?;
@@ -8023,7 +8080,7 @@ fn verify_session_exit(session_ok: bool) -> Result<()> {
     if session_ok {
         Ok(())
     } else {
-        bail!("session verification is not ready (session_ok=false)")
+        bail!("session verification is not ready (session_ok=false); run `locus whoami` to see why, then `locus enter <alias>` to re-pin")
     }
 }
 

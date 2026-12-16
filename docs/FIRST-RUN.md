@@ -83,7 +83,7 @@ matrix](dry-run-matrix-q8.md) for supported commands and limitations.
 | `binding add --dry-run --json` | 0 | `dry_run` true, TOML in the JSON, 0.002 s |
 | `binding add --non-interactive --json` | 0 | wrote the binding file, 0.026 s |
 | same add again | 1 | `binding 'dryalias' already exists; nothing written`, names `--force` and `locus binding show` |
-| `binding rm` without `--yes` | 1 | `refusing to remove without --yes` |
+| `binding rm` without `--yes` | 1 | `refusing to remove binding ... without confirmation; re-run ... --yes` |
 | `binding rm --yes --json` | 0 | `{"removed":"dryalias"}` |
 | `agent setup --dry-run --json` | 0 | `apply` false, `dry_run` true, lists files it would write |
 | `agent setup` with neither flag | 1 | `pass --apply or --dry-run` |
