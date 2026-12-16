@@ -38,6 +38,10 @@ tempfile = { workspace = true }
 # dep via `toml` 0.8, so this adds no new lockfile entries).
 toml_edit = "0.22"
 
+# `local_time::hhmm` uses libc on Unix; other targets still need chrono's `Local`.
+[target.'cfg(not(unix))'.dependencies]
+chrono = { workspace = true, features = ["clock"] }
+
 [dev-dependencies]
 sha2 = { workspace = true }
 toml = { workspace = true }

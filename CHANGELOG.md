@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- macOS: `locus` and `locus-mcp` no longer link CoreFoundation, which cost
+  about 2 ms of every process start (`locus --version` went from 7.1 ms to
+  5.3 ms of CPU). chrono is built without its `clock` feature on Unix; the
+  local `HH:MM` that `enter`, `switch` and `pin` print for a pin's expiry now
+  comes from libc and still follows `TZ`.
 - CI: the Windows and macOS fast checks no longer run on `pull_request` or
   `merge_group`, so a queued runner cannot hold a merge. They run over the whole
   workspace on the 10:00 UTC schedule and on dispatch; the install smokes keep

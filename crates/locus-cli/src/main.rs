@@ -25,6 +25,7 @@ mod fleet_outcomes;
 mod fleet_preflight;
 mod handshake;
 mod json_out;
+mod local_time;
 mod phantom_preflight;
 mod phm_names;
 mod plans;
@@ -3013,15 +3014,7 @@ fn cmd_enter(
     println!(
         "   expires  {}  {}",
         session.expires_at.to_rfc3339().dimmed(),
-        format!(
-            "(at {} — in {})",
-            session
-                .expires_at
-                .with_timezone(&chrono::Local)
-                .format("%H:%M"),
-            human_dur(session.expires_at - chrono::Utc::now())
-        )
-        .yellow()
+        expiry_hint(session.expires_at).yellow()
     );
     if let (true, Some(req)) = (ttl_capped, requested_ttl) {
         println!(
@@ -3185,15 +3178,7 @@ fn cmd_switch(
     println!(
         "   expires  {}  {}",
         session.expires_at.to_rfc3339().dimmed(),
-        format!(
-            "(at {} — in {})",
-            session
-                .expires_at
-                .with_timezone(&chrono::Local)
-                .format("%H:%M"),
-            human_dur(session.expires_at - chrono::Utc::now())
-        )
-        .yellow()
+        expiry_hint(session.expires_at).yellow()
     );
     if let (true, Some(req)) = (out.ttl_capped, requested_ttl) {
         println!(
@@ -3327,15 +3312,7 @@ fn cmd_pin(
         println!(
             "   expires  {}  {}",
             session.expires_at.to_rfc3339(),
-            format!(
-                "(at {} — in {})",
-                session
-                    .expires_at
-                    .with_timezone(&chrono::Local)
-                    .format("%H:%M"),
-                human_dur(session.expires_at - chrono::Utc::now())
-            )
-            .yellow()
+            expiry_hint(session.expires_at).yellow()
         );
         if let (true, Some(req)) = (ttl_capped, requested_ttl) {
             println!(
@@ -7394,6 +7371,16 @@ fn parse_bounded_ttl(
         );
     }
     Ok(d)
+}
+
+/// "(at 14:05 — in 2h)" — when a pin expires, as local wall-clock time plus
+/// the time left, for `enter` / `switch` / `pin` output.
+fn expiry_hint(expires_at: chrono::DateTime<chrono::Utc>) -> String {
+    format!(
+        "(at {} — in {})",
+        local_time::hhmm(expires_at),
+        human_dur(expires_at - chrono::Utc::now())
+    )
 }
 
 /// "2h", "1h30m", "45m", "90s" — humanized duration for operator output.
