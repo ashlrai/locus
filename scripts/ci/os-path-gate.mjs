@@ -1,29 +1,19 @@
-// Path gate for the Windows and macOS legs. Docs-only diffs do not match.
-// Patterns are categories (path handling sources, shell, installers, manifests,
-// lockfiles, this workflow), not a list of crate names.
+// Path gate for the install-smoke legs. Docs-only diffs do not match.
+// Patterns are categories (shell, installers, npm wrappers, this workflow),
+// not a list of crate names.
 
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const DOCS = /\.(md|markdown|svg|png|gif|webp|jpg|jpeg)$/i;
 
-export const INSTALLER_PATTERNS = [
+const INSTALLER_PATTERNS = [
   /^scripts\//,
   /^npm\//,
   /^npm-mcp\//,
   /^integrations\/homebrew\//,
   /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/workflows\/npm-wrapper-macos\.yml$/,
-];
-
-export const PLATFORM_PATTERNS = [
-  ...INSTALLER_PATTERNS,
-  /^crates\//,
-  /(^|\/)Cargo\.toml$/,
-  /(^|\/)Cargo\.lock$/,
-  /(^|\/)package\.json$/,
-  /(^|\/)package-lock\.json$/,
-  /^rust-toolchain\.toml$/,
 ];
 
 function matches(file, patterns) {
@@ -35,15 +25,7 @@ export function isInstallerPath(file) {
   return matches(file, INSTALLER_PATTERNS);
 }
 
-export function isPlatformPath(file) {
-  return matches(file, PLATFORM_PATTERNS);
-}
-
-export function anyPlatformPath(files) {
-  return files.some(isPlatformPath);
-}
-
-export function anyInstallerPath(files) {
+function anyInstallerPath(files) {
   return files.some(isInstallerPath);
 }
 

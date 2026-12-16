@@ -102,8 +102,7 @@ pub use approval::{
     args_digest, escape_applescript, external_approval_authority_enabled,
     format_dual_control_progress, format_grants_progress, mint_approval_id, notification_body,
     partial_grant_notification_body, required_grant_count, validate_approval_id, ApprovalAuthority,
-    ApprovalGrant, ApprovalRecord, ApprovalStatus, ExternalApprovalEnvelope,
-    EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
+    ApprovalGrant, ApprovalRecord, ApprovalStatus, EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
 };
 pub use authority_anchor::{
     capability_overwrite_refused, control_capability_file, control_capability_status,
