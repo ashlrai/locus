@@ -2287,10 +2287,32 @@ fn cmd_capability(sub: CapabilityCmd, json: bool, dry_run: bool) -> Result<()> {
             _ => "locus capability unpersist",
         });
         if matches!(sub, CapabilityCmd::Persist) {
-            if env::var_os(locus_core::CONTROL_CAPABILITY_ENV).is_none() {
-                return Err(missing_control_capability_persist_error());
+            let value = env::var(locus_core::CONTROL_CAPABILITY_ENV)
+                .map_err(|_| missing_control_capability_persist_error())?;
+            // Mirror the real persist's local refusals: a malformed env
+            // capability, or an existing file carrying a different value —
+            // the real run never silently replaces one.
+            if !locus_core::control_capability_status(s.home()).env_valid {
+                bail!(
+                    "{} is malformed (must be 32 bytes encoded as 64 lowercase hex chars) — \
+                     fix it before persisting (check `locus capability status`)",
+                    locus_core::CONTROL_CAPABILITY_ENV
+                );
             }
-            plan.write_file(&file, Some("this shell's control capability, 0600".into()));
+            match locus_core::read_persisted_control_capability(s.home())? {
+                Some(existing) if existing == value.trim() => {
+                    plan.note("control capability already persisted — nothing to write");
+                }
+                Some(_) => {
+                    bail!(
+                        "a different control capability is already persisted — the real run refuses \
+                         to overwrite it (export the persisted value or delete the file deliberately)"
+                    );
+                }
+                None => {
+                    plan.write_file(&file, Some("this shell's control capability, 0600".into()));
+                }
+            }
         } else if file.exists() {
             plan.delete_file(&file, Some("persisted control capability".into()))
                 .note("the real run prints the export line so you keep a copy");

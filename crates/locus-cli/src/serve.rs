@@ -346,8 +346,16 @@ async fn api_whoami(
             Ok(Json(v))
         }
         Err(e) => {
+            // Match the typed error: the human-readable `NotPinned` message
+            // ("no active pin: no binding is pinned …") does not contain any
+            // of the spellings a substring check would look for, so it must
+            // not fall through to a 500.
             let msg = e.to_string();
-            if msg.contains("not pinned") || msg.contains("No active") || msg.contains("unpinned") {
+            if matches!(e, locus_core::LocusError::NotPinned)
+                || msg.contains("not pinned")
+                || msg.contains("no active pin")
+                || msg.contains("unpinned")
+            {
                 Err((
                     StatusCode::CONFLICT,
                     Json(json!({ "error": "not pinned", "pinned": false })),
@@ -963,5 +971,253 @@ mod tests {
         assert!(v.get("bindings").is_some());
         assert!(v.get("secrets").is_none());
         assert!(v.get("credentials").is_none());
+    }
+
+    async fn api_json(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
+        let res = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 1 << 18)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn whoami_is_a_conflict_unpinned_and_identity_when_pinned() {
+        let (dir, s, state) = temp_store();
+        let b = sample_binding("acme", "acme-corp");
+        s.save_binding(&b).unwrap();
+        let app = build_router(state);
+
+        // Unpinned is a client-visible state, not a server fault: the API
+        // reports it as 409 with `pinned: false` (the dashboard treats any
+        // error as unpinned, but the contract body is what callers read).
+        let (status, v) = api_json(&app, "/api/whoami").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["pinned"], false);
+        assert_eq!(v["error"], "not pinned");
+
+        s.pin("acme", dir.path(), None, false).unwrap();
+        let (status, v) = api_json(&app, "/api/whoami").await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["binding_alias"], "acme");
+        assert_eq!(v["tenant"], "acme-corp");
+        assert_eq!(v["seal_ok"], true);
+        assert!(v["providers"].as_array().unwrap().len() == 1);
+        // CredentialRefs may appear; resolved values never do.
+        let text = v.to_string();
+        assert!(!text.contains("ghp_") && !text.contains("sk-"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn approvals_reports_pending_with_advisory_authority_fields() {
+        let (_dir, s, state) = temp_store();
+        let mut b = sample_binding("acme", "acme-corp");
+        b.policy.dual_control = vec!["github.delete_repo".into()];
+        s.save_binding(&b).unwrap();
+        let app = build_router(state);
+
+        let (status, v) = api_json(&app, "/api/approvals").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["approvals"], json!([]));
+        assert_eq!(v["approval_authority"], "local_advisory");
+        assert_eq!(v["peer_authenticated_os_broker_required"], true);
+        assert_eq!(v["non_agent_issue_capability_required"], true);
+
+        let rec = s
+            .create_pending_approval(
+                "github.delete_repo",
+                "acme",
+                &json!({"repo": "web"}),
+                "sess_fixture",
+                "agent",
+            )
+            .unwrap();
+        let (status, v) = api_json(&app, "/api/approvals").await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = v["approvals"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], rec.id.as_str());
+        assert_eq!(rows[0]["dual_control"], true);
+        assert_eq!(rows[0]["required_grants"], 2);
+        assert_eq!(rows[0]["grants_progress"], "0/2");
+        assert_eq!(rows[0]["advisory_assertions"], 0);
+        assert_eq!(
+            v["authority_blocker"],
+            locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER
+        );
+    }
+
+    #[tokio::test]
+    async fn events_clamps_last_and_filters_by_op_and_binding() {
+        let (_dir, s, state) = temp_store();
+        for i in 0..60 {
+            s.audit("pin", "acme", Some(json!({"i": i}))).unwrap();
+        }
+        s.audit("leave", "beta", None).unwrap();
+        let app = build_router(state);
+
+        // Default window is 50 of the newest events.
+        let (status, v) = api_json(&app, "/api/events").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["last"], 50);
+        let events = v["events"].as_array().unwrap();
+        assert_eq!(events.len(), 50);
+        assert_eq!(events.last().unwrap()["op"], "leave");
+
+        // `last` clamps into [1, 500] rather than erroring or paging.
+        let (_, v) = api_json(&app, "/api/events?last=0").await;
+        assert_eq!(v["last"], 1);
+        assert_eq!(v["events"].as_array().unwrap().len(), 1);
+        let (_, v) = api_json(&app, "/api/events?last=99999").await;
+        assert_eq!(v["last"], 500);
+        assert_eq!(v["events"].as_array().unwrap().len(), 61);
+
+        // op and binding filters narrow the same log.
+        let (_, v) = api_json(&app, "/api/events?op=leave").await;
+        assert_eq!(v["events"].as_array().unwrap().len(), 1);
+        let (_, v) = api_json(&app, "/api/events?binding=beta").await;
+        assert_eq!(v["events"].as_array().unwrap().len(), 1);
+        let (_, v) = api_json(&app, "/api/events?binding=acme&last=3").await;
+        let events = v["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        assert!(events.iter().all(|e| e["binding"] == "acme"));
+    }
+
+    #[tokio::test]
+    async fn grant_rejects_empty_principal_bad_ttl_and_unknown_id() {
+        let (_dir, s, state) = temp_store();
+        let b = sample_binding("acme", "acme-corp");
+        s.save_binding(&b).unwrap();
+        let rec = s
+            .create_pending_approval(
+                "github.delete_repo",
+                "acme",
+                &json!({"repo": "web"}),
+                "sess_fixture",
+                "agent",
+            )
+            .unwrap();
+        let app = build_router(state);
+
+        let grant = |uri: String, body: &'static str| {
+            let app = app.clone();
+            async move {
+                let res = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(body))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = res.status();
+                let bytes = axum::body::to_bytes(res.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+
+        let (status, v) = grant(
+            format!("/api/approve/{}/grant", rec.id),
+            r#"{"principal":"  "}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert_eq!(v["error"], "principal is required");
+
+        let (status, v) = grant(
+            format!("/api/approve/{}/grant", rec.id),
+            r#"{"principal":"mason","ttl":"not-a-ttl"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("invalid ttl"), "{v}");
+
+        let (status, v) = grant(
+            "/api/approve/apr_missing/grant".to_string(),
+            r#"{"principal":"mason"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+    }
+
+    #[tokio::test]
+    async fn token_gate_accepts_query_x_locus_token_and_raw_authorization() {
+        let (_dir, _s, mut state) = temp_store();
+        state.token = Some(Arc::from("tok-123"));
+        let app = build_router(state);
+
+        for uri in [
+            "/api/status?token=tok-123",
+            "/api/status?unused=1&token=tok-123",
+            "/api/status?token=wrong&token=tok-123",
+            // Percent-decoding applies to the query credential too.
+            "/api/status?token=tok%2d123",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        }
+        for uri in [
+            "/api/status?token=wrong",
+            "/api/status?token=",
+            "/api/status?tok=tok-123",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .header("x-locus-token", "tok-123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // A bare Authorization value (no Bearer scheme) is also accepted.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .header(header::AUTHORIZATION, "tok-123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn urlencoding_decode_handles_hex_plus_and_truncated_escapes() {
+        assert_eq!(super::urlencoding_decode("a%20b").unwrap(), "a b");
+        assert_eq!(super::urlencoding_decode("a+b").unwrap(), "a b");
+        assert_eq!(super::urlencoding_decode("tok%2D123").unwrap(), "tok-123");
+        // A truncated or invalid escape is left literal or errors — never panics.
+        assert!(super::urlencoding_decode("tok%2").is_ok());
+        assert!(super::urlencoding_decode("tok%zz").is_err());
+        assert!(super::urlencoding_decode("tok%ff").is_err()); // invalid UTF-8
     }
 }
