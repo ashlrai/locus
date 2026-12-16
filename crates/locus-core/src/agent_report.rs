@@ -738,12 +738,6 @@ pub fn agent_md_present(project_dir: &Path) -> bool {
     agent_md_path(project_dir).is_file()
 }
 
-/// Whether a workspace config is found from project_dir.
-/// Default options probed from the filesystem for a project dir.
-pub fn workspace_present(project_dir: &Path) -> bool {
-    matches!(find_workspace(project_dir), Ok(Some(_)))
-}
-
 /// Default options probed from the filesystem for a project dir.
 pub fn probe_agent_options(project_dir: &Path, user_home: Option<&Path>) -> AgentReportOptions {
     let (workspace_present, workspace_error) = match find_workspace(project_dir) {

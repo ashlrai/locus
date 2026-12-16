@@ -473,9 +473,6 @@ pub mod steps {
     pub const CREDENTIALS: &str = "credentials";
     pub const SCOPES: &str = "scopes";
     pub const WORKSPACES: &str = "workspaces";
-    pub const VERIFY: &str = "verify";
-
-    pub const ALL: &[&str] = &[DETECT, TENANTS, CREDENTIALS, SCOPES, WORKSPACES, VERIFY];
 }
 
 /// Resumable wizard state. Stored at `$LOCUS_HOME/onboard-plan.json` (mode 0600).

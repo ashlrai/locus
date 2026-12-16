@@ -198,13 +198,6 @@ impl RegistryTrustKey {
     }
 }
 
-/// Process-wide trust keys (optional; production default is empty unless file/env set).
-static TRUST_KEYS: OnceLock<Vec<RegistryTrustKey>> = OnceLock::new();
-
-fn trust_keys() -> &'static [RegistryTrustKey] {
-    TRUST_KEYS.get_or_init(crate::adapter_trust::load_merged_trust_keys_default)
-}
-
 /// Parse `LOCUS_ADAPTER_TRUST_KEYS` value into trust keys.
 ///
 /// Format (comma or semicolon separated):
@@ -482,11 +475,6 @@ pub fn sign_entry_material(material: &str, key: &RegistryTrustKey) -> Result<Str
     Ok(format!("{SIG_SCHEME_HMAC_SHA256}:{}", hex::encode(result)))
 }
 
-/// Sign a full entry with an HMAC trust key (uses [`canonical_entry_material`]).
-pub fn sign_entry(entry: &AdapterManifestEntry, key: &RegistryTrustKey) -> Result<String> {
-    sign_entry_material(&canonical_entry_material(entry), key)
-}
-
 /// Sign entry material with an ed25519 signing key → `ed25519:<base64>`.
 pub fn sign_entry_material_ed25519(material: &str, signing_key: &SigningKey) -> String {
     let signature: Signature = signing_key.sign(material.as_bytes());
@@ -624,15 +612,10 @@ pub(crate) fn verify_material_signature(
     }
 }
 
-/// Verify an entire manifest.
+/// Verify an entire manifest with an explicit trust key set.
 ///
 /// When `require_signed` is true, any non-`Valid` entry makes `ok = false`
 /// and populates `errors` (fail closed).
-pub fn verify_manifest(manifest: &AdapterManifest, require_signed: bool) -> ManifestVerifyReport {
-    verify_manifest_with_keys(manifest, require_signed, trust_keys())
-}
-
-/// Verify with an explicit trust key set.
 pub fn verify_manifest_with_keys(
     manifest: &AdapterManifest,
     require_signed: bool,
@@ -1170,6 +1153,10 @@ mod tests {
         (signing, trust)
     }
 
+    fn sign_entry(entry: &AdapterManifestEntry, key: &RegistryTrustKey) -> Result<String> {
+        sign_entry_material(&canonical_entry_material(entry), key)
+    }
+
     #[test]
     fn builtin_manifest_parses() {
         let m = builtin_manifest().expect("builtin manifest");
@@ -1498,7 +1485,7 @@ name = "Empty"
     #[test]
     fn builtin_verify_soft_ok_when_unsigned() {
         // Built-in catalog ships unsigned; soft verify must pass.
-        let report = verify_manifest(&builtin_manifest().unwrap(), false);
+        let report = verify_manifest_with_keys(&builtin_manifest().unwrap(), false, &[]);
         assert!(report.ok, "builtin soft verify failed: {:?}", report.errors);
         assert_eq!(report.failed, 0);
     }
@@ -1535,7 +1522,7 @@ name = "Empty"
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["version"], 1);
         assert!(v["providers"].as_array().unwrap().len() >= 5);
-        let report = verify_manifest(&m, false);
+        let report = verify_manifest_with_keys(&m, false, &[]);
         let rv = serde_json::to_value(&report).unwrap();
         assert!(rv["ok"].as_bool().unwrap());
         assert!(rv["provider_count"].as_u64().unwrap() >= 5);

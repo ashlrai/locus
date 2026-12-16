@@ -68,14 +68,14 @@ pub use adapter_registry::{
     build_release_manifest, build_release_manifest_from, builtin_manifest,
     canonical_entry_material, canonical_release_manifest_material, ed25519_public_key_b64,
     entry_digest, list_adapters, parse_ed25519_signing_key, parse_manifest, parse_release_manifest,
-    parse_trust_keys_env, release_manifest_json, sign_entry, sign_entry_ed25519,
-    sign_entry_material, sign_entry_material_ed25519, sign_release_manifest,
-    verify_entry_with_keys, verify_manifest, verify_manifest_with_keys,
-    verify_release_manifest_against, verify_release_manifest_with_keys, AdapterManifest,
-    AdapterManifestEntry, EntryVerifyReport, EntryVerifyStatus, ManifestVerifyReport,
-    RegistryKeyMaterial, RegistryTrustKey, ReleaseManifest, ReleaseManifestAdapter,
-    ReleaseManifestVerifyReport, LOCUS_ADAPTER_TRUST_KEYS_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV,
-    RELEASE_MANIFEST_SCHEMA, SIG_SCHEME_ED25519, SIG_SCHEME_HMAC_SHA256,
+    parse_trust_keys_env, release_manifest_json, sign_entry_ed25519, sign_entry_material,
+    sign_entry_material_ed25519, sign_release_manifest, verify_entry_with_keys,
+    verify_manifest_with_keys, verify_release_manifest_against, verify_release_manifest_with_keys,
+    AdapterManifest, AdapterManifestEntry, EntryVerifyReport, EntryVerifyStatus,
+    ManifestVerifyReport, RegistryKeyMaterial, RegistryTrustKey, ReleaseManifest,
+    ReleaseManifestAdapter, ReleaseManifestVerifyReport, LOCUS_ADAPTER_TRUST_KEYS_ENV,
+    LOCUS_REGISTRY_SIGNING_KEY_ENV, RELEASE_MANIFEST_SCHEMA, SIG_SCHEME_ED25519,
+    SIG_SCHEME_HMAC_SHA256,
 };
 pub use adapter_trust::{
     adapter_trust_dir, adapter_trust_keys_path, add_ed25519_trust_key, add_trust_key,
@@ -93,8 +93,8 @@ pub use agent_report::{
     agent_md_content, agent_md_path, agent_md_present, agent_report_from_doctor,
     agent_report_json_has_stable_keys, client_mcp_config, compute_safe_next, mcp_agent_env,
     probe_agent_options, probe_mcp_registered, probe_mcp_registered_with_grok, verify_session,
-    workspace_present, workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions,
-    AgentStatus, ClaudeMcpScope, ClientMcpConfig, McpRegistered, SafeNext, SessionVerificationPack,
+    workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions, AgentStatus,
+    ClaudeMcpScope, ClientMcpConfig, McpRegistered, SafeNext, SessionVerificationPack,
     AGENT_REPORT_JSON_KEYS, REQUIRED_SERVERS,
 };
 pub use approval::notifications_enabled;
@@ -163,7 +163,7 @@ pub use marketplace::{
     load_index_sources, load_installed, load_installed_manifest, redact_url_for_display,
     save_index_sources, search_indexes, uninstall_adapter, validate_index_entry,
     validate_index_url, CommunityAdapterManifest, CommunityIndex, CommunityIndexEntry, IndexSource,
-    InstallReport, InstalledAdapter, SearchHit, ADAPTERS_DIR,
+    InstallReport, InstalledAdapter, ADAPTERS_DIR,
 };
 pub use offboard::{
     apply as offboard_apply, inventory as offboard_inventory, OffboardInventory, OffboardOutcome,

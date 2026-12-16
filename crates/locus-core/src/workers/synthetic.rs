@@ -16,10 +16,6 @@ use std::path::Path;
 pub struct SyntheticBackend;
 
 impl WorkerBackend for SyntheticBackend {
-    fn name(&self) -> &'static str {
-        "synthetic"
-    }
-
     fn ensure(
         &self,
         session: &Session,
