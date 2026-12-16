@@ -493,10 +493,9 @@ fn apply_workspace_file(
             "could not serialize the workspace file; not changed",
         );
     };
-    let tmp = PathBuf::from(format!("{}.doctor-fix.tmp", file.display()));
-    let written = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, file));
+    let written = crate::workspace::stage_file_replace(file, text.as_bytes())
+        .and_then(|staged| staged.commit());
     if written.is_err() {
-        let _ = fs::remove_file(&tmp);
         return fail_all(results, "write failed; file not changed (backup kept)");
     }
     results

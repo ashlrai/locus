@@ -1,0 +1,138 @@
+//! The one owner-only atomic file replace used across Locus state.
+//!
+//! Every writer of a private Locus file (sessions, the authority endpoint,
+//! pin history, HTTP session records, community metadata) goes through
+//! [`write_private`] so the safety properties live in one place:
+//!
+//! - the temp is a fresh `O_EXCL` + `O_NOFOLLOW` file, created `0600`, so a
+//!   symlink planted at the temp name is never followed and the bytes are
+//!   never readable by others, not even between open and a later chmod;
+//! - the temp sits next to the target, so the rename stays on one filesystem
+//!   and is atomic; rename replaces a symlink planted at the target instead
+//!   of writing through it;
+//! - the file is fsynced before the rename, and the temp is removed on any
+//!   failure.
+//!
+//! Non-private files that keep the user's umask (workspace `.locus.toml`,
+//! README) use [`crate::stage_file_replace`] instead.
+
+use rand::RngCore;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+/// Atomically replace `target` with `bytes` through an owner-only temp file in
+/// the same directory. The directory entry is not fsynced; callers that need
+/// the rename itself durable follow with [`sync_dir`].
+pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let name = target.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "atomic write target has no file name",
+        )
+    })?;
+    let mut nonce = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        hex::encode(nonce)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let result = (|| {
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Fsync a directory so a rename or create inside it is durable. A no-op off
+/// Unix, where directories cannot be opened for sync.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn replaces_target_and_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("state.json");
+        fs::write(&target, b"old").unwrap();
+        write_private(&target, b"new").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(entries(dir.path()), vec!["state.json".to_string()]);
+        sync_dir(dir.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn creates_owner_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("key");
+        write_private(&target, b"x").unwrap();
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replaces_symlink_at_target_without_writing_through_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"untouched").unwrap();
+        let target = dir.path().join("session.json");
+        std::os::unix::fs::symlink(&outside, &target).unwrap();
+        write_private(&target, b"sealed").unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+        assert!(!fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"sealed");
+    }
+
+    #[test]
+    fn failed_rename_removes_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        // A non-empty directory at the target makes the rename fail after the
+        // temp was written.
+        let target = dir.path().join("occupied");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("child"), b"x").unwrap();
+        assert!(write_private(&target, b"x").is_err());
+        assert_eq!(entries(dir.path()), vec!["occupied".to_string()]);
+    }
+}
