@@ -2793,8 +2793,8 @@ fn scope_drift(s: &Store, scope: &RequestScope) -> locus_core::Result<locus_core
 /// [`scope_drift`] plus, when the scope is healthy (`drift.ok`), the session
 /// and bindings that drift check just accepted: exactly what
 /// [`resolve_scope_session`] would load next, without a second pin read,
-/// broker round trip and binding parse in the same request. `None` for any
-/// unhealthy scope; callers fall back to [`resolve_scope_session`] then.
+/// broker round trip and binding parse in the same request. Only these
+/// checked bindings may supply the provider catalog or authorize dispatch.
 fn scope_drift_checked(
     s: &Store,
     scope: &RequestScope,
@@ -2808,8 +2808,7 @@ fn scope_drift_checked(
     };
     match resolved {
         Some(resolved) => s.check_drift_and_freeze_checked(&resolved),
-        // Unpinned: the same report `check_drift_and_freeze` gives.
-        None => Ok((s.verify_runtime()?, None)),
+        None => Ok((locus_core::RuntimeDrift::unpinned(), None)),
     }
 }
 
@@ -3611,11 +3610,7 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
         return Ok(tools_list_payload(tools, pin_alias.as_deref()));
     }
 
-    let pinned = match checked {
-        Some(checked) => Some(checked),
-        None => resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?,
-    };
-    if let Some((ref session, ref bindings)) = pinned {
+    if let Some((ref session, ref bindings)) = checked {
         // Belt + suspenders: frozen session never lists provider tools.
         if session.is_frozen() {
             return Ok(tools_list_payload(
@@ -3908,14 +3903,10 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
         ));
     }
 
-    let pinned = match checked {
-        Some(checked) => Some(checked),
-        None => resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?,
-    };
-    let Some((session, bindings)) = pinned else {
+    let Some((session, bindings)) = checked else {
         let mut body = json!({
-            "error": "not_pinned",
-            "hint": "Human must run: locus pin <alias>. Agents: call locus_request_pin or locus_enter_hint."
+            "error": "runtime_unhealthy",
+            "hint": "The drift check did not return the pinned bindings. Run `locus verify session --json`."
         });
         attach_anchor_context(&mut body, session_anchor.as_ref());
         return Ok(tool_text(body, true));

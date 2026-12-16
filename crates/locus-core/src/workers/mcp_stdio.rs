@@ -629,14 +629,44 @@ impl WorkerBackend for McpStdioBackend {
 }
 
 fn redact_known_text(text: &str, known: &[zeroize::Zeroizing<String>]) -> String {
-    // Longest first: otherwise a registered prefix of a longer secret would be
-    // replaced first and leave the longer secret's tail in the output.
-    let mut secrets: Vec<&zeroize::Zeroizing<String>> =
-        known.iter().filter(|secret| !secret.is_empty()).collect();
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.into_iter().fold(text.to_string(), |text, secret| {
-        text.replace(secret.as_str(), "[redacted]")
-    })
+    let first = known
+        .iter()
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| text.find(s.as_str()))
+        .min();
+    let Some(first) = first else {
+        return text.to_owned();
+    };
+    let mut output = text[..first].to_owned();
+    let mut covered_until = first;
+    // Match against the original text even inside a redacted span: another
+    // occurrence can start there and extend beyond its end.
+    for (offset, ch) in text[first..].char_indices() {
+        let start = first + offset;
+        let length = known
+            .iter()
+            .filter(|s| text[start..].starts_with(s.as_str()))
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0);
+        if length > 0 {
+            if start >= covered_until {
+                output.push_str("[redacted]");
+            }
+            covered_until = covered_until.max(start + length);
+        } else if start >= covered_until {
+            output.push(ch);
+        }
+    }
+    // Even the marker (or its boundary with retained text) can spell a
+    // registered value. Omit this field's text if rendering introduced one.
+    if known
+        .iter()
+        .any(|s| !s.is_empty() && output.contains(s.as_str()))
+    {
+        output.clear();
+    }
+    output
 }
 
 fn redact_known_value(value: &mut Value, known: &[zeroize::Zeroizing<String>], depth: usize) {
@@ -726,6 +756,28 @@ mod community_concurrency_tests {
             let out = redact_known_text("echo synthetic-key-TAIL42!", &known);
             assert!(!out.contains("TAIL42"), "{out}");
             assert!(!out.contains("synthetic"), "{out}");
+        }
+    }
+
+    #[test]
+    fn redaction_covers_crossing_and_repeated_matches() {
+        for (values, text, expected) in [
+            (
+                vec!["one-two", "two-three"],
+                "α one-two-three ω",
+                "α [redacted] ω",
+            ),
+            (vec!["two-three", "one-two"], "one-two-three", "[redacted]"),
+            (vec!["éé"], "ééé", "[redacted]"),
+            (vec!["", "xx"], "xx!xx", "[redacted]![redacted]"),
+            (vec!["fixture", "redacted"], "fixture", ""),
+            (vec!["fixture", "]tail"], "fixturetail", ""),
+        ] {
+            let known = values
+                .into_iter()
+                .map(|s| zeroize::Zeroizing::new(s.to_owned()))
+                .collect::<Vec<_>>();
+            assert_eq!(redact_known_text(text, &known), expected);
         }
     }
 

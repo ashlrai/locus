@@ -7369,8 +7369,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
     if let Some(manifest) = community {
         if !answers.credential_ref.starts_with("env:") {
             bail!(
-                "`--from-adapter` needs an `env:VAR_NAME` credential reference, got `{}` (phm: references cannot be resolved yet); pass `--credential-ref env:VAR_NAME` with the variable exported outside agent context",
-                answers.credential_ref
+                "`--from-adapter` needs an `env:VAR_NAME` credential reference (phm: references cannot be resolved yet); pass `--credential-ref env:VAR_NAME` with the variable exported outside agent context"
             );
         }
         let provider = b
@@ -7379,9 +7378,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             .ok_or_else(|| anyhow!("binding has no provider to attach the adapter to; re-run with `--provider <name>` or inspect it with `locus binding show <alias>`"))?;
         for selector in &args.scope {
             let (key, value) = selector.split_once('=').ok_or_else(|| {
-                anyhow!(
-                    "--scope `{selector}` needs the form KEY=VALUE (e.g. `--scope workspace=acme`)"
-                )
+                anyhow!("--scope needs the form KEY=VALUE (e.g. `--scope workspace=acme`)")
             })?;
             if !manifest
                 .entry
@@ -7402,7 +7399,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
                 .contains(&key)
             {
                 bail!(
-                    "--scope key `{key}` is not a custom frozen selector signed by this adapter (signed: {}); built-in selectors use their dedicated flags (see `locus binding add --help`)",
+                    "--scope requires a custom frozen selector signed by this adapter (signed: {}); built-in selectors use their dedicated flags (see `locus binding add --help`)",
                     if manifest.entry.frozen_selectors.is_empty() {
                         "none".to_string()
                     } else {
