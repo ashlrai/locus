@@ -9,8 +9,12 @@
 //! - Setup clients: the `unknown client` refusal of `locus setup` and
 //!   `locus agent setup` (the match arms that accept a client).
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
+use common::repo_root;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// Docs an agent reads to learn the CLI and MCP surface.
@@ -30,10 +34,6 @@ pub(super) const DOCS: &[&str] = &[
     "docs/adapters.md",
     "docs/copy-paste.md",
 ];
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 pub(super) fn read_doc(rel: &str) -> String {
     read_doc_from(&repo_root(), rel)

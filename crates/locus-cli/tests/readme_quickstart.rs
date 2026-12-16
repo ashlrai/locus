@@ -5,12 +5,12 @@
 
 #![cfg(unix)]
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
+use common::repo_root;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn script() -> PathBuf {
     repo_root().join("scripts/check-readme-quickstart.sh")
