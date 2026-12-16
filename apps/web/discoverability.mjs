@@ -49,7 +49,6 @@ const REPO_RAW = 'https://raw.githubusercontent.com/ashlrai/locus/main';
 const PUBLIC_RAW = `${REPO_RAW}/apps/web/public`;
 export const MCP_NAME = 'io.github.ashlrai/locus-mcp';
 export const MCP_PACKAGE = '@ashlrai/locus-mcp';
-export const NPM_PACKAGE = 'locus-cli';
 
 const read = (root, rel) => readFileSync(join(root, rel), 'utf8');
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
