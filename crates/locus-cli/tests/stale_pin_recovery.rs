@@ -7,6 +7,10 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::stderr;
+
 const RECOVERY_TAIL: &str =
     "# If enter refuses an invalid or unreadable pin, run: locus leave --force && locus enter";
 const DEAD_BROKER_RECOVERY: &str =
@@ -251,10 +255,6 @@ fn hook_prompt(home: &Path, cwd: &Path, cap: &str) -> String {
         .output()
         .expect("bash runs");
     String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 #[test]

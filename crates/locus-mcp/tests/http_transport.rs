@@ -4,24 +4,14 @@ use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store, Up
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
-fn mcp_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("CARGO_BIN_EXE_locus-mcp") {
-        return PathBuf::from(p);
-    }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.pop();
-    p.push("target");
-    p.push("debug");
-    p.push("locus-mcp");
-    p
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::mcp_bin;
 
 /// Bind an ephemeral localhost port and return it (listener dropped so child can bind).
 fn free_port() -> u16 {
