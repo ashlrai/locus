@@ -533,8 +533,10 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
         active.as_ref().map(|s| s.binding_alias.as_str()),
     );
 
-    let audit = audit_summary(store, 5, 50)?;
+    // One read + parse of the audit log feeds both the summary and the
+    // near-miss scan (the log is the largest file doctor touches).
     let all_events = store.read_audit_events()?;
+    let audit = audit_summary(store, &all_events, 5, 50);
     let near_miss = count_near_misses(&all_events, 24, None);
     let near_miss_count = near_miss.count;
 
@@ -1057,8 +1059,12 @@ fn workspace_status(store: &Store, cwd: &Path, active_alias: Option<&str>) -> Wo
     }
 }
 
-fn audit_summary(store: &Store, last_n: usize, scan_n: usize) -> crate::Result<AuditSummary> {
-    let events = store.read_audit_events()?;
+fn audit_summary(
+    store: &Store,
+    events: &[AuditEvent],
+    last_n: usize,
+    scan_n: usize,
+) -> AuditSummary {
     let total = events.len();
     let scan_start = total.saturating_sub(scan_n);
     let scanned = &events[scan_start..];
@@ -1073,13 +1079,13 @@ fn audit_summary(store: &Store, last_n: usize, scan_n: usize) -> crate::Result<A
         }
     }
     let last: Vec<AuditEvent> = events.iter().rev().take(last_n).cloned().collect();
-    Ok(AuditSummary {
+    AuditSummary {
         path: store.audit_path().display().to_string(),
         total,
         last,
         scope_freeze,
         deny,
-    })
+    }
 }
 
 fn is_scope_freeze_op(op: &str) -> bool {
