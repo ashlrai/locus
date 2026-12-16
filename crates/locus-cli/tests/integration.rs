@@ -60,6 +60,8 @@ mod fleet_feed_q8;
 mod fleet_outcomes_q8;
 #[path = "fleet_preflight_q8.rs"]
 mod fleet_preflight_q8;
+#[path = "graph_trust_verify_contracts.rs"]
+mod graph_trust_verify_contracts;
 #[path = "handshake_conformance.rs"]
 mod handshake_conformance;
 #[path = "hub_smoke_tmpdir_spaces.rs"]

@@ -6579,6 +6579,9 @@ fn cmd_adapter_trust(sub: AdapterTrustCmd, json: bool) -> Result<()> {
             Ok(())
         }
         AdapterTrustCmd::Add { id, ed25519_pub } => {
+            // The trust store decides which adapter signatures `--require-signed`
+            // accepts, so an agent must not be able to widen it.
+            require_local_control_boundary("locus adapter trust add")?;
             let result = add_ed25519_trust_key(home, &id, &ed25519_pub)
                 .with_context(|| format!("add trust key `{id}`"))?;
             if json {
