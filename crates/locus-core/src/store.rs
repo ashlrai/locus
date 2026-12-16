@@ -206,11 +206,39 @@ pub struct PinResolution {
     pub ttl_source: &'static str,
 }
 
-#[derive(Debug, Clone)]
 pub struct Store {
     home: PathBuf,
     /// Opened with [`Store::open_existing`]: never mint a seal key.
     existing_only: bool,
+    /// The seal key as first resolved by this store. `Store::open` already
+    /// mints-or-reads `daemon.key` once; before this cache every
+    /// `seal_key()` repeated the stat + open + read + hex parse — several
+    /// times inside one `whoami`/`exec`, and on every locus-mcp request.
+    /// Clones share the entry (same home ⇒ same key). `existing_only`
+    /// stores never populate it: their per-call strict file check is kept.
+    /// `daemon.key` has no runtime rotation path, so a process's cached key
+    /// is current; the authority broker remains the per-call live check.
+    seal_key: std::sync::Arc<std::sync::OnceLock<SealKey>>,
+}
+
+// Hand-rolled: `seal_key` holds secret material and must never be printed.
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("home", &self.home)
+            .field("existing_only", &self.existing_only)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for Store {
+    fn clone(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            existing_only: self.existing_only,
+            seal_key: self.seal_key.clone(),
+        }
+    }
 }
 
 /// A pinned session with each of its bindings, keyed by alias in
@@ -251,6 +279,7 @@ impl Store {
         let s = Self {
             home,
             existing_only: false,
+            seal_key: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
         // Ensure seal key exists
         let _ = s.seal_key()?;
@@ -301,6 +330,7 @@ impl Store {
         let s = Self {
             home: canonical,
             existing_only: true,
+            seal_key: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
         if !s.seal_key_path().exists() && fs::symlink_metadata(s.seal_key_path()).is_err() {
             return Err(not_initialized());
@@ -366,15 +396,21 @@ impl Store {
         if self.existing_only {
             return self.seal_key_existing();
         }
+        if let Some(key) = self.seal_key.get() {
+            return Ok(key.clone());
+        }
         let path = self.seal_key_path();
-        if path.exists() {
+        let key = if path.exists() {
             let hex = fs::read_to_string(&path)?;
-            SealKey::from_hex(hex.trim())
+            SealKey::from_hex(hex.trim())?
         } else {
             let key = SealKey::generate();
             crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
-            Ok(key)
-        }
+            key
+        };
+        // `set` can only lose to a same-process racing open; the winner read
+        // or minted the same path a syscall earlier, so reuse its key.
+        Ok(self.seal_key.get_or_init(|| key).clone())
     }
 
     /// Read the existing seal key without ever generating one. Opens with
@@ -4696,6 +4732,34 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn seal_key_is_read_once_and_never_re_minted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let store = Store::open(&home).unwrap();
+        let key = store.seal_key().unwrap();
+        let key_path = home.join("daemon.key");
+
+        // A vanished daemon.key used to silently re-mint a *different* key
+        // (breaking every seal this store wrote). The cached key is the one
+        // authority this store must keep using.
+        std::fs::remove_file(&key_path).unwrap();
+        let again = store.seal_key().unwrap();
+        assert_eq!(again.to_hex(), key.to_hex());
+        assert!(
+            !key_path.exists(),
+            "cached key must not write a new daemon.key"
+        );
+
+        // A clone shares the same cached key; a fresh store on that home
+        // re-mints (documenting the boundary of the per-store cache).
+        assert_eq!(store.clone().seal_key().unwrap().to_hex(), key.to_hex());
+        let reopened = Store::open(&home).unwrap();
+        let reminted = reopened.seal_key().unwrap();
+        assert_ne!(reminted.to_hex(), key.to_hex());
+        assert!(key_path.exists());
     }
 
     #[cfg(unix)]
