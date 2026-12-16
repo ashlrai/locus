@@ -475,7 +475,7 @@ async fn api_grant(
         Some(t) if !t.trim().is_empty() => Some(parse_ttl(t).map_err(|e| {
             (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("invalid ttl: {e}") })),
+                Json(json!({ "error": e.to_string() })),
             )
         })?),
         _ => None,

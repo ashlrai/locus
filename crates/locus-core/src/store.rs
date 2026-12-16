@@ -66,6 +66,28 @@ use std::path::{Path, PathBuf};
 /// with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, then `fstat` and
 /// `fchmod` act on that fd. A symlinked home fails the open with `ELOOP` (or
 /// `ENOTDIR` on some platforms) and is skipped with a warning.
+/// The active pin was not minted by a local operator (`locus enter`/`pin`):
+/// a CI, run, or delegated session cannot drive the control plane.
+fn local_control_required(operation: &str) -> LocusError {
+    LocusError::msg(format!(
+        "{operation} requires an authenticated local-control session: the active pin was minted \
+         for a CI, run, or delegated session, which cannot drive the control plane — \
+         human re-pin required: `locus leave --force`, then `locus enter <alias>` from an operator shell"
+    ))
+}
+
+/// An I/O failure creating or opening the Locus home: name the path, the OS
+/// reason, and how to point Locus at a usable directory.
+fn home_unusable_error(home: &Path, io: &std::io::Error) -> LocusError {
+    LocusError::msg(format!(
+        "cannot use Locus home {}: {io} — it must be a directory you own and can write; \
+         check it with `ls -ld {}`, or point Locus at another one with \
+         `export LOCUS_HOME=\"$HOME/.locus\"` and run `locus init`",
+        home.display(),
+        home.display()
+    ))
+}
+
 fn ensure_private_home(home: &Path) -> Result<()> {
     #[cfg(unix)]
     {
@@ -222,17 +244,10 @@ impl Store {
 
     pub fn open(home: impl Into<PathBuf>) -> Result<Self> {
         let home = home.into();
-        ensure_private_home(&home)?;
-        let home = fs::canonicalize(home)?;
-        fs::create_dir_all(home.join("bindings"))?;
-        fs::create_dir_all(home.join("workspaces"))?;
-        fs::create_dir_all(home.join("sessions"))?;
-        fs::create_dir_all(home.join("workers"))?;
-        fs::create_dir_all(home.join("audit"))?;
-        fs::create_dir_all(home.join("approvals"))?;
-        fs::create_dir_all(home.join("engagements"))?;
-        fs::create_dir_all(home.join("archives"))?;
-        fs::create_dir_all(home.join("runtime"))?;
+        let home = Self::prepare_home(&home).map_err(|e| match e {
+            LocusError::Io(io) => home_unusable_error(&home, &io),
+            other => other,
+        })?;
         let s = Self {
             home,
             existing_only: false,
@@ -240,6 +255,26 @@ impl Store {
         // Ensure seal key exists
         let _ = s.seal_key()?;
         Ok(s)
+    }
+
+    /// Create (0700) and canonicalize the home and its subdirectories.
+    fn prepare_home(home: &Path) -> Result<PathBuf> {
+        ensure_private_home(home)?;
+        let home = fs::canonicalize(home)?;
+        for dir in [
+            "bindings",
+            "workspaces",
+            "sessions",
+            "workers",
+            "audit",
+            "approvals",
+            "engagements",
+            "archives",
+            "runtime",
+        ] {
+            fs::create_dir_all(home.join(dir))?;
+        }
+        Ok(home)
     }
 
     /// Open an initialized home without creating, chmod-ing or minting
@@ -470,9 +505,7 @@ impl Store {
         resolved.session.verify_seal(&self.seal_key()?)?;
         self.validate_session_authority(&resolved.session)?;
         if resolved.session.authority != SessionAuthority::LocalControl {
-            return Err(LocusError::msg(format!(
-                "{operation} requires an authenticated local-control session"
-            )));
+            return Err(local_control_required(operation));
         }
         Ok(())
     }
@@ -518,9 +551,7 @@ impl Store {
         // the operator explicitly clears it with `locus leave --force`.
         session.verify_seal(&self.seal_key()?)?;
         if session.authority != SessionAuthority::LocalControl {
-            return Err(LocusError::msg(format!(
-                "{operation} requires an authenticated local-control session"
-            )));
+            return Err(local_control_required(operation));
         }
         // Authenticate the capability BEFORE classifying the old pin, and
         // before any new broker can start under the presented capability:
@@ -594,9 +625,7 @@ impl Store {
         }
         session.verify(&key)?;
         if session.authority != SessionAuthority::LocalControl {
-            return Err(LocusError::msg(
-                "renew requires an authenticated local-control session",
-            ));
+            return Err(local_control_required("renew"));
         }
         self.validate_session_authority(&session)?;
 
@@ -746,8 +775,10 @@ impl Store {
                     return Ok((path, false));
                 }
                 return Err(LocusError::msg(format!(
-                    "binding '{}' already exists; nothing written",
-                    binding.alias
+                    "binding '{alias}' already exists; nothing written — inspect it with \
+                     `locus binding show {alias}`, replace it with `locus binding add {alias} --force`, \
+                     or choose another alias",
+                    alias = binding.alias
                 )));
             }
             _ => {}
@@ -2220,9 +2251,7 @@ impl Store {
                 // generation may already be gone, so revoke best-effort and
                 // clear it like an absent pin.
                 if s.authority != SessionAuthority::LocalControl {
-                    return Err(LocusError::msg(
-                        "leave active session requires authenticated local-control authority",
-                    ));
+                    return Err(local_control_required("leave active session"));
                 }
                 let _ = self.revoke_session_authority(s);
                 self.remove_worker_home_if_safe(&s.worker_home);
@@ -2242,9 +2271,7 @@ impl Store {
             if authentic {
                 self.validate_session_authority(s)?;
                 if s.authority != SessionAuthority::LocalControl {
-                    return Err(LocusError::msg(
-                        "leave active session requires authenticated local-control authority",
-                    ));
+                    return Err(local_control_required("leave active session"));
                 }
             }
             self.revoke_session_authority(s)?;
@@ -3775,12 +3802,19 @@ fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
         "<alias>"
     };
     // Checked before `validate` below so the failure names the policy field
-    // instead of the catch-all credential message.
-    if binding.policy.normalized_default().is_none() {
+    // instead of the catch-all credential message. Policy errors echo only
+    // policy values, never a credential ref, so they are safe to print.
+    binding.validate_policy().map_err(|e| {
+        LocusError::msg(format!(
+            "binding '{label}' has {e} (fail closed) — \
+             edit `$LOCUS_HOME/bindings/{safe}.toml` and verify with `locus doctor`"
+        ))
+    })?;
+    if binding.providers.is_empty() {
         return Err(LocusError::msg(format!(
-            "binding '{label}' has invalid policy.default '{}': must be \"allow\" or \"deny\" (fail closed) — \
-             edit `$LOCUS_HOME/bindings/{safe}.toml` and verify with `locus doctor`",
-            binding.policy.default
+            "binding '{label}' declares no providers (fail closed) — add a `[[binding.providers]]` \
+             table to `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with \
+             `locus binding add {safe} --force`"
         )));
     }
     if binding
@@ -4321,7 +4355,12 @@ pub fn locus_home() -> Result<PathBuf> {
     if let Some(h) = std::env::var_os("LOCUS_HOME").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
     }
-    let home = dirs::home_dir().ok_or_else(|| LocusError::msg("cannot resolve home directory"))?;
+    let home = dirs::home_dir().ok_or_else(|| {
+        LocusError::msg(
+            "cannot find the Locus home: LOCUS_HOME is unset and this user has no home directory — \
+             set one explicitly, e.g. `export LOCUS_HOME=/path/to/.locus`, then run `locus init`",
+        )
+    })?;
     Ok(home.join(".locus"))
 }
 
@@ -6280,6 +6319,38 @@ credential_ref = "ghp_UNSAFE/CANARY"
     }
 
     #[test]
+    fn open_on_an_unusable_home_names_the_path_and_a_fix() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        let home = file.join("lh");
+        let Err(err) = Store::open(&home) else {
+            panic!("a regular-file parent must fail");
+        };
+        let err = err.to_string();
+        assert!(
+            err.starts_with(&format!("cannot use Locus home {}: ", home.display())),
+            "{err}"
+        );
+        assert!(err.contains("`export LOCUS_HOME="), "{err}");
+        assert!(!err.contains("io: "), "{err}");
+    }
+
+    #[test]
+    fn local_control_refusal_names_why_and_the_re_pin() {
+        let err = local_control_required("renew").to_string();
+        assert!(
+            err.starts_with("renew requires an authenticated local-control session: "),
+            "{err}"
+        );
+        assert!(err.contains("CI, run, or delegated session"), "{err}");
+        assert!(
+            err.contains("`locus leave --force`, then `locus enter <alias>`"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn create_binding_refuses_an_existing_alias_unless_replacing() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -6291,6 +6362,8 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .unwrap_err()
             .to_string();
         assert!(err.contains("already exists"), "{err}");
+        assert!(err.contains("`locus binding show acme`"), "{err}");
+        assert!(err.contains("`locus binding add acme --force`"), "{err}");
         assert_eq!(store.load_binding("acme").unwrap().tenant, "acme-corp");
         store
             .create_binding(&sample_binding("acme", "other", "p2"), true)

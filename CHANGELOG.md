@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- More errors now say what happened and give the exact command that fixes it.
+  An unusable `LOCUS_HOME` names the path, `ls -ld` and `export LOCUS_HOME`.
+  A binding with a mistyped `policy.max_ttl`, `default_ttl` or
+  `max_session_lifetime`, or with no providers, names that field when it is
+  loaded. Before, a bad `max_ttl` only failed at `enter` with `invalid ttl: 8x`,
+  and the other two cases were reported as "invalid credential configuration".
+  Dead-broker errors name `locus enter <alias>`. Refusals from CI, run or
+  delegated sessions explain the cause and show the re-pin. `capability persist`
+  names the file and gives the hook and `unpersist` commands. I/O, TOML and
+  JSON errors no longer print their cause twice (`io: X: X`).
 - `locus --help` now lists the `agent-contract` topic that other help text
   already points to, and `locus topic agent` names `integrations/phantom/`
   instead of the legacy `integrations/ashlr-hub/` copy. Every command and flag

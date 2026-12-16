@@ -692,18 +692,10 @@ impl Binding {
         self.providers.iter().map(|p| p.provider.as_str()).collect()
     }
 
-    pub fn validate(&self) -> crate::Result<()> {
-        if self.id.is_empty() || self.alias.is_empty() || self.tenant.is_empty() {
-            return Err(crate::LocusError::msg(
-                "binding id, alias, and tenant are required",
-            ));
-        }
-        validate_name_component("alias", &self.alias)?;
-        // id is also used in paths / seals — keep to the same charset
-        validate_name_component("id", &self.id)?;
-        if let Some(ref p) = self.principal {
-            validate_name_component("principal", p)?;
-        }
+    /// The policy fields checked by [`Binding::validate`]. Their errors echo
+    /// only policy values (never credential refs), so a loaded binding can
+    /// report them verbatim.
+    pub fn validate_policy(&self) -> crate::Result<()> {
         // Fail closed at save/load, not at tool-call time: an unrecognized
         // policy.default must never read as allow.
         if self.policy.normalized_default().is_none() {
@@ -728,6 +720,13 @@ impl Binding {
                 return Err(bad());
             }
         }
+        if let Some(ref v) = self.policy.max_ttl {
+            // Parsed at every pin; refuse at save/load so a typo names the
+            // field instead of surfacing as a bare "invalid ttl" at `enter`.
+            crate::session::parse_ttl(v).map_err(|_| {
+                crate::LocusError::msg(format!("invalid policy.max_ttl '{v}': use 30m / 8h / 1d"))
+            })?;
+        }
         if let Some(ref v) = self.policy.max_session_lifetime {
             let bad = || {
                 crate::LocusError::msg(format!(
@@ -742,6 +741,22 @@ impl Binding {
                 return Err(bad());
             }
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.id.is_empty() || self.alias.is_empty() || self.tenant.is_empty() {
+            return Err(crate::LocusError::msg(
+                "binding id, alias, and tenant are required",
+            ));
+        }
+        validate_name_component("alias", &self.alias)?;
+        // id is also used in paths / seals — keep to the same charset
+        validate_name_component("id", &self.id)?;
+        if let Some(ref p) = self.principal {
+            validate_name_component("principal", p)?;
+        }
+        self.validate_policy()?;
         if self.providers.is_empty() {
             return Err(crate::LocusError::msg(
                 "binding must declare at least one provider",
@@ -885,6 +900,26 @@ scope = { orgs = ["acme-corp"] }
         let mut b = Binding::parse_toml(SAMPLE).unwrap();
         b.policy.default_ttl = Some("30m".into());
         b.validate().unwrap();
+    }
+
+    #[test]
+    fn validate_names_an_unparseable_max_ttl() {
+        for bad in ["8x", "1.5h", "soon"] {
+            let mut b = Binding::parse_toml(SAMPLE).unwrap();
+            b.policy.max_ttl = Some(bad.into());
+            let err = b.validate().unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!("invalid policy.max_ttl '{bad}': use 30m / 8h / 1d"),
+                "{bad}"
+            );
+        }
+        // Everything `parse_ttl` accepted before still validates.
+        for ok in ["8h", "90m", "1d", "12", ""] {
+            let mut b = Binding::parse_toml(SAMPLE).unwrap();
+            b.policy.max_ttl = Some(ok.into());
+            b.validate().unwrap();
+        }
     }
 
     #[test]

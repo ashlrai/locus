@@ -1222,3 +1222,132 @@ fn onboard_plan_errors_and_default_ttl_name_exact_fix_commands() {
     assert!(!ttl.contains("--ttl 'abc'"), "{ttl}");
     assert_eq!(ttl.matches("invalid").count(), 1, "{ttl}");
 }
+
+#[test]
+fn unusable_locus_home_names_the_path_and_fix_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    // A regular file as the parent: creating the home fails even as root.
+    let file = tmp.path().join("not-a-dir");
+    std::fs::write(&file, "").unwrap();
+    let home = file.join("lh");
+    let err = stderr_str(&run_locus(&home, cwd.path(), None, &[], &["init"]));
+    assert!(err.contains("cannot use Locus home"), "{err}");
+    assert!(err.contains(&home.display().to_string()), "{err}");
+    assert!(err.contains("`ls -ld "), "{err}");
+    assert!(err.contains("`export LOCUS_HOME="), "{err}");
+    assert!(err.contains("`locus init`"), "{err}");
+    // The OS reason appears once, not repeated by the error chain.
+    let reason = err
+        .split("cannot use Locus home ")
+        .nth(1)
+        .and_then(|rest| rest.split(" — ").next())
+        .and_then(|head| head.split(": ").nth(1))
+        .unwrap_or_else(|| panic!("no OS reason in {err}"))
+        .to_string();
+    assert_eq!(err.matches(reason.as_str()).count(), 1, "{err}");
+}
+
+#[test]
+fn binding_policy_typos_name_the_field_not_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let _cap = init_samples(home.path(), cwd.path());
+    let path = home.path().join("bindings/acme.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    assert!(original.contains("max_ttl = \"8h\""), "{original}");
+    let show = |home: &Path| {
+        stderr_str(&run_locus(
+            home,
+            cwd.path(),
+            None,
+            &[],
+            &["binding", "show", "acme"],
+        ))
+    };
+
+    // policy.max_ttl used to surface only at `enter`, as a bare "invalid ttl: 8x".
+    std::fs::write(
+        &path,
+        original.replace("max_ttl = \"8h\"", "max_ttl = \"8x\""),
+    )
+    .unwrap();
+    let err = show(home.path());
+    assert!(
+        err.contains("binding 'acme' has invalid policy.max_ttl '8x': use 30m / 8h / 1d"),
+        "{err}"
+    );
+    assert!(err.contains("`$LOCUS_HOME/bindings/acme.toml`"), "{err}");
+    assert!(err.contains("`locus doctor`"), "{err}");
+
+    // A policy typo used to be reported as "invalid credential configuration".
+    std::fs::write(
+        &path,
+        original.replace(
+            "max_ttl = \"8h\"",
+            "max_ttl = \"8h\"\ndefault_ttl = \"soon\"",
+        ),
+    )
+    .unwrap();
+    let err = show(home.path());
+    assert!(err.contains("invalid policy.default_ttl 'soon'"), "{err}");
+    assert!(!err.contains("credential"), "{err}");
+
+    // No providers at all is named as such, with the recreate command.
+    let no_providers = original
+        .split("[[binding.providers]]")
+        .next()
+        .unwrap()
+        .to_string();
+    std::fs::write(&path, no_providers).unwrap();
+    let err = show(home.path());
+    assert!(
+        err.contains("binding 'acme' declares no providers"),
+        "{err}"
+    );
+    assert!(err.contains("`locus binding add acme --force`"), "{err}");
+    assert!(!err.contains("credential"), "{err}");
+}
+
+#[test]
+fn capability_mismatch_and_dead_anchor_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let _cap = init_samples(home.path(), cwd.path());
+    let other = "a".repeat(64);
+
+    // The dry-run plan and the real refusal share one message.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&other),
+        &[],
+        &["capability", "persist", "--dry-run"],
+    ));
+    assert!(
+        err.contains("refusing to overwrite the persisted control capability at"),
+        "{err}"
+    );
+    assert!(
+        err.contains("control_capability with a different value"),
+        "{err}"
+    );
+    assert!(err.contains("`eval \"$(locus hook zsh)\"`"), "{err}");
+    assert!(err.contains("`locus capability unpersist`"), "{err}");
+    assert!(!err.contains(&other), "capability value leaked: {err}");
+
+    // A capability that matches no live broker used to end at a bare
+    // "human re-pin required".
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&other),
+        &[],
+        &["capability", "persist"],
+    ));
+    assert!(
+        err.contains("human re-pin required: run `locus enter <alias>` from an operator shell"),
+        "{err}"
+    );
+    assert!(!err.contains(&other), "capability value leaked: {err}");
+}

@@ -408,10 +408,12 @@ fn authorize_control_teardown_with(
 
 /// Wrap a `read_endpoint` failure without nesting: an inner
 /// `AuthorityAnchorUnavailable` contributes only its detail, so the message
-/// reads "...: no current broker endpoint: <why>; human re-pin required" once.
+/// reads "...: no current broker endpoint: <why>; human re-pin required" once
+/// (a stale generation contributes its reason, not its own fix line).
 fn no_current_endpoint(error: LocusError) -> LocusError {
     let detail = match error {
         LocusError::AuthorityAnchorUnavailable(detail) => detail,
+        LocusError::AuthorityAnchorMismatch => "authority generation is stale or unknown".into(),
         other => other.to_string(),
     };
     LocusError::AuthorityAnchorUnavailable(format!("no current broker endpoint: {detail}"))
@@ -757,13 +759,21 @@ pub fn persist_control_capability(home: &Path, value: &str) -> Result<()> {
         if existing == value {
             return Ok(());
         }
-        return Err(LocusError::msg(format!(
-            "refusing to overwrite existing control capability at {} with a different value — \
-             remove it deliberately first (locus capability unpersist)",
-            control_capability_file(home).display()
-        )));
+        return Err(capability_overwrite_refused(home));
     }
     write_control_capability_file(home, value)
+}
+
+/// `locus capability persist` (and its `--dry-run` plan) with a different
+/// capability already on disk: name the file and both ways out.
+pub fn capability_overwrite_refused(home: &Path) -> LocusError {
+    LocusError::msg(format!(
+        "refusing to overwrite the persisted control capability at {} with a different value: \
+         this shell's {CONTROL_CAPABILITY_ENV} does not match it — adopt the persisted one with \
+         `{}`, or remove it deliberately first with `locus capability unpersist`",
+        control_capability_file(home).display(),
+        crate::recovery::user_hook_eval_command()
+    ))
 }
 
 /// Remove the persisted control capability file (`locus capability unpersist`).
@@ -2366,9 +2376,13 @@ mod tests {
         assert_eq!(
             msg,
             "session authority anchor unavailable: no current broker endpoint: \
-             authority supervisor is no longer current; human re-pin required"
+             authority supervisor is no longer current; human re-pin required: \
+             run `locus enter <alias>` from an operator shell"
         );
         assert_eq!(msg.matches("human re-pin required").count(), 1);
+        let stale = no_current_endpoint(LocusError::AuthorityAnchorMismatch).to_string();
+        assert_eq!(stale.matches("human re-pin required").count(), 1, "{stale}");
+        assert_eq!(stale.matches("locus enter <alias>").count(), 1, "{stale}");
         let io = no_current_endpoint(LocusError::Io(std::io::ErrorKind::NotFound.into()));
         assert!(io.to_string().contains("no current broker endpoint: io: "));
     }
