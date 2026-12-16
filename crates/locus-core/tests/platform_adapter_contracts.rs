@@ -1,4 +1,5 @@
-//! Public contract for the Vercel, Stripe and Cloudflare synthetic adapters.
+//! Public contract for the Vercel, Stripe, Cloudflare and Supabase synthetic
+//! adapters.
 //!
 //! These are exercised only through the public dispatch surface
 //! (`tools_for_binding` / `call_tool`) — the same path `locus-mcp` uses — so a
@@ -423,4 +424,167 @@ fn a_tool_for_an_unpinned_provider_is_denied_fail_closed() {
         let e = refused(&b, tool, json!({}));
         assert!(e.contains("not part of the pinned binding"), "{tool}: {e}");
     }
+}
+
+// -------------------------------------------------------------- supabase
+
+fn supabase_scope(project_ref: Option<&str>, read_only: Option<bool>) -> Scope {
+    Scope {
+        project_ref: project_ref.map(str::to_string),
+        read_only,
+        ..Scope::default()
+    }
+}
+
+#[test]
+fn supabase_catalog_is_scope_tools_plus_a_destructive_stub() {
+    let b = binding("supabase", supabase_scope(Some("proj_fixture"), None));
+    let tools = tools_for_binding(&b);
+    let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "supabase.scope",
+            "supabase.project_ref",
+            "supabase.table.delete"
+        ]
+    );
+    for t in &tools {
+        assert_eq!(t.provider, "supabase");
+        assert_eq!(t.input_schema["additionalProperties"], json!(false));
+        assert!(t.description.contains("proj_fixture"), "{}", t.description);
+    }
+    assert!(!tools[0].destructive && !tools[1].destructive);
+    assert!(
+        tools[2].destructive,
+        "table.delete must be classified destructive"
+    );
+}
+
+#[test]
+fn supabase_scope_reports_pinned_identity_and_credential_metadata_only() {
+    let b = binding(
+        "supabase",
+        supabase_scope(Some("proj_fixture"), Some(false)),
+    );
+    for tool in ["supabase.scope", "supabase.project_ref"] {
+        let c = ok_content(&b, tool, json!({}));
+        assert_eq!(c["provider"], "supabase");
+        assert_eq!(c["account"], "account-fixture");
+        assert_eq!(c["project_ref"], "proj_fixture");
+        assert_eq!(c["read_only"], false);
+        assert_eq!(c["tenant"], "tenant-fixture");
+        assert_eq!(c["binding"], "platform-contract");
+        assert_eq!(c["frozen_selectors"], json!(["project_ref", "read_only"]));
+        // Metadata only: a credential ref is a probe, never a resolved value.
+        assert_eq!(c["credential"]["source"], "environment");
+        let text = c.to_string();
+        assert!(
+            !text.contains("PLATFORM_CONTRACT_LOCATOR"),
+            "{tool}: {text}"
+        );
+    }
+}
+
+#[test]
+fn supabase_freezes_project_ref_on_every_tool() {
+    let b = binding("supabase", supabase_scope(Some("proj_fixture"), None));
+    for args in [
+        json!({"project_ref": "proj_other"}),
+        json!({"project_ref": 7}),
+    ] {
+        for tool in [
+            "supabase.scope",
+            "supabase.project_ref",
+            "supabase.table.delete",
+        ] {
+            let e = refused(&b, tool, args.clone());
+            assert!(e.contains("scope freeze"), "{tool} {args}: {e}");
+        }
+    }
+    // The matching ref is accepted everywhere and stays the pinned one.
+    for tool in ["supabase.scope", "supabase.project_ref"] {
+        let c = ok_content(&b, tool, json!({"project_ref": "proj_fixture"}));
+        assert_eq!(c["project_ref"], "proj_fixture");
+    }
+    let c = ok_content(
+        &b,
+        "supabase.table.delete",
+        json!({"table": "t", "project_ref": "proj_fixture"}),
+    );
+    assert_eq!(c["project_ref"], "proj_fixture");
+}
+
+#[test]
+fn supabase_unfrozen_ref_accepts_a_supplied_project_ref() {
+    let b = binding("supabase", supabase_scope(None, None));
+    let c = ok_content(
+        &b,
+        "supabase.project_ref",
+        json!({"project_ref": "proj_any"}),
+    );
+    assert_eq!(c["project_ref"], "proj_any");
+    let c = ok_content(&b, "supabase.scope", json!({}));
+    assert_eq!(c["project_ref"], Value::Null);
+    assert!(tools_for_binding(&b)[0].description.contains("<unset>"));
+}
+
+#[test]
+fn supabase_table_delete_is_a_synthetic_stub_and_respects_read_only_and_policy() {
+    let b = binding("supabase", supabase_scope(Some("proj_fixture"), None));
+    let c = ok_content(
+        &b,
+        "supabase.table.delete",
+        json!({"table": "users", "confirm": true}),
+    );
+    assert_eq!(c["stub"], true);
+    assert_eq!(c["action"], "delete");
+    assert_eq!(c["table"], "users");
+    assert!(c["message"].as_str().unwrap().contains("no rows deleted"));
+
+    // read_only pin: hidden from the shaped catalog and denied at the gate.
+    let ro = binding("supabase", supabase_scope(Some("proj_fixture"), Some(true)));
+    let listed: Vec<String> = tools_for_binding(&ro)
+        .into_iter()
+        .filter_map(|mut t| {
+            let name = t.name.clone();
+            shape_catalog_tool(&ro, &name, &mut t).then_some(name)
+        })
+        .collect();
+    assert_eq!(listed, ["supabase.scope", "supabase.project_ref"]);
+    let r = call_tool(&ro, "supabase.table.delete", &json!({"table": "t"})).unwrap();
+    assert!(!r.ok);
+    assert_eq!(r.content["error"], "denied_read_only_scope");
+
+    // A policy deny rule blocks before the adapter runs.
+    let policy = Policy {
+        rules: vec![PolicyRule {
+            match_glob: "supabase.table.*".into(),
+            action: "deny".into(),
+        }],
+        ..Policy::default()
+    };
+    let denied = binding_with("supabase", supabase_scope(None, None), policy);
+    let r = call_tool(&denied, "supabase.table.delete", &json!({"table": "t"})).unwrap();
+    assert!(!r.ok, "{}", r.content);
+    assert_eq!(r.content["error"], "denied_by_policy");
+}
+
+#[test]
+fn supabase_rejects_undeclared_arguments_and_unknown_tools() {
+    let b = binding("supabase", supabase_scope(Some("proj_fixture"), None));
+    let e = refused(&b, "supabase.scope", json!({"region": "us-west"}));
+    assert!(e.contains("undeclared argument"), "{e}");
+    let e = refused(
+        &b,
+        "supabase.table.delete",
+        json!({"table": "t", "cascade": true}),
+    );
+    assert!(e.contains("undeclared argument"), "{e}");
+    let r = call_tool(&b, "supabase.branches.create", &json!({})).unwrap();
+    assert!(!r.ok);
+    assert!(r.content["error"]
+        .as_str()
+        .unwrap()
+        .contains("unknown supabase tool"));
 }

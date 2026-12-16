@@ -34,6 +34,8 @@ mod dry_run_docs;
 mod dry_run_docs_coverage;
 #[path = "dry_run_no_side_effects.rs"]
 mod dry_run_no_side_effects;
+#[path = "dry_run_plan_contract.rs"]
+mod dry_run_plan_contract;
 #[path = "dry_run_review_matrix.rs"]
 mod dry_run_review_matrix;
 #[path = "dry_run_snapshot_scope.rs"]

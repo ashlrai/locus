@@ -152,11 +152,13 @@ credential_ref = "env:PREVIEW_FIXTURE"
             for args in [
                 &["pin", "acme"][..],
                 &["binding", "rm", "acme", "--yes"],
-                &["capability", "persist"],
                 &["offboard", "acme"],
             ] {
                 preview(root, args, true);
             }
+            // The env capability is malformed: the preview mirrors the real
+            // run's refusal and still writes nothing.
+            preview(root, &["capability", "persist"], false);
         }
         preview(root, &["offboard", "missing"], false);
         preview(root, &["binding", "rm", "missing", "--yes"], false);
