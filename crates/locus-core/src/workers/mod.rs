@@ -525,6 +525,14 @@ for line in sys.stdin:
         send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock","version":"0"}}})
     elif method=="tools/list":
         send({"jsonrpc":"2.0","id":mid,"result":{"tools":[{"name":"ping","description":"p","inputSchema":{"type":"object"}}]}})
+    elif method=="tools/call" and msg["params"]["name"]=="missing_result":
+        send({"jsonrpc":"2.0","id":mid})
+    elif method=="tools/call" and msg["params"]["name"]=="null_result":
+        send({"jsonrpc":"2.0","id":mid,"result":None})
+    elif method=="tools/call" and msg["params"]["name"]=="bad_flag":
+        send({"jsonrpc":"2.0","id":mid,"result":{"content":[],"isError":"true"}})
+    elif method=="tools/call" and msg["params"]["name"]=="lost_reply":
+        break
     elif method=="tools/call":
         send({"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":"pong"}],"isError":False}})
     else:
@@ -570,6 +578,31 @@ for line in sys.stdin:
             .call_tool(&slot, &binding, "ping", &serde_json::json!({}))
             .unwrap();
         assert!(r.ok);
+        backend.teardown(&slot).unwrap();
+    }
+
+    #[test]
+    fn mcp_stdio_unconfirmed_calls_report_failure_and_ask_to_check_provider_state() {
+        let Some(backend) = mock_mcp_backend() else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let (worker_home, work_dir) = worker_dirs(dir.path());
+        let session = sample_session(&worker_home.display().to_string());
+        let binding = sample_binding();
+        let pb = binding.provider("github").unwrap();
+        let slot = backend.ensure(&session, &binding, pb, &work_dir).unwrap();
+        for tool in ["missing_result", "null_result", "bad_flag", "lost_reply"] {
+            let response = backend
+                .call_tool(&slot, &binding, tool, &serde_json::json!({}))
+                .unwrap();
+            assert!(!response.ok, "{tool}");
+            assert_eq!(response.content["error"], "upstream_call_failed");
+            assert!(response.content["hint"]
+                .as_str()
+                .unwrap()
+                .contains("Check the provider's state"));
+        }
         backend.teardown(&slot).unwrap();
     }
 

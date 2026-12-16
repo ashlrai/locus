@@ -32,6 +32,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 /// Home directory permissions (unix): [`Store::open`] creates a missing
 /// `$LOCUS_HOME` with mode 0700. An existing home that is a real directory
@@ -755,9 +756,7 @@ impl Store {
         let _lock = crate::credential_migration::lock_bindings(self)?;
         let path = self.bindings_dir().join(format!("{}.toml", binding.alias));
         ensure_under_dir(&self.bindings_dir(), &path)?;
-        // `fs::write` follows a symlink, and a dangling one passes the
-        // containment check above, so a planted `bindings/x.toml` link would
-        // send the binding to wherever it points. Never write through one.
+        // Refuse an existing binding link even when replacement is requested.
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(LocusError::msg(format!(
@@ -783,7 +782,7 @@ impl Store {
             }
             _ => {}
         }
-        fs::write(&path, binding.to_toml()?)?;
+        crate::fs_atomic::write_private(&path, binding.to_toml()?.as_bytes())?;
         self.audit("binding.save", &binding.alias, None)?;
         Ok((path, true))
     }
@@ -903,7 +902,7 @@ impl Store {
         fs::create_dir_all(self.workspaces_dir())?;
         let path = self.workspaces_dir().join(format!("{name}.toml"));
         ensure_under_dir(&self.workspaces_dir(), &path)?;
-        fs::write(&path, cfg.to_toml()?)?;
+        crate::fs_atomic::write_private(&path, cfg.to_toml()?.as_bytes())?;
         Ok(path)
     }
 
@@ -2631,7 +2630,7 @@ impl Store {
             lines.push_str(&serde_json::to_string(e)?);
             lines.push('\n');
         }
-        fs::write(&path, lines)?;
+        crate::fs_atomic::write_private(&path, lines.as_bytes())?;
         self.audit(
             "engagement.archive",
             alias,
@@ -3166,7 +3165,8 @@ impl Store {
     /// `sync_all` runs on a dedicated flusher thread instead of the request
     /// path. A crash between append and fsync can lose the line, the same
     /// window the broker path already accepts; the write ordering and the
-    /// record are unchanged. Short-lived CLI calls keep the inline fsync.
+    /// record are unchanged. If the flusher is busy or unavailable, the
+    /// caller syncs inline. Short-lived CLI calls also keep the inline fsync.
     pub fn audit_deferred(
         &self,
         op: &str,
@@ -3182,7 +3182,7 @@ impl Store {
             file.sync_all()?;
             return Ok(());
         }
-        let _ = audit_sync_queue().send(file);
+        sync_or_defer(file, audit_sync_queue())?;
         Ok(())
     }
 
@@ -3258,7 +3258,7 @@ impl Store {
     fn write_approval(&self, rec: &ApprovalRecord) -> Result<()> {
         fs::create_dir_all(self.approvals_dir())?;
         let path = self.approval_path(&rec.id)?;
-        fs::write(&path, serde_json::to_string_pretty(rec)?)?;
+        crate::fs_atomic::write_private(&path, &serde_json::to_vec_pretty(rec)?)?;
         Ok(())
     }
 
@@ -3639,22 +3639,29 @@ pub(crate) fn append_audit_line(home: &Path, line: &str) -> Result<fs::File> {
 
 /// Process-wide fsync worker for [`Store::audit_deferred`]: receives each
 /// appended (and unlocked) audit file and `sync_all`s it off the request
-/// path. One lazily-started thread per process; the queue is never closed.
-fn audit_sync_queue() -> &'static std::sync::mpsc::Sender<fs::File> {
-    static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<fs::File>> =
-        std::sync::OnceLock::new();
+/// path. At most one file waits behind the sync in progress.
+fn audit_sync_queue() -> &'static mpsc::SyncSender<fs::File> {
+    static QUEUE: std::sync::OnceLock<mpsc::SyncSender<fs::File>> = std::sync::OnceLock::new();
     QUEUE.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<fs::File>();
-        std::thread::Builder::new()
+        let (tx, rx) = mpsc::sync_channel::<fs::File>(1);
+        // If spawning fails, dropping the receiver selects the inline fallback.
+        let _ = std::thread::Builder::new()
             .name("locus-audit-fsync".into())
             .spawn(move || {
                 while let Ok(file) = rx.recv() {
                     let _ = file.sync_all();
                 }
-            })
-            .expect("locus audit fsync thread");
+            });
         tx
     })
+}
+
+fn sync_or_defer(file: fs::File, queue: &mpsc::SyncSender<fs::File>) -> std::io::Result<()> {
+    use mpsc::TrySendError::{Disconnected, Full};
+    match queue.try_send(file) {
+        Ok(()) => Ok(()),
+        Err(Full(file) | Disconnected(file)) => file.sync_all(),
+    }
 }
 
 fn sanitize_audit_value(value: serde_json::Value) -> serde_json::Value {
@@ -5229,6 +5236,22 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn busy_or_disconnected_audit_flusher_propagates_inline_sync_errors() {
+        use std::os::fd::OwnedFd;
+
+        // A pipe cannot be fsynced, so a returned error proves the caller
+        // attempted the sync rather than silently dropping its file.
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let file = fs::File::from(OwnedFd::from(writer));
+        let (tx, rx) = mpsc::sync_channel(1);
+        sync_or_defer(tempfile::tempfile().unwrap(), &tx).unwrap();
+        assert!(sync_or_defer(file.try_clone().unwrap(), &tx).is_err());
+        drop(rx);
+        assert!(sync_or_defer(file, &tx).is_err());
+    }
+
     #[test]
     fn light_audit_read_matches_full_read_counts_and_tail_detail() {
         let dir = tempdir().unwrap();
@@ -6581,6 +6604,36 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .to_string();
         assert!(err.contains("symlink"), "{err}");
         assert!(!victim.exists());
+    }
+
+    #[test]
+    fn workspace_template_replacement_preserves_the_previous_readers_snapshot() {
+        use std::io::Read;
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut config = WorkspaceConfig {
+            version: 1,
+            default_binding: Some("personal".into()),
+            ..Default::default()
+        };
+        let path = store.save_workspace_template("team", &config).unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+        config.default_binding = Some("team".into());
+        store.save_workspace_template("team", &config).unwrap();
+
+        let mut snapshot = String::new();
+        reader.read_to_string(&mut snapshot).unwrap();
+        assert_eq!(
+            WorkspaceConfig::parse(&snapshot)
+                .unwrap()
+                .default_binding
+                .as_deref(),
+            Some("personal")
+        );
+        assert_eq!(
+            WorkspaceConfig::parse(&fs::read_to_string(path).unwrap()).unwrap(),
+            config
+        );
     }
 
     #[test]

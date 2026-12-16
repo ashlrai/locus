@@ -576,13 +576,13 @@ impl WorkerBackend for McpStdioBackend {
                     .get("isError")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                Ok::<WorkerToolResult, LocusError>(WorkerToolResult {
+                WorkerToolResult {
                     ok: !is_error,
                     content: result,
                     provider: slot.key.provider.clone(),
-                })
+                }
             }
-            Err(e) => Ok(WorkerToolResult {
+            Err(e) => WorkerToolResult {
                 ok: false,
                 content: json!({
                     "error": "upstream_call_failed",
@@ -590,11 +590,11 @@ impl WorkerBackend for McpStdioBackend {
                     "tool": tool,
                     "upstream_tool": upstream_name,
                     "provider": slot.key.provider,
-                    "hint": "The upstream MCP server failed this call (it may have exited). Retry once; if it persists, a human should run `locus doctor` and check the binding's upstream with `locus upstream list`.",
+                    "hint": "The operation may have completed. Check the provider's state before retrying a call with side effects. Run `locus doctor` to diagnose the worker.",
                 }),
                 provider: slot.key.provider.clone(),
-            }),
-        }?;
+            },
+        };
         redact_known_value(&mut response.content, &known, 0);
         Ok(response)
     }

@@ -85,8 +85,8 @@ pub fn write_replacing(
     }
     #[cfg(not(unix))]
     let _ = default_mode;
+    let mut file = options.open(&tmp)?;
     let result = (|| {
-        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
         if let Some(permissions) = permissions {
             file.set_permissions(permissions.clone())?;
