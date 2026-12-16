@@ -1451,7 +1451,7 @@ fn argv_has_flag<S: AsRef<str>, I: IntoIterator<Item = S>>(args: I, flag: &str) 
 /// A usage error (unknown flag, missing argument, unknown subcommand) as the
 /// one-line `{"ok":false,"error":...}` that every other `--json` failure
 /// prints on stderr. Help and version output are not errors and pass through.
-fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
+fn json_parse_error_payload(e: &clap::Error, hint: Option<&str>) -> Option<serde_json::Value> {
     use clap::error::ErrorKind;
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         return None;
@@ -1468,6 +1468,9 @@ fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
         }
         error.push_str(line);
     }
+    if let Some(hint) = hint {
+        error.push_str(&format!("; hint: {hint}"));
+    }
     let code = if e.exit_code() == exit::ExitCode::Usage.code() {
         exit::ExitCode::Usage
     } else {
@@ -1476,15 +1479,81 @@ fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
     Some(error_envelope(error, code))
 }
 
+/// Subcommand path named on the command line (`["binding", "show"]`), found by
+/// walking clap's own command tree so flags and their values are skipped.
+fn argv_command_path<S: AsRef<str>>(args: &[S]) -> Vec<String> {
+    use clap::CommandFactory;
+    let mut cmd = Cli::command();
+    let mut path = Vec::new();
+    for word in args
+        .iter()
+        .map(AsRef::as_ref)
+        .take_while(|a| *a != "--")
+        .filter(|a| !a.starts_with('-'))
+    {
+        match cmd.find_subcommand(word) {
+            Some(sub) => {
+                path.push(word.to_string());
+                cmd = sub.clone();
+            }
+            // After the first subcommand a non-matching word is a value.
+            None if !path.is_empty() => continue,
+            None => break,
+        }
+    }
+    path
+}
+
+/// The fix for a usage error: a runnable example for the commands people most
+/// often mistype, otherwise where to find the usage. clap says what is wrong
+/// (unknown flag, missing argument); this says what to type instead.
+fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
+    let path = argv_command_path(args);
+    let example = match path.join(" ").as_str() {
+        "" => return "run `locus --help` for every command, or `locus quickstart` for a fresh setup".into(),
+        "run" => "locus run --binding <alias> -- <cmd> [args...]",
+        "exec" => "locus exec -- <cmd> [args...]   (needs a pin: `locus enter <alias>`)",
+        "ci run" => "locus ci run --binding <alias> -- <cmd> [args...]",
+        "hook" => "eval \"$(locus hook zsh)\"   (shells: zsh, bash, fish)",
+        "enter" | "pin" | "switch" => "locus enter <alias>   (`locus binding list` shows aliases)",
+        "binding show" => "locus binding show <alias>   (`locus binding list` shows aliases)",
+        "binding rm" => "locus binding rm <alias> --yes   (`locus binding list` shows aliases)",
+        "binding add" => "locus binding add <alias> --tenant <tenant> --provider github --account <account> --credential-ref env:VAR",
+        "workspace" => "locus workspace --default <alias>",
+        _ => "",
+    };
+    if example.is_empty() {
+        format!("run `locus {} --help` for usage", path.join(" "))
+    } else {
+        format!(
+            "try `{example}`; `locus {} --help` has the rest",
+            path.join(" ")
+        )
+    }
+}
+
 /// Exit for a failed parse with clap's own exit code (2 for usage errors),
 /// printing JSON instead of clap's prose when the argv asked for `--json`.
 fn exit_on_parse_error<I: IntoIterator<Item = String>>(e: clap::Error, args: I) -> ! {
-    if argv_has_flag(args, "--json") {
-        if let Some(payload) = json_parse_error_payload(&e) {
+    let args: Vec<String> = args.into_iter().collect();
+    let is_error = !matches!(
+        e.kind(),
+        clap::error::ErrorKind::DisplayHelp
+            | clap::error::ErrorKind::DisplayVersion
+            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let hint = is_error.then(|| usage_hint(&args));
+    if argv_has_flag(&args, "--json") {
+        if let Some(payload) = json_parse_error_payload(&e, hint.as_deref()) {
             println!("{payload}");
             eprintln!("{payload}");
             std::process::exit(e.exit_code());
         }
+    }
+    if let Some(hint) = hint {
+        let _ = e.print();
+        eprintln!("  hint: {hint}");
+        std::process::exit(e.exit_code());
     }
     e.exit()
 }
@@ -13006,7 +13075,7 @@ mod json_parse_error_tests {
     #[test]
     fn usage_errors_become_one_json_line_with_the_tip() {
         let e = super::Cli::try_parse_from(["locus", "--json", "whoami", "--jsn"]).unwrap_err();
-        let v = super::json_parse_error_payload(&e).expect("usage error");
+        let v = super::json_parse_error_payload(&e, None).expect("usage error");
         assert_eq!(v["ok"], false);
         let msg = v["error"].as_str().unwrap();
         assert!(msg.contains("unexpected argument '--jsn' found"), "{msg}");
@@ -13015,8 +13084,36 @@ mod json_parse_error_tests {
         assert_eq!(e.exit_code(), 2);
 
         let e = super::Cli::try_parse_from(["locus", "--json", "approvals"]).unwrap_err();
-        let v = super::json_parse_error_payload(&e).unwrap();
+        let v = super::json_parse_error_payload(&e, None).unwrap();
         assert!(v["error"].as_str().unwrap().contains("approve"), "{v}");
+    }
+
+    #[test]
+    fn usage_hints_name_the_command_to_type() {
+        for (argv, needle) in [
+            (&["run"][..], "locus run --binding <alias> -- <cmd>"),
+            (&["exec"], "locus exec -- <cmd>"),
+            (&["ci", "run"], "locus ci run --binding <alias>"),
+            (&["hook"], "locus hook zsh"),
+            (&["binding", "show"], "locus binding show <alias>"),
+            (&["binding", "rm", "x"], "locus binding rm <alias> --yes"),
+            (&["workspace", "init"], "locus workspace --default <alias>"),
+            (&["bogus"], "locus --help"),
+            (&["--json", "binding", "frobnicate"], "locus binding --help"),
+            (&["--debug", "doctor", "--nope"], "locus doctor --help"),
+        ] {
+            let hint = super::usage_hint(argv);
+            assert!(hint.contains(needle), "{argv:?}: {hint}");
+        }
+    }
+
+    #[test]
+    fn json_usage_error_carries_the_hint() {
+        let e = super::Cli::try_parse_from(["locus", "--json", "hook"]).unwrap_err();
+        let hint = super::usage_hint(&["--json", "hook"]);
+        let v = super::json_parse_error_payload(&e, Some(&hint)).unwrap();
+        let msg = v["error"].as_str().unwrap();
+        assert!(msg.contains("; hint: try `eval"), "{msg}");
     }
 
     #[test]
@@ -13036,7 +13133,10 @@ mod json_parse_error_tests {
             ["locus", "--json", "--version"],
         ] {
             let e = super::Cli::try_parse_from(argv).unwrap_err();
-            assert!(super::json_parse_error_payload(&e).is_none(), "{argv:?}");
+            assert!(
+                super::json_parse_error_payload(&e, None).is_none(),
+                "{argv:?}"
+            );
         }
     }
 }
