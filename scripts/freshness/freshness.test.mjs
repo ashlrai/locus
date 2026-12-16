@@ -15,7 +15,7 @@ const expected = {
   badge: 'https://img.shields.io/github/v/release/ashlrai/locus', install: 'npm install -g locus-cli@1.2.3 @ashlrai/locus-mcp@1.2.3',
   'package-install': 'npm install -g locus-cli @ashlrai/locus-mcp',
   versions: '| Rust workspace (source) | 1.2.3 |', pin: 'npx --yes @ashlrai/locus-mcp@1.2.3 --version',
-  release: '(2026-01-01).\n\nA release.',
+  release: '(2026-01-01).\n\nHighlights: A release.',
 };
 for (const [name, text] of Object.entries(expected)) {
   test(`${name} renders release sources and preserves surrounding text`, () => {
