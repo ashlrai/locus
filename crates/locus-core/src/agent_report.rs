@@ -403,16 +403,6 @@ pub fn agent_report_from_doctor(doctor: DoctorReport, opts: AgentReportOptions) 
     }
 }
 
-/// Build agent report from store + external doctor facts + filesystem probes.
-pub fn build_agent_report(
-    store: &Store,
-    external: DoctorExternal,
-    opts: AgentReportOptions,
-) -> crate::Result<AgentReport> {
-    let doctor = build_doctor_report(store, external)?;
-    Ok(agent_report_from_doctor(doctor, opts))
-}
-
 fn compute_status(
     doctor: &DoctorReport,
     mcp: &McpRegistered,

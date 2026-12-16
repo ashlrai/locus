@@ -8,7 +8,7 @@
 //! Authoritative approval is reserved for independently authenticated external
 //! envelopes. No external verifier is shipped yet, so that path fails closed.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,13 +16,6 @@ use sha2::{Digest, Sha256};
 
 pub const EXTERNAL_APPROVAL_AUTHORITY_BLOCKER: &str =
     "peer_authenticated_os_broker_and_non_agent_issue_capability_required";
-
-/// Reserved external-grant lifetime (15 minutes).
-///
-/// Local advisory assertions never start this clock.
-pub fn default_grant_ttl() -> Duration {
-    Duration::minutes(15)
-}
 
 /// Status of an approval record on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -618,6 +611,7 @@ fn canonical_json(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
     use serde_json::json;
 
     #[test]

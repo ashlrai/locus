@@ -90,15 +90,15 @@ pub use adapters::{
 };
 pub use agent_report::{
     agent_md_content, agent_md_path, agent_md_present, agent_report_from_doctor,
-    agent_report_json_has_stable_keys, build_agent_report, compute_safe_next, mcp_agent_env,
-    probe_agent_options, probe_mcp_registered, probe_mcp_registered_with_grok, verify_session,
-    workspace_present, workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions,
-    AgentStatus, ClaudeMcpScope, McpRegistered, SafeNext, SessionVerificationPack,
-    AGENT_REPORT_JSON_KEYS, REQUIRED_SERVERS,
+    agent_report_json_has_stable_keys, compute_safe_next, mcp_agent_env, probe_agent_options,
+    probe_mcp_registered, probe_mcp_registered_with_grok, verify_session, workspace_present,
+    workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions, AgentStatus,
+    ClaudeMcpScope, McpRegistered, SafeNext, SessionVerificationPack, AGENT_REPORT_JSON_KEYS,
+    REQUIRED_SERVERS,
 };
 pub use approval::notifications_enabled;
 pub use approval::{
-    agent_approval_hint, args_digest, default_grant_ttl, external_approval_authority_enabled,
+    agent_approval_hint, args_digest, external_approval_authority_enabled,
     format_dual_control_progress, format_grants_progress, mint_approval_id, next_grant_command,
     notification_body, partial_grant_notification_body, required_grant_count, validate_approval_id,
     ApprovalAuthority, ApprovalGrant, ApprovalRecord, ApprovalStatus, ExternalApprovalEnvelope,
