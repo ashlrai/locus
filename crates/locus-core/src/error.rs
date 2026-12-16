@@ -257,4 +257,46 @@ mod tests {
         assert!(hostile.contains("`locus binding add <alias>`"), "{hostile}");
         assert!(!hostile.contains("`locus binding add $(id)`"), "{hostile}");
     }
+
+    #[test]
+    fn shared_refusals_name_the_command_that_fixes_them() {
+        for (text, needle) in [
+            (
+                crate::store::RENEW_EXPLICIT_SESSION_MSG,
+                "`unset LOCUS_SESSION_ID`",
+            ),
+            (
+                crate::adapter_trust::validate_trust_key_id("a:b")
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .leak(),
+                "`locus adapter trust add --id my-key --ed25519-pub <b64>`",
+            ),
+            (
+                crate::seal::SealKey::from_hex_file(std::path::Path::new("/h/daemon.key"), "zz")
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .leak(),
+                "`locus init`",
+            ),
+            (
+                crate::graph::decrypt_graph(b"x", "")
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .leak(),
+                "LOCUS_GRAPH_PASSPHRASE",
+            ),
+        ] {
+            assert!(text.contains(needle), "{text}");
+        }
+        let seal = crate::seal::SealKey::from_hex_file(std::path::Path::new("/h/daemon.key"), "zz")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(seal.contains("/h/daemon.key"), "{seal}");
+        assert!(!seal.contains("zz"), "{seal}");
+    }
 }

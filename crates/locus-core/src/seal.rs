@@ -24,13 +24,27 @@ impl SealKey {
     }
 
     pub fn from_hex(s: &str) -> Result<Self> {
-        let bytes = hex::decode(s.trim()).map_err(|e| LocusError::msg(e.to_string()))?;
+        let bytes = hex::decode(s.trim())
+            .map_err(|_| LocusError::msg("seal key is not valid hex (expected 64 hex chars)"))?;
         if bytes.len() != 32 {
             return Err(LocusError::msg("seal key must be 32 bytes (64 hex chars)"));
         }
         let mut arr = [0u8; 32];
         arr.copy_from_slice(&bytes);
         Ok(Self(arr))
+    }
+
+    /// Parse the seal key stored at `path`. A truncated or edited file is
+    /// refused with the path and the recovery steps (never the key text).
+    pub fn from_hex_file(path: &std::path::Path, text: &str) -> Result<Self> {
+        Self::from_hex(text).map_err(|e| {
+            LocusError::msg(format!(
+                "{e}: the seal key file {} is corrupt — restore it from a backup, or move it aside \
+                 and run `locus init` to mint a new key, then `locus leave --force` and \
+                 `locus enter <alias>` (pins sealed with the old key cannot be reused)",
+                path.display()
+            ))
+        })
     }
 
     pub fn to_hex(&self) -> String {

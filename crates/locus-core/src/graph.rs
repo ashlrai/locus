@@ -206,10 +206,14 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>>
     Ok(key)
 }
 
+const EMPTY_PASSPHRASE_MSG: &str =
+    "graph passphrase must not be empty: set LOCUS_GRAPH_PASSPHRASE to a non-empty value \
+(or enter one at the prompt) and re-run the `locus graph` command";
+
 /// Encrypt cleartext JSON into a LOCUSGRAPH1 file blob.
 pub fn encrypt_graph(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     if passphrase.is_empty() {
-        return Err(LocusError::msg("graph passphrase must not be empty"));
+        return Err(LocusError::msg(EMPTY_PASSPHRASE_MSG));
     }
     let mut salt = [0u8; SALT_LEN];
     let mut nonce_bytes = [0u8; NONCE_LEN];
@@ -238,7 +242,7 @@ pub fn encrypt_graph(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>> {
 /// Decrypt a LOCUSGRAPH1 file blob to cleartext JSON bytes.
 pub fn decrypt_graph(file_bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     if passphrase.is_empty() {
-        return Err(LocusError::msg("graph passphrase must not be empty"));
+        return Err(LocusError::msg(EMPTY_PASSPHRASE_MSG));
     }
     if !file_bytes.starts_with(MAGIC) {
         return Err(LocusError::msg(
@@ -292,7 +296,7 @@ pub fn resolve_passphrase() -> Result<Zeroizing<String>> {
             .map_err(|e| LocusError::msg(format!("read passphrase: {e}")))?;
         let p = line.trim_end_matches(['\r', '\n']).to_string();
         if p.is_empty() {
-            return Err(LocusError::msg("graph passphrase must not be empty"));
+            return Err(LocusError::msg(EMPTY_PASSPHRASE_MSG));
         }
         return Ok(Zeroizing::new(p));
     }

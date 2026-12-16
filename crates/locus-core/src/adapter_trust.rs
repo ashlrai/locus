@@ -253,6 +253,17 @@ pub fn save_trust_keys_file(path: &Path, keys: &[RegistryTrustKey]) -> Result<()
         .map_err(|e| LocusError::msg(format!("write {}: {e}", path.display())))
 }
 
+/// Refuse ids that cannot round-trip through the `id:key,id:key;` trust list.
+pub fn validate_trust_key_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.contains([':', ',', ';']) {
+        return Err(LocusError::msg(
+            "trust key id must be non-empty and must not contain ':', ',', or ';'; pick a plain \
+             name, e.g. `locus adapter trust add --id my-key --ed25519-pub <b64>`",
+        ));
+    }
+    Ok(())
+}
+
 /// Add (or replace) an ed25519 public trust key in `$LOCUS_HOME/trust/adapter-keys.toml`.
 pub fn add_ed25519_trust_key(
     locus_home: &Path,
@@ -260,14 +271,7 @@ pub fn add_ed25519_trust_key(
     public_key_b64: &str,
 ) -> Result<TrustKeyAddResult> {
     let id = id.trim();
-    if id.is_empty() {
-        return Err(LocusError::msg("trust key id must not be empty"));
-    }
-    if id.contains(':') || id.contains(',') || id.contains(';') {
-        return Err(LocusError::msg(
-            "trust key id must not contain ':', ',', or ';'",
-        ));
-    }
+    validate_trust_key_id(id)?;
     let key = RegistryTrustKey::ed25519_public(id, public_key_b64.trim());
     key.ed25519_verifying_key()?;
     add_trust_key(locus_home, key)

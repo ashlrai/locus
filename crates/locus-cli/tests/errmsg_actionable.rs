@@ -1351,3 +1351,84 @@ fn capability_mismatch_and_dead_anchor_name_exact_fix_commands() {
     );
     assert!(!err.contains(&other), "capability value leaked: {err}");
 }
+
+#[test]
+fn exec_without_pin_names_the_fix_once_and_corrupt_seal_key_names_the_file() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // A plain "no pin" is not prefixed by a second restatement of itself.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["exec", "--", "true"],
+    ));
+    assert!(err.contains("no active pin"), "{err}");
+    assert!(!err.contains("need active pin for exec"), "{err}");
+    assert_eq!(err.matches("no active pin").count(), 1, "{err}");
+    assert!(err.contains("`locus enter <alias>`"), "{err}");
+
+    // A truncated seal key names the file and the recovery, never its bytes.
+    let key = home.path().join("daemon.key");
+    std::fs::write(&key, "deadbeef").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["enter", "personal"],
+    ));
+    assert!(err.contains("seal key must be 32 bytes"), "{err}");
+    assert!(err.contains(&key.display().to_string()), "{err}");
+    assert!(err.contains("`locus init`"), "{err}");
+    assert!(err.contains("`locus leave --force`"), "{err}");
+    assert!(!err.contains("deadbeef"), "{err}");
+    assert_no_backtrace(&err);
+}
+
+#[test]
+fn adapter_trust_key_id_and_registry_index_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    for dry in [false, true] {
+        let mut args = vec![
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "bad:id",
+            "--ed25519-pub",
+            "AAAA",
+        ];
+        if dry {
+            args.push("--dry-run");
+        }
+        let err = stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), &[], &args));
+        assert!(err.contains("must not contain ':'"), "dry={dry}: {err}");
+        assert!(
+            err.contains("`locus adapter trust add --id my-key --ed25519-pub <b64>`"),
+            "dry={dry}: {err}"
+        );
+    }
+}
+
+#[test]
+fn renew_with_explicit_session_names_the_unset_command_in_plan_and_real_run() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    for args in [&["renew"][..], &["renew", "--dry-run"][..]] {
+        let err = stderr_str(&run_locus(
+            home.path(),
+            cwd.path(),
+            Some(&cap),
+            &[("LOCUS_SESSION_ID", "sess_x")],
+            args,
+        ));
+        assert!(err.contains("`unset LOCUS_SESSION_ID`"), "{args:?}: {err}");
+    }
+}

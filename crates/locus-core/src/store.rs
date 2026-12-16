@@ -34,6 +34,15 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// `locus renew` refused because an explicit session is selected (shared with `--dry-run`).
+pub const RENEW_EXPLICIT_SESSION_MSG: &str = "locus renew only renews the active.json pin; \
+run `unset LOCUS_SESSION_ID` and retry (CI and run sessions are re-minted, not renewed)";
+
+/// A renewed expiry overflowed: the binding's TTL policy is absurdly large.
+const RENEW_RANGE_MSG: &str = "renew expiry out of range: the binding's policy.max_ttl or \
+policy.max_session_lifetime is too large; review it with `locus binding show <alias>` and set a \
+realistic value (for example `8h`), then `locus renew`";
+
 /// Home directory permissions (unix): [`Store::open`] creates a missing
 /// `$LOCUS_HOME` with mode 0700. An existing home that is a real directory
 /// owned by the current user has its group and other bits cleared (0700).
@@ -362,7 +371,7 @@ impl Store {
         let path = self.seal_key_path();
         if path.exists() {
             let hex = fs::read_to_string(&path)?;
-            SealKey::from_hex(hex.trim())
+            SealKey::from_hex_file(&path, hex.trim())
         } else {
             let key = SealKey::generate();
             crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
@@ -410,7 +419,7 @@ impl Store {
             .map_err(|_| refused("missing or unreadable (store not initialized)"))?;
         let mut hex = String::new();
         file.by_ref().take(4096).read_to_string(&mut hex)?;
-        SealKey::from_hex(hex.trim())
+        SealKey::from_hex_file(&path, hex.trim())
     }
 
     fn issue_session_authority(
@@ -604,10 +613,7 @@ impl Store {
     pub fn renew_active(&self) -> Result<RenewOutcome> {
         authority_anchor::authorize_control(&self.home)?;
         if explicit_session_selected() {
-            return Err(LocusError::msg(
-                "locus renew only renews the active.json pin; unset LOCUS_SESSION_ID \
-                 (CI and run sessions are re-minted, not renewed)",
-            ));
+            return Err(LocusError::msg(RENEW_EXPLICIT_SESSION_MSG));
         }
         let Some(mut session) = self.read_active_session_file()? else {
             return Err(LocusError::msg(
@@ -3878,7 +3884,7 @@ pub fn renew_bounds(
     let lifetime_ends_at = session
         .pinned_at
         .checked_add_signed(lifetime)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
     if now >= lifetime_ends_at {
         return Err(LocusError::msg(format!(
             "pin reached policy.max_session_lifetime ({lifetime_raw}) at {}; renew refused, \
@@ -3889,7 +3895,7 @@ pub fn renew_bounds(
     }
     let by_ttl = now
         .checked_add_signed(max_ttl)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
     let (new_expiry, capped_by) = if by_ttl <= lifetime_ends_at {
         (by_ttl, "max_ttl")
     } else {
@@ -3897,11 +3903,11 @@ pub fn renew_bounds(
     };
     // Round down to whole seconds so the rfc3339 seal tuple is stable.
     let new_expiry = DateTime::<Utc>::from_timestamp(new_expiry.timestamp(), 0)
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
     let min_extension = session
         .expires_at
         .checked_add_signed(Duration::minutes(1))
-        .ok_or_else(|| LocusError::msg("renew expiry out of range"))?;
+        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
     if new_expiry < min_extension {
         let why = if capped_by == "max_session_lifetime" {
             format!(
