@@ -35,7 +35,21 @@ pub fn phantom_on_path() -> bool {
 /// verify, or the dashboard poll — probe failure just means "not on PATH".
 const PHANTOM_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// True when some PATH entry holds a file named `phantom`. A spawn can only
+/// succeed if this does, so the cheap stat walk lets the common "Phantom not
+/// installed" case skip the fork/exec attempt (and its reader thread) entirely.
+fn phantom_file_on_path() -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| file_in_path_dirs("phantom", &paths))
+}
+
+fn file_in_path_dirs(name: &str, paths: &std::ffi::OsStr) -> bool {
+    std::env::split_paths(paths).any(|dir| dir.join(name).is_file())
+}
+
 fn probe_phantom_version() -> bool {
+    if !phantom_file_on_path() {
+        return false;
+    }
     let mut cmd = Command::new("phantom");
     cmd.arg("--version");
     run_capture_stdout_with_deadline(cmd, PHANTOM_PROBE_TIMEOUT, "phantom --version")
@@ -558,6 +572,18 @@ pub fn resolve_binding_secrets(binding: &crate::binding::Binding) -> ResolvedBin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn path_walk_finds_file_only_in_listed_dirs() {
+        let with = tempfile::tempdir().unwrap();
+        let without = tempfile::tempdir().unwrap();
+        std::fs::write(with.path().join("phantom"), b"").unwrap();
+        let hit = std::env::join_paths([without.path(), with.path()]).unwrap();
+        assert!(file_in_path_dirs("phantom", &hit));
+        let miss = std::env::join_paths([without.path()]).unwrap();
+        assert!(!file_in_path_dirs("phantom", &miss));
+        assert!(!file_in_path_dirs("phantom", std::ffi::OsStr::new("")));
+    }
+
     use super::*;
 
     #[test]
