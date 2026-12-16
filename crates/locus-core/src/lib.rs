@@ -185,10 +185,10 @@ pub use verify::{
 pub use workers::{
     mcp_config_from_upstream, restricted_worker_path, sandbox_enabled, sandbox_from_env,
     sandbox_no_network_enabled, sandbox_no_network_from_env, CompositeWorkerManager,
-    InMemoryWorkerManager, McpStdioBackend, McpStdioClient, McpStdioConfig, SyntheticBackend,
-    UpstreamTool, WorkerBackend, WorkerKey, WorkerManager, WorkerSlot, WorkerState,
-    WorkerToolResult, ENV_WORKER_IDLE_SECS, ENV_WORKER_SANDBOX, ENV_WORKER_SANDBOXED,
-    ENV_WORKER_SANDBOX_BACKEND, ENV_WORKER_SANDBOX_NO_NETWORK,
+    McpStdioBackend, McpStdioClient, McpStdioConfig, SyntheticBackend, UpstreamTool, WorkerBackend,
+    WorkerKey, WorkerManager, WorkerSlot, WorkerState, WorkerToolResult, ENV_WORKER_IDLE_SECS,
+    ENV_WORKER_SANDBOX, ENV_WORKER_SANDBOXED, ENV_WORKER_SANDBOX_BACKEND,
+    ENV_WORKER_SANDBOX_NO_NETWORK,
 };
 pub use workspace::{find_workspace, path_entry_exists, stage_file_replace, WorkspaceConfig};
 

@@ -14,11 +14,10 @@ mod stdio_client;
 mod synthetic;
 
 use crate::binding::{Binding, ProviderBinding};
-use crate::error::{LocusError, Result};
+use crate::error::Result;
 use crate::session::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use composite::{
@@ -74,16 +73,10 @@ impl WorkerKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkerState {
-    /// Slot reserved but not yet ready.
-    Pending,
     /// Backend ready to accept tool calls.
     Ready,
     /// Child process running (stdio backend only).
     Running,
-    /// Teardown requested / completed.
-    Stopped,
-    /// Last operation failed; may be retryable.
-    Failed,
 }
 
 /// One Binding × Provider worker handle.
@@ -162,97 +155,6 @@ pub trait WorkerManager: Send + Sync {
     fn get(&self, key: &WorkerKey) -> Option<&WorkerSlot>;
 }
 
-/// In-memory manager used by locus-mcp / tests.
-pub struct InMemoryWorkerManager {
-    backend: Box<dyn WorkerBackend>,
-    slots: BTreeMap<WorkerKey, WorkerSlot>,
-}
-
-impl InMemoryWorkerManager {
-    pub fn new(backend: Box<dyn WorkerBackend>) -> Self {
-        Self {
-            backend,
-            slots: BTreeMap::new(),
-        }
-    }
-
-    /// Convenience: synthetic (in-process adapter) backend.
-    pub fn synthetic() -> Self {
-        Self::new(Box::new(SyntheticBackend))
-    }
-}
-
-impl WorkerManager for InMemoryWorkerManager {
-    fn ensure(
-        &mut self,
-        session: &Session,
-        binding: &Binding,
-        provider: &str,
-    ) -> Result<WorkerSlot> {
-        let key = WorkerKey::new(&session.session_id, provider.to_ascii_lowercase());
-        if let Some(existing) = self.slots.get(&key) {
-            if matches!(
-                existing.state,
-                WorkerState::Ready | WorkerState::Running | WorkerState::Pending
-            ) {
-                return Ok(existing.clone());
-            }
-        }
-
-        let pb = binding.provider(provider).ok_or_else(|| {
-            LocusError::msg(format!(
-                "provider '{provider}' not present on binding `{}`",
-                binding.alias
-            ))
-        })?;
-
-        let work_dir = PathBuf::from(&session.worker_home)
-            .join("slots")
-            .join(provider.to_ascii_lowercase());
-        std::fs::create_dir_all(&work_dir)?;
-
-        let slot = self.backend.ensure(session, binding, pb, &work_dir)?;
-        self.slots.insert(key.clone(), slot.clone());
-        Ok(slot)
-    }
-
-    fn ensure_all(&mut self, session: &Session, binding: &Binding) -> Result<Vec<WorkerSlot>> {
-        let mut out = Vec::with_capacity(binding.providers.len());
-        for p in &binding.providers {
-            out.push(self.ensure(session, binding, &p.provider)?);
-        }
-        Ok(out)
-    }
-
-    fn teardown(&mut self, key: &WorkerKey) -> Result<()> {
-        if let Some(slot) = self.slots.remove(key) {
-            self.backend.teardown(&slot)?;
-        }
-        Ok(())
-    }
-
-    fn teardown_session(&mut self, session_id: &str) -> Result<()> {
-        let keys: Vec<WorkerKey> = self
-            .slots
-            .keys()
-            .filter(|k| k.session_id == session_id)
-            .cloned()
-            .collect();
-        for k in keys {
-            self.teardown(&k)?;
-        }
-        Ok(())
-    }
-
-    fn list(&self) -> Vec<WorkerSlot> {
-        self.slots.values().cloned().collect()
-    }
-
-    fn get(&self, key: &WorkerKey) -> Option<&WorkerSlot> {
-        self.slots.get(key)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +162,7 @@ mod tests {
     use crate::seal::SealKey;
     use crate::session::PinSource;
     use chrono::Duration;
+    use std::collections::BTreeMap;
     use std::process::Command;
     use tempfile::tempdir;
 
@@ -309,59 +212,17 @@ mod tests {
     }
 
     #[test]
-    fn manager_ensure_and_teardown() {
-        let dir = tempdir().unwrap();
-        let worker_home = dir.path().join("worker");
-        std::fs::create_dir_all(&worker_home).unwrap();
-        let session = sample_session(&worker_home.display().to_string());
-        let binding = sample_binding();
-
-        let mut mgr = InMemoryWorkerManager::synthetic();
-        assert!(mgr.list().is_empty());
-
-        let slot = mgr.ensure(&session, &binding, "supabase").unwrap();
-        assert_eq!(slot.key.provider, "supabase");
-        assert_eq!(slot.state, WorkerState::Ready);
-        assert_eq!(slot.backend, "synthetic");
-        assert!(slot.work_dir.exists());
-        assert_eq!(mgr.list().len(), 1);
-
-        // Idempotent ensure
-        let slot2 = mgr.ensure(&session, &binding, "supabase").unwrap();
-        assert_eq!(slot2.key, slot.key);
-        assert_eq!(mgr.list().len(), 1);
-
-        let all = mgr.ensure_all(&session, &binding).unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(mgr.list().len(), 2);
-
-        mgr.teardown(&WorkerKey::new(&session.session_id, "supabase"))
-            .unwrap();
-        assert_eq!(mgr.list().len(), 1);
-
-        mgr.teardown_session(&session.session_id).unwrap();
-        assert!(mgr.list().is_empty());
-    }
-
-    #[test]
-    fn ensure_unknown_provider_fails() {
-        let dir = tempdir().unwrap();
-        let session = sample_session(&dir.path().display().to_string());
-        let binding = sample_binding();
-        let mut mgr = InMemoryWorkerManager::synthetic();
-        let err = mgr.ensure(&session, &binding, "stripe").unwrap_err();
-        assert!(err.to_string().contains("not present"));
-    }
-
-    #[test]
     fn synthetic_call_tool() {
         let dir = tempdir().unwrap();
         let worker_home = dir.path().join("worker");
-        std::fs::create_dir_all(&worker_home).unwrap();
+        let work_dir = worker_home.join("slots").join("supabase");
+        std::fs::create_dir_all(&work_dir).unwrap();
         let session = sample_session(&worker_home.display().to_string());
         let binding = sample_binding();
-        let mut mgr = InMemoryWorkerManager::synthetic();
-        let slot = mgr.ensure(&session, &binding, "supabase").unwrap();
+        let pb = binding.provider("supabase").unwrap();
+        let slot = SyntheticBackend
+            .ensure(&session, &binding, pb, &work_dir)
+            .unwrap();
         let r = SyntheticBackend
             .call_tool(&slot, &binding, "supabase.scope", &serde_json::json!({}))
             .unwrap();
