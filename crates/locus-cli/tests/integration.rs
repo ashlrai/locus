@@ -138,6 +138,8 @@ mod status_pin_expiry;
 mod stdout_closed;
 #[path = "switch_events_forensics.rs"]
 mod switch_events_forensics;
+#[path = "upstream_completion_renew.rs"]
+mod upstream_completion_renew;
 #[path = "verify_session_stream_contract.rs"]
 mod verify_session_stream_contract;
 #[path = "watch_heartbeat.rs"]

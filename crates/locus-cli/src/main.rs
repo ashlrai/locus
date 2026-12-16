@@ -6644,6 +6644,12 @@ fn cmd_upstream(sub: UpstreamCmd, json: bool) -> Result<()> {
             Ok(())
         }
         UpstreamCmd::Suggest { provider } => {
+            if provider.trim().is_empty() {
+                anyhow::bail!(
+                    "provider must be non-empty (e.g. `locus upstream suggest github`; \
+                     `locus upstream list` shows every recipe)"
+                );
+            }
             let recipes = suggest_for_provider(&provider)
                 .with_context(|| format!("suggest recipes for `{provider}`"))?;
             if json {
