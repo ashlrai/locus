@@ -4198,24 +4198,76 @@ pub fn scan_audit_events(
     path: &Path,
     mut visit: impl FnMut(usize, AuditEvent) -> std::ops::ControlFlow<()>,
 ) -> std::io::Result<Option<usize>> {
+    for_each_audit_line(path, |parsed, line| match serde_json::from_str(line) {
+        Ok(event) => Some(visit(parsed, event)),
+        Err(_) => None,
+    })
+}
+
+/// [`scan_audit_events`] for observers that classify by `op` alone
+/// (`fleet-denials`, `fleet-outcomes`). Validity and positions are identical
+/// to the full scan (same required `ts`/`op`/`binding`, corrupt lines
+/// skipped), but `detail` is syntax-checked and dropped instead of built into
+/// a JSON tree, which dominates on a large log. `visit` gets the position, the
+/// op, and the trimmed raw line; parse that line into an [`AuditEvent`] only
+/// for the few records whose `detail` matters.
+pub fn scan_audit_ops(
+    path: &Path,
+    mut visit: impl FnMut(usize, &str, &str) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<Option<usize>> {
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        #[allow(dead_code)]
+        #[serde(borrow)]
+        ts: std::borrow::Cow<'a, str>,
+        #[serde(borrow)]
+        op: std::borrow::Cow<'a, str>,
+        #[allow(dead_code)]
+        #[serde(borrow)]
+        binding: std::borrow::Cow<'a, str>,
+        #[serde(default)]
+        #[allow(dead_code)]
+        detail: Option<serde::de::IgnoredAny>,
+    }
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<Head>(line) {
+            Ok(head) => Some(visit(parsed, &head.op, line)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// Shared line loop: trimmed non-blank lines are handed to `visit` with the
+/// next 1-based position; `visit` returns `None` for a corrupt line (not
+/// counted) or `Some(flow)` for a parsed one. One reused buffer, no per-line
+/// allocation.
+fn for_each_audit_line(
+    path: &Path,
+    mut visit: impl FnMut(usize, &str) -> Option<std::ops::ControlFlow<()>>,
+) -> std::io::Result<Option<usize>> {
     use std::io::BufRead as _;
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = String::new();
     let mut parsed = 0usize;
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line?;
-        let trimmed = line.trim();
+    loop {
+        buf.clear();
+        if reader.read_line(&mut buf)? == 0 {
+            break;
+        }
+        let trimmed = buf.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(event) = serde_json::from_str::<AuditEvent>(trimmed) else {
+        let Some(flow) = visit(parsed + 1, trimmed) else {
             continue;
         };
         parsed += 1;
-        if visit(parsed, event).is_break() {
+        if flow.is_break() {
             break;
         }
     }
@@ -4895,6 +4947,62 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .to_string();
         assert!(error.contains("edit it manually"));
         assert!(!error.contains("ghp_UNSAFE/CANARY"));
+    }
+
+    /// `scan_audit_ops` sees the same records at the same positions as
+    /// `scan_audit_events` over blank, corrupt, CRLF and detail-less lines,
+    /// and stops early the same way.
+    #[test]
+    fn scan_audit_ops_matches_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let log = concat!(
+            "{\"ts\":\"t1\",\"op\":\"a.deny\",\"binding\":\"x\",\"detail\":{\"exit\":3}}\n",
+            "\n",
+            "not json\n",
+            "{\"ts\":\"t2\",\"op\":\"b\",\"binding\":\"x\"}\r\n",
+            "{\"ts\":\"t3\",\"op\":\"c\"}\n",
+            "{\"ts\":\"t4\",\"op\":\"d\",\"binding\":\"y\",\"detail\":7}\n",
+            "{\"ts\":\"t5\",\"op\":\"e\",\"binding\":\"y\",\"detail\":{\"bad\":}\n",
+            "  {\"ts\":\"t6\",\"op\":\"f\",\"binding\":\"z\",\"detail\":null}",
+        );
+        fs::write(&path, log).unwrap();
+
+        let mut full = Vec::new();
+        let n_full = scan_audit_events(&path, |i, e| {
+            full.push((i, e.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let n_light = scan_audit_ops(&path, |i, op, line| {
+            assert!(serde_json::from_str::<AuditEvent>(line).is_ok(), "{line}");
+            light.push((i, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(n_full, Some(4));
+        assert_eq!(n_full, n_light);
+        assert_eq!(full, light);
+
+        let stop = |i: usize| {
+            if i == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        assert_eq!(
+            scan_audit_events(&path, |i, _| stop(i)).unwrap(),
+            scan_audit_ops(&path, |i, _, _| stop(i)).unwrap()
+        );
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("missing.jsonl"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
     }
 
     #[test]

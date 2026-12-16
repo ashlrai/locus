@@ -189,10 +189,10 @@ pub use siem_export::{
 };
 pub use store::{
     audit_events_path, is_safe_mcp_grant_id, list_approvals_in, locus_home, parse_mcp_grant_token,
-    renew_bounds, renew_identity_check, scan_audit_events, ApprovalsHealth, AuditEvent,
-    CredentialRefMigration, EngagementInitPlan, EngagementInitResult, ForceLeaveOutcome, McpGrant,
-    McpGrantAuthError, PinCheck, PinResolution, ProviderView, RenewOutcome, ResolvedSession,
-    RuntimeDrift, Store, Whoami,
+    renew_bounds, renew_identity_check, scan_audit_events, scan_audit_ops, ApprovalsHealth,
+    AuditEvent, CredentialRefMigration, EngagementInitPlan, EngagementInitResult,
+    ForceLeaveOutcome, McpGrant, McpGrantAuthError, PinCheck, PinResolution, ProviderView,
+    RenewOutcome, ResolvedSession, RuntimeDrift, Store, Whoami,
 };
 pub use swarm::{SwarmAgent, SwarmGraph};
 pub use ticket::{
