@@ -5235,7 +5235,10 @@ fn run_exact_session_child(
     let drift = s.check_drift_and_freeze()?;
     if !drift.ok {
         bail!(
-            "delegated session is not healthy: {}",
+            "delegated session is not healthy: {} — inspect with `locus status` or \
+             `locus doctor`; a stale or drifted pin is re-pinned with `locus enter <alias>` \
+             or re-minted with `locus ci mint -b <alias>`, and a missing executor authority \
+             is fixed by launching under `locus exec` or `locus mcp --supervised`",
             drift.issues.join(", ")
         );
     }
@@ -5244,8 +5247,14 @@ fn run_exact_session_child(
     if iso.secrets_resolved != 0 {
         bail!("internal: delegated no-resolve child resolved credentials");
     }
-    let executor_capability = env::var(locus_core::EXECUTOR_CAPABILITY_ENV)
-        .context("delegated child requires a supervised executor capability")?;
+    let executor_capability = env::var(locus_core::EXECUTOR_CAPABILITY_ENV).map_err(|_| {
+        anyhow!(
+            "delegated child requires a supervised executor capability: {} is not set — \
+             it is only exported by a supervised launch; run the command under `locus exec` \
+             or launch the client with `locus mcp --supervised`",
+            locus_core::EXECUTOR_CAPABILITY_ENV
+        )
+    })?;
 
     let program = &args[0];
     let mut child = Command::new(program);
@@ -5328,11 +5337,11 @@ fn preflight_child_launch(
     if resolving_upstreams.is_empty() {
         return Ok(());
     }
+    let safe_alias = locus_core::recovery::alias_or_placeholder(&binding.alias);
     bail!(
-        "--no-resolve refused {} for binding `{}`: credential-resolving upstream(s) declared for {}; no child or upstream worker was started and no session or credential effect occurred",
+        "--no-resolve refused {} for binding `{safe_alias}`: credential-resolving upstream(s) declared for {}; no child or upstream worker was started and no session or credential effect occurred — either drop --no-resolve so the upstream can resolve its secrets, or remove resolve_secrets from that provider's upstream table (`locus binding show {safe_alias}` to inspect)",
         surface.command_name(),
-        binding.alias,
-        resolving_upstreams.join(", ")
+        resolving_upstreams.join(", "),
     )
 }
 

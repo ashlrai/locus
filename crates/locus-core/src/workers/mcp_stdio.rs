@@ -144,7 +144,13 @@ impl McpStdioBackend {
             let signed = manifest
                 .upstream
                 .as_ref()
-                .ok_or_else(|| LocusError::msg("community adapter missing signed upstream"))?
+                .ok_or_else(|| {
+                    LocusError::msg(
+                        "community adapter missing signed upstream: the verified manifest \
+                         declares no upstream worker — re-verify the adapter with \
+                         `locus adapter verify` or reinstall it",
+                    )
+                })?
                 .expand()?;
             if self.config.command != signed.command
                 || self.config.args != signed.args
@@ -153,7 +159,10 @@ impl McpStdioBackend {
                 || (signed.sandbox_no_network && !self.config.sandbox_no_network)
             {
                 return Err(LocusError::msg(
-                    "worker configuration differs from signed community executable contract",
+                    "worker configuration differs from signed community executable contract: \
+                     the binding's upstream command, args, or sandbox flags were edited after \
+                     verification — restore them to match the signed manifest (`locus binding \
+                     show <alias>` to inspect, `locus adapter verify` to re-check)",
                 ));
             }
         }
@@ -167,7 +176,10 @@ impl McpStdioBackend {
         );
         if self.config.resolve_secrets && !iso.secrets_failed.is_empty() {
             return Err(LocusError::msg(
-                "upstream credential resolution failed; refusing worker launch",
+                "upstream credential resolution failed; refusing worker launch: the upstream \
+                 worker resolves secrets itself, and one or more `env:VAR` references in the \
+                 binding did not resolve — export the referenced variables (`locus binding \
+                 show <alias>` lists them, `locus doctor` reports which are missing)",
             ));
         }
         // Community subprocesses receive a private config root for this exact slot.
@@ -387,7 +399,10 @@ impl WorkerBackend for McpStdioBackend {
         if self.config.spawn {
             if self.config.command.is_empty() {
                 return Err(LocusError::msg(
-                    "mcp_stdio spawn requested but command is empty",
+                    "mcp_stdio spawn requested but command is empty — the provider's upstream \
+                     table declares no command to run; set `command = \"...\"` in \
+                     `[binding.providers.upstream]` (inspect with `locus binding show \
+                     <alias>` and `locus upstream list`)",
                 ));
             }
             let cap = crate::workspace::find_workspace(&std::env::current_dir()?)?
@@ -459,7 +474,10 @@ impl WorkerBackend for McpStdioBackend {
                                 return Err(LocusError::ChildRssStopped);
                             }
                             return Err(LocusError::msg(format!(
-                                "mcp handshake failed for {}: {}",
+                                "mcp handshake failed for {}: {} — the upstream did not \
+                                 complete the MCP initialize handshake over stdio; check \
+                                 that its command is an MCP server (`locus upstream list` \
+                                 shows configured upstreams) and that it runs standalone",
                                 provider.provider,
                                 redact_known_text(&e.to_string(), &known)
                             )));
@@ -468,7 +486,10 @@ impl WorkerBackend for McpStdioBackend {
                 }
                 Err(e) => {
                     return Err(LocusError::msg(format!(
-                        "failed to spawn mcp_stdio worker `{}`: {e}",
+                        "failed to spawn mcp_stdio worker `{}`: {e} — check that the command \
+                         exists on PATH and is executable (`locus upstream list` shows the \
+                         configured upstream commands, `locus binding show <alias>` the \
+                         binding's)",
                         self.config.command
                     )));
                 }
