@@ -12,6 +12,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// Upstream MCP server stayed silent past the read deadline.
+pub(crate) const READ_TIMEOUT_MSG: &str = "upstream MCP server did not reply within 10s: run \
+the `[binding.providers.upstream]` command from `locus binding show <alias>` by hand to check \
+that it starts and speaks MCP on stdio, then retry (`locus doctor` checks the binding)";
+
+/// Upstream MCP server closed stdout (exited or crashed) before answering.
+pub(crate) const CHILD_EOF_MSG: &str =
+    "upstream MCP server exited before replying (EOF on stdout): run the \
+`[binding.providers.upstream]` command from `locus binding show <alias>` by hand to see why it \
+stops (missing binary, bad args, or a missing credential env var), then retry";
+
 /// Live connection to one upstream MCP server process.
 pub struct McpStdioClient {
     stdin: Mutex<ChildStdin>,
@@ -80,7 +91,7 @@ impl McpStdioClient {
 
         loop {
             if std::time::Instant::now() > deadline {
-                return Err(LocusError::msg("mcp client read timeout"));
+                return Err(LocusError::msg(READ_TIMEOUT_MSG));
             }
 
             let mut first = String::new();
@@ -88,7 +99,7 @@ impl McpStdioClient {
                 .read_line(&mut first)
                 .map_err(|e| LocusError::msg(format!("read mcp: {e}")))?;
             if n == 0 {
-                return Err(LocusError::msg("mcp child EOF"));
+                return Err(LocusError::msg(CHILD_EOF_MSG));
             }
             let trimmed = first.trim();
             if trimmed.is_empty() {
@@ -264,6 +275,15 @@ pub fn client_key(session_id: &str, provider: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upstream_failures_say_how_to_diagnose_the_child() {
+        for msg in [super::READ_TIMEOUT_MSG, super::CHILD_EOF_MSG] {
+            assert!(msg.contains("`locus binding show <alias>`"), "{msg}");
+            assert!(msg.contains("[binding.providers.upstream]"), "{msg}");
+        }
+        assert!(super::READ_TIMEOUT_MSG.contains("10s"));
+    }
+
     use super::*;
     use std::process::{Command, Stdio};
 

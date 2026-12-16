@@ -20,6 +20,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The upstream worker hit its memory limit on every allowed restart (3).
+/// Tool calls stay refused for this worker until the MCP server restarts.
+const RSS_BUDGET_EXHAUSTED_MSG: &str = "upstream MCP worker restart budget exhausted: it \
+exceeded its memory (RSS) limit on all 3 allowed restarts; check the upstream server for a leak \
+or oversized request, then restart the MCP server (`locus mcp --supervised`) to reset the budget";
+
 /// Env var: idle seconds before upstream workers are torn down (0 / unset = never).
 pub const ENV_WORKER_IDLE_SECS: &str = "LOCUS_WORKER_IDLE_SECS";
 
@@ -478,7 +484,7 @@ impl WorkerManager for CompositeWorkerManager {
         }
         let key = Self::worker_key(session, binding, provider);
         if !self.slots.contains_key(&key) && self.rss_restarts.get(&key).is_some_and(|n| *n >= 3) {
-            return Err(LocusError::msg("child RSS restart budget exhausted"));
+            return Err(LocusError::msg(RSS_BUDGET_EXHAUSTED_MSG));
         }
         if self
             .mcp
@@ -487,7 +493,7 @@ impl WorkerManager for CompositeWorkerManager {
         {
             let attempts = self.rss_restarts.get(&key).copied().unwrap_or(0);
             if attempts >= 3 {
-                return Err(LocusError::msg("child RSS restart budget exhausted"));
+                return Err(LocusError::msg(RSS_BUDGET_EXHAUSTED_MSG));
             }
             // Recovery happens only at ensure, never by replaying tools/call.
             self.teardown(&key)?;
@@ -622,6 +628,13 @@ impl Drop for CompositeWorkerManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rss_budget_refusal_names_the_restart_command() {
+        let msg = super::RSS_BUDGET_EXHAUSTED_MSG;
+        assert!(msg.contains("restart budget exhausted"), "{msg}");
+        assert!(msg.contains("`locus mcp --supervised`"), "{msg}");
+    }
+
     use super::*;
     use crate::binding::{BindingBody, Policy, ProviderBinding, Scope};
     use crate::seal::SealKey;

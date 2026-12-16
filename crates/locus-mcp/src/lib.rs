@@ -42,7 +42,7 @@ use locus_core::{
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -866,29 +866,38 @@ fn session_error_body(err: &HttpSessionError) -> (u16, Value) {
     }
 }
 
+/// Bind/auth refusals for HTTP mode, checked before any socket opens.
+/// Returns the trimmed shared token. `0.0.0.0` and every other non-loopback
+/// address take the same refusal; the token value never appears in an error.
+fn http_preflight(addr: SocketAddr, allow_remote: bool, raw_token: &str) -> Result<String> {
+    if !locus_core::loopback::is_exact_loopback_ip(addr.ip()) && !allow_remote {
+        bail!(
+            "refusing non-loopback bind {addr}: HTTP mode listens on loopback only by default; \
+             use `locus-mcp --http 127.0.0.1:{port}`, or opt in with \
+             `LOCUS_MCP_HTTP_ALLOW_REMOTE=1` if you have a firewall or TLS proxy in front",
+            port = addr.port()
+        );
+    }
+    let token = raw_token.trim();
+    if token.is_empty() {
+        bail!(
+            "LOCUS_MCP_HTTP_TOKEN is not set: HTTP mode refuses to start without a shared \
+             secret; run `export LOCUS_MCP_HTTP_TOKEN=\"$(openssl rand -hex 32)\"` and \
+             retry, then send it as `Authorization: Bearer <token>`"
+        );
+    }
+    Ok(token.to_string())
+}
+
 fn run_http(addr: SocketAddr) -> Result<()> {
     if peers::enabled() {
         peers::validate_bind(addr)?;
     }
-    if !locus_core::loopback::is_exact_loopback_ip(addr.ip())
-        && !locus_core::env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
-    {
-        bail!(
-            "refusing non-loopback bind {addr} — use 127.0.0.1 or [::1], or set LOCUS_MCP_HTTP_ALLOW_REMOTE=1"
-        );
-    }
-    // Prefer explicit loopback default even if caller passed IPv6 localhost only via env.
-    if matches!(addr.ip(), IpAddr::V4(ip) if ip == Ipv4Addr::UNSPECIFIED)
-        && !locus_core::env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
-    {
-        bail!("refusing 0.0.0.0 bind without LOCUS_MCP_HTTP_ALLOW_REMOTE=1");
-    }
-
-    let token = std::env::var("LOCUS_MCP_HTTP_TOKEN").unwrap_or_default();
-    let token = token.trim().to_string();
-    if token.is_empty() {
-        bail!("LOCUS_MCP_HTTP_TOKEN is required for HTTP mode (set a non-empty shared secret)");
-    }
+    let token = http_preflight(
+        addr,
+        locus_core::env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE"),
+        &std::env::var("LOCUS_MCP_HTTP_TOKEN").unwrap_or_default(),
+    )?;
 
     let listener = TcpListener::bind(addr).with_context(|| format!("bind {addr}"))?;
     eprintln!(
@@ -5493,5 +5502,30 @@ mod lifecycle_hint_tests {
         assert!(unobservable.contains("Pin not observable"));
         let unpinned = unpinned_instruction_line(&locus_core::LocusError::NotPinned);
         assert!(unpinned.contains("Currently unpinned"));
+    }
+}
+
+#[cfg(test)]
+mod http_preflight_tests {
+    use super::http_preflight;
+
+    #[test]
+    fn http_refusals_name_the_exact_fix_and_never_echo_the_token() {
+        for addr in ["0.0.0.0:8742", "192.0.2.7:8742"] {
+            let err = http_preflight(addr.parse().unwrap(), false, "t")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("`locus-mcp --http 127.0.0.1:8742`"), "{err}");
+            assert!(err.contains("`LOCUS_MCP_HTTP_ALLOW_REMOTE=1`"), "{err}");
+        }
+        assert!(http_preflight("0.0.0.0:1".parse().unwrap(), true, "t").is_ok());
+        let err = http_preflight("127.0.0.1:1".parse().unwrap(), false, "   ")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("export LOCUS_MCP_HTTP_TOKEN="), "{err}");
+        assert_eq!(
+            http_preflight("[::1]:1".parse().unwrap(), false, " sekrit-value ").unwrap(),
+            "sekrit-value"
+        );
     }
 }

@@ -423,7 +423,10 @@ pub fn mint_approval_id() -> String {
 /// (`[A-Za-z0-9_-]+`, no `.` / `/` / `\`). Path separators are always denied.
 pub fn validate_approval_id(id: &str) -> crate::Result<()> {
     if id.is_empty() {
-        return Err(crate::LocusError::msg("approval id is required"));
+        return Err(crate::LocusError::msg(
+            "approval id is required: list pending ids with `locus approve list`, then pass \
+             one, for example `locus approve status appr_<hex>`",
+        ));
     }
     if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
         return Err(crate::LocusError::msg(format!(
@@ -549,6 +552,12 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use serde_json::json;
+
+    #[test]
+    fn empty_approval_id_names_the_list_command() {
+        let err = validate_approval_id("").unwrap_err().to_string();
+        assert!(err.contains("`locus approve list`"), "{err}");
+    }
 
     #[test]
     fn digest_stable_and_key_order_independent() {

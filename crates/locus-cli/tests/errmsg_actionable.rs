@@ -156,6 +156,37 @@ fn binding_rm_without_yes_names_the_exact_command() {
 }
 
 #[test]
+fn serve_port_zero_and_corrupt_onboard_plan_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    for (args, want) in [
+        (&["serve", "--port", "0"][..], "`locus serve --port 8750`"),
+        (
+            &["serve", "--swarm", "g.json", "--port", "0"][..],
+            "`locus serve --swarm <graph.json> --port 8750`",
+        ),
+    ] {
+        let err = stderr_str(&run_locus(home.path(), cwd.path(), None, &[], args));
+        assert!(err.contains("--port 0 is not allowed"), "{args:?}: {err}");
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+
+    let cap = init_samples(home.path(), cwd.path());
+    let plan = home.path().join("onboard-plan.json");
+    std::fs::write(&plan, "{ truncated").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["onboard", "--yes"],
+    ));
+    assert!(err.contains("is not valid JSON"), "{err}");
+    assert!(err.contains(&plan.display().to_string()), "{err}");
+    assert!(err.contains("`locus onboard --reset`"), "{err}");
+}
+
+#[test]
 fn not_pinned_names_what_why_and_fix_commands() {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();

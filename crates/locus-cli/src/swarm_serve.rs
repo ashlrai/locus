@@ -13,7 +13,7 @@ const SERVER_TOKEN_ENV: &str = "LOCUS_MCP_HTTP_TOKEN";
 
 pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> {
     if port == 0 {
-        bail!("port must be non-zero");
+        bail!("{}", crate::serve::port_zero_msg(true));
     }
     let graph = SwarmGraph::load(graph_path)?;
     let graph_path = graph_path
