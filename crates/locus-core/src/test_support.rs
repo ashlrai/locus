@@ -1,7 +1,19 @@
 //! Test-only helpers shared across `locus-core` unit tests.
 
+use std::path::PathBuf;
+
 /// Env var naming the single test a re-executed child process must run.
 const ISOLATED_TEST_ENV: &str = "LOCUS_TEST_ISOLATED_CHILD";
+
+/// A named scratch dir under the system temp dir, cleaned then created.
+/// `tag` namespaces the dir (`locus-{tag}-test-{name}`) so parallel test
+/// modules never share one path.
+pub(crate) fn tmp_home(tag: &str, name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("locus-{tag}-test-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
 
 /// Run the calling test in a fresh, single-threaded child process.
 ///

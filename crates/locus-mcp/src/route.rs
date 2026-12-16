@@ -55,11 +55,7 @@ impl Routes {
             );
         }
         let (label, binding) = &bindings[0];
-        let alias = if locus_core::recovery::is_plain_alias(label) {
-            label.as_str()
-        } else {
-            "<alias>"
-        };
+        let alias = locus_core::recovery::alias_or_placeholder(label);
         for provider in &self.providers {
             let Some(bound) = binding.provider(provider) else {
                 bail!(

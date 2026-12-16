@@ -16,7 +16,7 @@ pub enum LocusError {
     #[error(
         "binding not found: {0} — no binding with that alias or id exists in $LOCUS_HOME/bindings; \
          list aliases with `locus binding list` or create one with `locus binding add {add}`",
-        add = safe_alias_arg(.0)
+        add = crate::recovery::alias_or_placeholder(.0)
     )]
     BindingNotFound(String),
 
@@ -143,14 +143,6 @@ fn allowed_list(allowed: &[String]) -> String {
         "none".into()
     } else {
         allowed.join(", ")
-    }
-}
-
-fn safe_alias_arg(alias: &str) -> &str {
-    if crate::recovery::is_plain_alias(alias) {
-        alias
-    } else {
-        "<alias>"
     }
 }
 

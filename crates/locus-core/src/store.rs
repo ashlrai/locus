@@ -3737,11 +3737,7 @@ pub struct CredentialRefMigration {
 }
 
 fn binding_unreadable_error(label: &str) -> LocusError {
-    let safe = if crate::recovery::is_plain_alias(label) {
-        label
-    } else {
-        "<alias>"
-    };
+    let safe = crate::recovery::alias_or_placeholder(label);
     LocusError::msg(format!(
         "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` (fail closed) — \
          check file permissions or diagnose with `locus doctor`"
@@ -3749,11 +3745,7 @@ fn binding_unreadable_error(label: &str) -> LocusError {
 }
 
 fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
-    let safe = if crate::recovery::is_plain_alias(label) {
-        label
-    } else {
-        "<alias>"
-    };
+    let safe = crate::recovery::alias_or_placeholder(label);
     Binding::parse_toml(raw).map_err(|_| {
         LocusError::msg(format!(
             "binding '{label}' is malformed: TOML failed to parse and Locus fails closed rather than dropping scope rules — \
@@ -3763,11 +3755,7 @@ fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
 }
 
 fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
-    let safe = if crate::recovery::is_plain_alias(label) {
-        label
-    } else {
-        "<alias>"
-    };
+    let safe = crate::recovery::alias_or_placeholder(label);
     // Checked before `validate` below so the failure names the policy field
     // instead of the catch-all credential message. Policy errors echo only
     // policy values, never a credential ref, so they are safe to print.

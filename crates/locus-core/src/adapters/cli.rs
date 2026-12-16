@@ -34,11 +34,7 @@ impl CliRoute {
                  run `locus exec --for {cli} -- {cli} <args>`"
             )));
         }
-        let alias = if crate::recovery::is_plain_alias(&binding.alias) {
-            binding.alias.as_str()
-        } else {
-            "<alias>"
-        };
+        let alias = crate::recovery::alias_or_placeholder(&binding.alias);
         let mut providers = binding
             .providers
             .iter()
@@ -84,11 +80,7 @@ impl CliRoute {
                 })
             })
         {
-            let alias = if crate::recovery::is_plain_alias(&self.binding.alias) {
-                self.binding.alias.as_str()
-            } else {
-                "<alias>"
-            };
+            let alias = crate::recovery::alias_or_placeholder(&self.binding.alias);
             return Err(LocusError::msg(format!(
                 "credential resolve failed for routed {} CLI: a complete credential is required so the CLI cannot fall back to ambient login — \
                  export the `env:VAR` variable referenced by `{alias}` (inspect with `locus binding show {alias}` and `locus doctor`)",
