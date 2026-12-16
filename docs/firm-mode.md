@@ -140,7 +140,9 @@ locus enter               # pin + friendly status (or: locus enter acme)
 locus whoami
 
 # Agent / IDE — after locus setup --client claude|cursor|codex|grok|gemini
-# A client-launched locus-mcp serves control tools only. Launch it as
+# (use `locus setup --client generic` to print a paste-ready entry for another
+# stdio MCP client; it writes nothing). A client-launched locus-mcp serves
+# control tools only. Launch it as
 # `locus mcp --supervised` from this pinned shell to get the Acme provider
 # tools (see mcp.md#provider-tools-need-a-supervised-launch). The agent cannot re-pin.
 

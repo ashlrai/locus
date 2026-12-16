@@ -4,23 +4,20 @@
 
 use locus_core::{Binding, BindingBody, McpGrant, Policy, ProviderBinding, Scope, Store};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::{tempdir, TempDir};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{free_addr, header_lookup, http_exchange, mcp_bin, refused, rpc};
+
+/// Synthetic operator capability, shared only with these scratch stores.
 fn control_cap() -> &'static str {
-    static CAP: OnceLock<String> = OnceLock::new();
-    CAP.get_or_init(|| {
-        // Synthetic operator capability, shared only with these scratch stores.
-        let cap = "35".repeat(32);
-        std::env::set_var("LOCUS_CONTROL_CAPABILITY", &cap);
-        cap
-    })
+    common::fixed_control_cap("35")
 }
 
 struct Server {
@@ -30,10 +27,8 @@ struct Server {
 
 impl Server {
     fn spawn(home: &Path, graph: &Path) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_locus-mcp"))
+        let addr = free_addr();
+        let mut child = Command::new(mcp_bin())
             .args(["--http", &addr.to_string(), "--multi-tenant", "--swarm"])
             .arg(graph)
             .env("HOME", home.parent().unwrap())
@@ -74,46 +69,33 @@ impl Server {
         session: Option<&str>,
         extra_headers: &[(&str, &str)],
     ) -> (u16, String, Value) {
-        let mut stream = TcpStream::connect(self.addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
         let body = body
             .map(|v| serde_json::to_vec(v).unwrap())
             .unwrap_or_default();
-        let mut request = format!(
-            "{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json\r\nAuthorization: Bearer synthetic-swarm-server-token\r\nContent-Length: {}\r\n",
-            body.len()
-        );
+        let mut request_headers = vec![
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Authorization", "Bearer synthetic-swarm-server-token"),
+        ];
         if let Some(token) = token {
-            request.push_str(&format!("X-Locus-Tenant-Token: {token}\r\n"));
+            request_headers.push(("X-Locus-Tenant-Token", token));
         }
         if let Some(session) = session {
-            request.push_str(&format!("Mcp-Session-Id: {session}\r\n"));
+            request_headers.push(("Mcp-Session-Id", session));
         }
-        for (name, value) in extra_headers {
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-        request.push_str("\r\n");
-        stream.write_all(request.as_bytes()).unwrap();
-        stream.write_all(&body).unwrap();
-        stream.flush().unwrap();
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        let (headers, body) = raw.split_once("\r\n\r\n").expect("HTTP response");
-        let status = headers
-            .lines()
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse()
-            .unwrap();
+        request_headers.extend_from_slice(extra_headers);
+        let (status, headers, body) = http_exchange(
+            self.addr,
+            method,
+            "/mcp",
+            &request_headers,
+            &body,
+            Duration::from_secs(10),
+        );
         (
             status,
-            headers.to_string(),
-            serde_json::from_str(body).expect("JSON response"),
+            headers,
+            serde_json::from_str(&body).expect("JSON response"),
         )
     }
 
@@ -136,14 +118,7 @@ impl Server {
             response.get("result").is_some(),
             "initialize result required"
         );
-        headers
-            .lines()
-            .find_map(|line| {
-                let (key, value) = line.split_once(':')?;
-                key.eq_ignore_ascii_case("Mcp-Session-Id")
-                    .then(|| value.trim().to_owned())
-            })
-            .expect("MCP session id")
+        header_lookup(&headers, "Mcp-Session-Id").expect("MCP session id")
     }
 
     fn rpc(&self, token: &str, session: &str, method: &str, params: Value) -> Value {
@@ -166,10 +141,6 @@ impl Drop for Server {
     }
 }
 
-fn rpc(method: &str, params: Value) -> Value {
-    json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params})
-}
-
 fn tools(body: &Value) -> Vec<&str> {
     body["result"]["tools"]
         .as_array()
@@ -177,10 +148,6 @@ fn tools(body: &Value) -> Vec<&str> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect()
-}
-
-fn refused(body: &Value) -> bool {
-    body.get("error").is_some() || body["result"]["isError"] == true
 }
 
 struct World {

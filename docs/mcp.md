@@ -10,12 +10,18 @@ npm install -g locus-cli@0.7.2 @ashlrai/locus-mcp@0.7.2
 
 An agent cannot pin. A person runs the [Get started](../README.md#get-started), then the client launches the supervised server from that shell.
 
+Use one path:
+
+- If Locus knows the client, run `locus setup --client <name>`.
+- Otherwise run `locus setup --client generic`, copy the printed block, and paste it into that client's MCP settings.
+
 Print the control-tools entry (`locus-mcp`) without writing a config:
 
 ```bash
 locus setup --client claude --print
 locus setup --client cursor --print
 locus setup --client codex --print
+locus setup --client generic
 ```
 
 Provider tools use `locus mcp --supervised`. Claude Code (`.mcp.json`) and Cursor (`~/.cursor/mcp.json`):
@@ -899,7 +905,7 @@ Workspace defaults (`.locus.toml`) affect CLI pin UX. MCP reads the **active sea
 | Anti-pattern | Locus approach |
 |--------------|----------------|
 | N Supabase MCP servers (personal + each client) in one agent | One `locus-mcp`; pin selects which project_ref exists |
-| Global `gh auth` shared by all chats | Pin + private worker dirs; manual exec is credential-free and MCP tools report frozen GH scope |
+| Global `gh auth` shared by all chats | Pin + private worker dirs; `locus exec --for gh` isolates GitHub creds (`--no-resolve` skips credentials) and MCP tools report frozen GH scope |
 | Model “please use the other project” | Freeze denies alternate selectors |
 
 Do **not** also register unrestricted personal Supabase/GitHub MCP servers alongside Locus if you want hard isolation — that reintroduces ambient tools outside the pin.

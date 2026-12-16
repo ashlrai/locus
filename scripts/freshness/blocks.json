@@ -5,7 +5,7 @@
     "package-install": "```bash\nnpm install -g locus-cli @ashlrai/locus-mcp\n```",
     "versions": "| Component | Version |\n|---|---|\n| Rust workspace (source) | {{version}} |\n| npm locus-cli (published) | {{cli}} |\n| npm @ashlrai/locus-mcp (published) | {{mcp}} |\n| Published release date | {{date}} |",
     "pin": "```bash\nnpx --yes locus-cli@{{cli}} --version\nnpx --yes @ashlrai/locus-mcp@{{mcp}} --version\n```",
-    "release": "Latest release: [v{{publishedVersion}}](https://github.com/ashlrai/locus/releases/tag/v{{publishedVersion}}) ({{date}}).\n\n{{highlights}}"
+    "release": "Latest release: [v{{publishedVersion}}](https://github.com/ashlrai/locus/releases/tag/v{{publishedVersion}}) ({{date}}).\n\nHighlights: {{highlights}}"
   },
   "files": {
     "README.md": [

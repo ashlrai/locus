@@ -139,7 +139,7 @@ Reports (`locus.doctor.v1` JSON, plus the shared `ashlr.doctor` wrapper describe
 
 1. `home`, `seal_ok`, `bindings`
 2. Active `pin` (alias, tenant, expires, seal) + `pin_seal_ok`
-3. `runtime` (`verify_runtime` drift)
+3. `runtime` (seal, binding id, tenant, expiry drift)
 4. `approvals` health, `pending_approvals` + `dual_control_waiting`
 5. `phantom_on_path` + `unresolved_phm`
 6. `autopin` (`config.toml` / remote rules / `clients.auto_pin`)

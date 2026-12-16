@@ -6,6 +6,7 @@
 //! bearer values are never placed in argv or durable state.
 
 use crate::error::{LocusError, Result};
+use crate::seal::random_hex;
 use fs2::FileExt;
 use hmac::{Hmac, Mac};
 use rand::RngCore;
@@ -386,12 +387,7 @@ fn authorize_control_teardown_with(
     match read_persisted_control_capability(home)? {
         Some(persisted) => {
             let persisted_key = decode_capability(&persisted, "persisted control")?;
-            let mismatch = auth
-                .key
-                .iter()
-                .zip(persisted_key.iter())
-                .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-            if mismatch != 0 {
+            if !crate::seal::constant_time_eq(&auth.key, &persisted_key) {
                 return Err(LocusError::ExecutorAuthorityUnavailable(
                     "control capability does not match the persisted operator capability — \
                      refusing forced session teardown"
@@ -413,10 +409,12 @@ fn authorize_control_teardown_with(
 
 /// Wrap a `read_endpoint` failure without nesting: an inner
 /// `AuthorityAnchorUnavailable` contributes only its detail, so the message
-/// reads "...: no current broker endpoint: <why>; human re-pin required" once.
+/// reads "...: no current broker endpoint: <why>; human re-pin required" once
+/// (a stale generation contributes its reason, not its own fix line).
 fn no_current_endpoint(error: LocusError) -> LocusError {
     let detail = match error {
         LocusError::AuthorityAnchorUnavailable(detail) => detail,
+        LocusError::AuthorityAnchorMismatch => "authority generation is stale or unknown".into(),
         other => other.to_string(),
     };
     LocusError::AuthorityAnchorUnavailable(format!("no current broker endpoint: {detail}"))
@@ -630,26 +628,50 @@ fn control_auth() -> Result<RequestAuth> {
 fn capability_from_env(name: &str) -> Result<Option<String>> {
     match std::env::var(name) {
         Ok(value) if value.trim().is_empty() => Err(LocusError::ExecutorAuthorityUnavailable(
-            format!("{name} is empty or invalid"),
+            if name == CONTROL_CAPABILITY_ENV {
+                format!(
+                    "{name} is empty: control-plane authority requires a 64-char lowercase hex capability — \
+                     run `{}` to load the persisted capability, or `export {name}=\"$(openssl rand -hex 32)\"` \
+                     (inspect with `locus capability status`)",
+                    crate::recovery::user_hook_eval_command()
+                )
+            } else {
+                format!(
+                    "{name} is empty: executor authority requires a supervised grant — \
+                     run through `locus exec`, `locus run`, or `locus mcp --supervised`"
+                )
+            },
         )),
         Ok(value) => Ok(Some(value)),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(LocusError::ExecutorAuthorityUnavailable(
-            format!("{name} is not valid Unicode"),
-        )),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(LocusError::ExecutorAuthorityUnavailable(format!(
+                "{name} is not valid Unicode: capabilities must be 64 lowercase hex chars — \
+                 run `{}` or inspect with `locus capability status`",
+                crate::recovery::user_hook_eval_command()
+            )))
+        }
     }
 }
 
 fn decode_capability(value: &str, label: &str) -> Result<[u8; 32]> {
-    let raw = hex::decode(value.trim()).map_err(|_| {
+    let invalid = || {
+        let fix = if label == "executor" {
+            "launch through a supervised `locus exec`, `locus run`, or `locus mcp --supervised` boundary".to_string()
+        } else {
+            format!(
+                "check `locus capability status`, then run `{}` or `export {CONTROL_CAPABILITY_ENV}=\"$(openssl rand -hex 32)\"`",
+                crate::recovery::user_hook_eval_command()
+            )
+        };
         LocusError::ExecutorAuthorityUnavailable(format!(
-            "{label} capability must be 32 bytes encoded as lowercase hex"
+            "{label} capability is malformed (must be 32 bytes encoded as 64 lowercase hex chars) — {fix}"
         ))
-    })?;
-    if raw.len() != 32 || value.trim().len() != 64 || value.trim() != value.trim().to_lowercase() {
-        return Err(LocusError::ExecutorAuthorityUnavailable(format!(
-            "{label} capability must be 32 bytes encoded as lowercase hex"
-        )));
+    };
+    let trimmed = value.trim();
+    let raw = hex::decode(trimmed).map_err(|_| invalid())?;
+    if raw.len() != 32 || trimmed.len() != 64 || trimmed != trimmed.to_lowercase() {
+        return Err(invalid());
     }
     let mut key = [0_u8; 32];
     key.copy_from_slice(&raw);
@@ -738,13 +760,21 @@ pub fn persist_control_capability(home: &Path, value: &str) -> Result<()> {
         if existing == value {
             return Ok(());
         }
-        return Err(LocusError::msg(format!(
-            "refusing to overwrite existing control capability at {} with a different value — \
-             remove it deliberately first (locus capability unpersist)",
-            control_capability_file(home).display()
-        )));
+        return Err(capability_overwrite_refused(home));
     }
     write_control_capability_file(home, value)
+}
+
+/// `locus capability persist` (and its `--dry-run` plan) with a different
+/// capability already on disk: name the file and both ways out.
+pub fn capability_overwrite_refused(home: &Path) -> LocusError {
+    LocusError::msg(format!(
+        "refusing to overwrite the persisted control capability at {} with a different value: \
+         this shell's {CONTROL_CAPABILITY_ENV} does not match it — adopt the persisted one with \
+         `{}`, or remove it deliberately first with `locus capability unpersist`",
+        control_capability_file(home).display(),
+        crate::recovery::user_hook_eval_command()
+    ))
 }
 
 /// Remove the persisted control capability file (`locus capability unpersist`).
@@ -768,22 +798,13 @@ pub fn unpersist_control_capability(home: &Path) -> Result<bool> {
 fn write_control_capability_file(home: &Path, value: &str) -> Result<()> {
     fs::create_dir_all(home)?;
     let path = control_capability_file(home);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path).map_err(|error| {
+    let body = format!("{value}\n");
+    crate::fs_atomic::write_private_new(&path, body.as_bytes()).map_err(|error| {
         LocusError::msg(format!(
             "cannot create control capability at {}: {error}",
             path.display()
         ))
-    })?;
-    file.write_all(value.as_bytes())?;
-    file.write_all(b"\n")?;
-    Ok(())
+    })
 }
 
 /// Operator-facing control-capability readiness (never carries bearer values).
@@ -1789,16 +1810,7 @@ fn verify_response_mac(key: &[u8; 32], envelope: &AuthenticatedResponse) -> Resu
 }
 
 fn verify_mac(_key: &[u8; 32], expected: &[u8], actual: &[u8]) -> Result<()> {
-    if expected.len() != actual.len() {
-        return Err(LocusError::AuthorityAnchorUnavailable(
-            "authority protocol authentication failed".into(),
-        ));
-    }
-    let mut difference = 0_u8;
-    for (left, right) in expected.iter().zip(actual) {
-        difference |= left ^ right;
-    }
-    if difference != 0 {
+    if !crate::seal::constant_time_eq(expected, actual) {
         return Err(LocusError::AuthorityAnchorUnavailable(
             "authority protocol authentication failed".into(),
         ));
@@ -1815,9 +1827,16 @@ fn authenticate_server(
     let expected_executable = fs::canonicalize(&endpoint.owner_executable).map_err(|_| {
         LocusError::AuthorityAnchorUnavailable("broker owner executable is unavailable".into())
     })?;
-    let peer_executable = fs::canonicalize(&peer.executable).map_err(|_| {
-        LocusError::AuthorityAnchorUnavailable("broker server executable is unavailable".into())
-    })?;
+    // The peer normally reports the very path the broker recorded; resolving
+    // one string twice cannot disagree, so only a differently spelled peer
+    // path pays its own realpath (once per broker request).
+    let peer_executable = if Path::new(&endpoint.owner_executable) == peer.executable {
+        expected_executable.clone()
+    } else {
+        fs::canonicalize(&peer.executable).map_err(|_| {
+            LocusError::AuthorityAnchorUnavailable("broker server executable is unavailable".into())
+        })?
+    };
     if peer.uid != current_uid
         || peer.pid != endpoint.owner_pid
         || peer_executable != expected_executable
@@ -1915,21 +1934,8 @@ mod windows_tests {
 }
 
 fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
-    let path = endpoint_path(home);
-    let temp = runtime_dir(home).join(format!(".authority.{}.tmp", random_hex(8)));
     let bytes = serde_json::to_vec(endpoint)?;
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temp, &path)?;
+    crate::fs_atomic::write_private(&endpoint_path(home), &bytes)?;
     Ok(())
 }
 
@@ -1968,19 +1974,7 @@ fn read_endpoint_file(home: &Path) -> Result<AuthorityAnchorEndpoint> {
             ));
         }
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let file = options.open(&path)?;
+    let file = crate::fs_atomic::open_read_nofollow(&path)?;
     let opened = file.metadata()?;
     #[cfg(not(unix))]
     let _ = &opened;
@@ -2133,19 +2127,7 @@ fn executable_identity(path: &Path) -> Result<ExecutableIdentity> {
             "authority executable is not an unlinked regular file".into(),
         ));
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let mut file = options.open(path)?;
+    let mut file = crate::fs_atomic::open_read_nofollow(path)?;
     let before = file.metadata()?;
     if !before.is_file() {
         return Err(LocusError::AuthorityAnchorUnavailable(
@@ -2281,22 +2263,8 @@ pub(crate) fn record_broker_retirement(home: &Path, epoch: &str, reason: &str) {
     let Ok(bytes) = serde_json::to_vec(&record) else {
         return;
     };
-    let temp = runtime_dir(home).join(format!(".authority-retired.{}.tmp", random_hex(8)));
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .mode(0o600);
-    }
-    let Ok(mut file) = options.open(&temp) else {
-        return;
-    };
-    if file.write_all(&bytes).is_err() || fs::rename(&temp, retirement_path(home)).is_err() {
-        let _ = fs::remove_file(&temp);
-    }
+    // Best effort: the record is diagnostic only.
+    let _ = crate::fs_atomic::write_private(&retirement_path(home), &bytes);
 }
 
 /// Why the authority anchor for broker generation `epoch` is gone, when Locus
@@ -2327,12 +2295,6 @@ pub(crate) fn anchor_loss_reason(home: &Path, epoch: &str) -> Option<String> {
 
 fn hash_capability(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
-}
-
-fn random_hex(bytes: usize) -> String {
-    let mut value = vec![0_u8; bytes];
-    rand::thread_rng().fill_bytes(&mut value);
-    hex::encode(value)
 }
 
 fn random_u64() -> u64 {
@@ -2385,9 +2347,13 @@ mod tests {
         assert_eq!(
             msg,
             "session authority anchor unavailable: no current broker endpoint: \
-             authority supervisor is no longer current; human re-pin required"
+             authority supervisor is no longer current; human re-pin required: \
+             run `locus enter <alias>` from an operator shell"
         );
         assert_eq!(msg.matches("human re-pin required").count(), 1);
+        let stale = no_current_endpoint(LocusError::AuthorityAnchorMismatch).to_string();
+        assert_eq!(stale.matches("human re-pin required").count(), 1, "{stale}");
+        assert_eq!(stale.matches("locus enter <alias>").count(), 1, "{stale}");
         let io = no_current_endpoint(LocusError::Io(std::io::ErrorKind::NotFound.into()));
         assert!(io.to_string().contains("no current broker endpoint: io: "));
     }
@@ -3216,7 +3182,13 @@ mod platform {
     }
 
     fn socket_parent() -> PathBuf {
-        let base = fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+        // `/tmp` is root-owned system layout (`/private/tmp` on macOS), so its
+        // realpath is resolved once per process instead of on each of the
+        // three uses per broker request. The per-user directory below it is
+        // still checked with O_NOFOLLOW on every use (`secure_socket_parent`).
+        static TMP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        let base =
+            TMP.get_or_init(|| fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp")));
         // SAFETY: geteuid has no preconditions.
         let uid = unsafe { libc::geteuid() };
         base.join(format!("locus-authority-{uid}"))

@@ -8,6 +8,10 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::stderr;
+
 struct Fixture {
     home: tempfile::TempDir,
     cwd: tempfile::TempDir,
@@ -43,10 +47,6 @@ impl Fixture {
         }
         cmd.output().expect("locus binary runs")
     }
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 #[test]

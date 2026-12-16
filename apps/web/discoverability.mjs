@@ -11,7 +11,7 @@
 //   robots.txt       allow-all + Sitemap: line
 //   capabilities.json  name/version/capabilities/install/commands/tools
 //   server.json      MCP registry manifest for io.github.ashlrai/locus-mcp
-//   AGENTS.md        copy of the repo AGENTS.md (dash characters normalized)
+//   AGENTS.md        copy of the repo AGENTS.md (dashes normalized, relative links made absolute)
 //   .well-known/security.txt  contact from SECURITY.md, expires release+1y
 //   og.png           1200x630 Open Graph card (pure-node PNG, bitmap font)
 //
@@ -49,7 +49,6 @@ const REPO_RAW = 'https://raw.githubusercontent.com/ashlrai/locus/main';
 const PUBLIC_RAW = `${REPO_RAW}/apps/web/public`;
 export const MCP_NAME = 'io.github.ashlrai/locus-mcp';
 export const MCP_PACKAGE = '@ashlrai/locus-mcp';
-export const NPM_PACKAGE = 'locus-cli';
 
 const read = (root, rel) => readFileSync(join(root, rel), 'utf8');
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
@@ -58,6 +57,20 @@ const escXml = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 const escJson = (s) => s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+
+// AGENTS.md served on the site: same text as the repo file with dashes
+// normalized, and repo-relative links rewritten to absolute GitHub URLs.
+// public/ ships no docs/, examples/ or .github/, so relative targets 404
+// on locus.dev; in-file #anchors are pointed at the repo file instead.
+export function mirrorAgents(text) {
+  return text
+    .replace(/[\u2014\u2013]/g, '-')
+    .replace(/\]\(([^)\s]+)\)/g, (link, target) => {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return link;
+      const path = target.startsWith('#') ? `AGENTS.md${target}` : target.replace(/^\.\//, '');
+      return `](${REPO_BLOB}/${path})`;
+    });
+}
 
 // ---------- sources of truth ----------
 
@@ -693,8 +706,9 @@ export function run(root = REPO_ROOT, { check = false, out = console.log } = {})
   }
 
   // AGENTS.md mirrors the repo file with dash characters normalized, so the
-  // whole public tree stays free of em/en dashes.
-  const agentsText = read(root, 'AGENTS.md').replace(/[\u2014\u2013]/g, '-');
+  // whole public tree stays free of em/en dashes, and repo-relative links
+  // rewritten to absolute GitHub URLs so the served copy has no dead links.
+  const agentsText = mirrorAgents(read(root, 'AGENTS.md'));
   const agentsTarget = join(PUBLIC, 'AGENTS.md');
   const agentsSame = existsSync(agentsTarget) && readFileSync(agentsTarget, 'utf8') === agentsText;
   if (!agentsSame) {

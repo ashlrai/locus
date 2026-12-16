@@ -54,8 +54,8 @@ locus fleet-outcomes
 Read `session_ok` from `fleet-feed` and `exec_ready` from `fleet-preflight`;
 exit zero only means an observation was emitted. `fleet-preflight` checks local
 GitHub CLI launch prerequisites and does not contact GitHub. Its `human_command`
-can name a binding. `fleet-outcomes` requires 0.7.2 or a checkout containing that
-command; the published 0.7.0 packages lack it.
+can name a binding. `fleet-outcomes` was added in 0.7.2; older 0.7.0 packages
+lack it.
 
 For incremental denial polling, pass the previous result's `next_cursor` as
 `locus fleet-denials --cursor <N>` and continue while `has_more` is true. Restart
@@ -73,7 +73,7 @@ The object uses schema `locus.plan.v1`. It does not create a Locus home. The com
 
 ## MCP config, print only
 
-These print an entry and write nothing. The entry is `locus-mcp`, which serves control tools only (`locus_whoami`, `locus_request_pin`, and the other `locus_*` control tools).
+These print an entry and write nothing. For a known client, add `--print` to `locus setup --client <name>`. For any other stdio MCP client, run `locus setup --client generic` and paste the printed block into that client's MCP settings. The entry is `locus-mcp`, which serves control tools only (`locus_whoami`, `locus_request_pin`, and the other `locus_*` control tools).
 
 ```bash
 locus setup --client claude --print
@@ -89,7 +89,7 @@ locus agent setup --dry-run --client claude
 locus agent setup --apply --client claude
 ```
 
-`--client` takes `claude` (project `.mcp.json`), `cursor`, `codex`, `gemini` or `grok`. Without `--client` it sets up all five. For provider tools, use the supervised entry below instead.
+`locus agent setup --client` takes `claude` (project `.mcp.json`), `cursor`, `codex`, `gemini`, `grok` or `generic`. Use `generic` when Locus does not know the client: it prints the entry to paste and writes no client config. The default `--client all` sets up all five known clients, not `generic`. For provider tools, use the supervised entry below instead.
 
 ## MCP config, provider tools
 

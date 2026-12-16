@@ -20,6 +20,7 @@ import {
   buildOutputs,
   applyDisc,
   repoVersion,
+  mirrorAgents,
   encodePng,
   equivalentPng,
 } from './discoverability.mjs';
@@ -285,8 +286,12 @@ test('AGENTS.md is served and non-trivial', () => {
   assert.ok((text.match(/(^|\n)#{1,3}\s+\S/g) ?? []).length >= 2, 'AGENTS.md needs 2+ sections');
   assert.equal(
     text,
-    readFileSync(join(REPO_ROOT, 'AGENTS.md'), 'utf8').replace(/[\u2014\u2013]/g, '-'),
-    'AGENTS.md must mirror the repo file (dashes normalized)',
+    mirrorAgents(readFileSync(join(REPO_ROOT, 'AGENTS.md'), 'utf8')),
+    'AGENTS.md must mirror the repo file (dashes normalized, links absolute)',
+  );
+  assert.ok(
+    !/\]\((?!https?:\/\/)[^)\s]+\)/.test(text),
+    'AGENTS.md must not carry relative links: docs/ is not deployed to public/',
   );
 });
 

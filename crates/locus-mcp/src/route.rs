@@ -26,7 +26,10 @@ impl Routes {
                 .bytes()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
         {
-            bail!("--route requires a lowercase provider name (letters, digits, _ or -; max 64 bytes)");
+            bail!(
+                "--route requires a lowercase provider name (letters, digits, _ or -; max 64 bytes) — \
+                 e.g. `locus-mcp --route github` (list binding providers with `locus binding list`)"
+            );
         }
         self.providers.insert(provider.to_owned());
         Ok(())
@@ -48,15 +51,29 @@ impl Routes {
             return Ok(());
         }
         if session.is_namespaced() || bindings.len() != 1 {
-            bail!("--route requires one exclusively pinned binding");
+            bail!(
+                "--route requires one exclusively pinned binding, but the current pin is \
+                 namespaced or spans several bindings; pin a single binding with \
+                 `locus enter <alias>`, then restart the MCP server"
+            );
         }
-        let binding = &bindings[0].1;
+        let (label, binding) = &bindings[0];
+        let alias = locus_core::recovery::alias_or_placeholder(label);
         for provider in &self.providers {
             let Some(bound) = binding.provider(provider) else {
-                bail!("routed provider `{provider}` is absent from the pinned binding");
+                bail!(
+                    "routed provider `{provider}` is absent from the pinned binding; list its \
+                     providers with `locus binding show {alias}` and drop that `--route`, or pin \
+                     a binding that includes it with `locus enter <alias>`"
+                );
             };
             if !bound.has_upstream() {
-                bail!("routed provider `{provider}` has no upstream MCP configured in the pinned binding");
+                bail!(
+                    "routed provider `{provider}` has no upstream MCP configured in the pinned \
+                     binding; add a `[binding.providers.upstream]` table to \
+                     `$LOCUS_HOME/bindings/{alias}.toml` (recipes: `locus topic upstream`), then re-pin \
+                     with `locus enter {alias}` and restart the MCP server"
+                );
             }
         }
         Ok(())
@@ -92,7 +109,9 @@ pub(crate) fn check_upstream(binding: &Binding, provider: &str) -> Result<()> {
         || (matches!(name, "locus" | "locus.exe") && expanded.args.iter().any(|arg| arg == "mcp"))
     {
         bail!(
-            "refusing recursive multiplexor launch: an upstream cannot be locus-mcp or locus mcp"
+            "refusing recursive multiplexor launch: an upstream cannot be locus-mcp or locus mcp — \
+             remove `locus-mcp`/`locus mcp` from that binding's `[binding.providers.upstream]` table \
+             (inspect with `locus binding show <alias>`)"
         );
     }
     Ok(())
@@ -134,20 +153,34 @@ mod tests {
         assert!(routes.validate(&session, &[]).is_ok());
         routes.insert("github").unwrap();
         assert!(routes.validate(&session, &bindings).is_ok());
-        assert!(routes.validate(&session, &[]).is_err());
+        let none = routes.validate(&session, &[]).unwrap_err().to_string();
+        assert!(none.contains("`locus enter <alias>`"), "{none}");
         assert!(routes
             .validate(&session, &[bindings[0].clone(), bindings[0].clone()])
             .is_err());
-        let namespaced = session
-            .clone()
-            .with_mode(SessionMode::Namespaced)
-            .with_namespaces(vec!["other".into()], vec![]);
+        let mut namespaced = session.clone();
+        namespaced.mode = SessionMode::Namespaced;
+        namespaced.namespaces = vec!["other".into()];
         assert!(routes.validate(&namespaced, &bindings).is_err());
         binding.providers[0].upstream = None;
         let unconfigured = [("route".into(), binding)];
-        assert!(routes.validate(&session, &unconfigured).is_err());
+        let err = routes
+            .validate(&session, &unconfigured)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`$LOCUS_HOME/bindings/route.toml`"), "{err}");
+        assert!(err.contains("`locus enter route`"), "{err}");
         routes.insert("supabase").unwrap();
-        assert!(routes.validate(&session, &bindings).is_err());
+        let err = routes
+            .validate(&session, &bindings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`supabase`"), "{err}");
+        assert!(err.contains("`locus binding show route`"), "{err}");
+        let hostile = [("$(id)".to_string(), bindings[0].1.clone())];
+        let err = routes.validate(&session, &hostile).unwrap_err().to_string();
+        assert!(err.contains("`locus binding show <alias>`"), "{err}");
+        assert!(!err.contains("$(id)"), "{err}");
     }
 
     #[test]
@@ -177,5 +210,69 @@ mod tests {
         }
         binding.providers[0].upstream = None;
         assert!(check_upstream(&binding, "github").is_ok());
+
+        let mut routes = Routes::default();
+        let route_err = routes.insert("UPPER").unwrap_err().to_string();
+        assert!(
+            route_err.contains("`locus-mcp --route github`"),
+            "{route_err}"
+        );
+        assert!(route_err.contains("`locus binding list`"), "{route_err}");
+
+        binding.providers[0].upstream = Some(UpstreamSpec::new("/trusted/locus-mcp"));
+        let rec_err = check_upstream(&binding, "github").unwrap_err().to_string();
+        assert!(
+            rec_err.contains("`locus binding show <alias>`"),
+            "{rec_err}"
+        );
+    }
+
+    #[test]
+    fn route_selectors_accept_plain_provider_names_only() {
+        for ok in ["github", "a", "my-provider_2", &"a".repeat(64)] {
+            Routes::default()
+                .insert(ok)
+                .unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            "",
+            "Github",
+            "1github",
+            "-x",
+            "_x",
+            "git hub",
+            "github.scope",
+            "github/../x",
+            "a__b",
+            "ünï",
+            &"a".repeat(65),
+        ] {
+            let mut routes = Routes::default();
+            assert!(routes.insert(bad).is_err(), "{bad:?} must be rejected");
+            assert!(!routes.is_enabled(), "{bad:?} must not enable routing");
+        }
+    }
+
+    #[test]
+    fn routing_narrows_tools_to_selected_providers() {
+        let mut routes = Routes::default();
+        // No routes: nothing is narrowed, including un-namespaced control tools.
+        assert!(!routes.is_enabled());
+        assert!(routes.allows_tool("github.search"));
+        assert!(routes.allows_tool("locus_whoami"));
+
+        routes.insert("github").unwrap();
+        routes.insert("github").unwrap(); // idempotent
+        assert!(routes.is_enabled());
+        assert!(routes.allows_tool("github.search"));
+        assert!(routes.allows_tool("github.repos.list"));
+        assert!(!routes.allows_tool("vercel.deploy"));
+        assert!(!routes.allows_tool("githubx.search"));
+        assert!(
+            !routes.allows_tool("github"),
+            "bare name has no provider prefix"
+        );
+        assert!(!routes.allows_tool(".search"));
+        assert!(!routes.allows_tool("locus_whoami"));
     }
 }

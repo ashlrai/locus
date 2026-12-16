@@ -161,3 +161,56 @@ fn quickstart_then_enter_from_a_new_shell_reaches_exec() {
         .collect::<String>();
     assert_eq!(audit.matches("session.replace_stale").count(), 1, "{audit}");
 }
+
+/// `enter` prints the expiry as local wall-clock time. `TZ` is a POSIX zone
+/// string, so the check needs no tzdata: `IST-5:30` is UTC+05:30.
+#[cfg(unix)]
+#[test]
+fn enter_shows_expiry_in_the_local_time_zone() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
+    assert!(qs.status.success(), "quickstart failed: {qs:?}");
+    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let run = |tz: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_locus"))
+            .args(args)
+            .env("LOCUS_HOME", home.path())
+            .env("LOCUS_CONTROL_CAPABILITY", cap.trim())
+            .env("NO_COLOR", "1")
+            .env("TZ", tz)
+            .current_dir(cwd.path())
+            .output()
+            .expect("locus binary runs")
+    };
+
+    for (tz, offset_minutes) in [("UTC0", 0), ("IST-5:30", 330), ("XYZ8", -480)] {
+        let enter = run(tz, &["enter", "acme", "--force"]);
+        assert!(enter.status.success(), "enter failed: {enter:?}");
+        let out = String::from_utf8_lossy(&enter.stdout);
+        let line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("expires"))
+            .unwrap_or_else(|| panic!("no expires line: {out}"));
+        let mut words = line.split_whitespace().skip(1);
+        let expires = chrono::DateTime::parse_from_rfc3339(words.next().unwrap()).unwrap();
+        let local = expires.to_utc() + chrono::Duration::minutes(offset_minutes);
+        let want = format!("(at {} — in", local.format("%H:%M"));
+        assert!(line.contains(&want), "TZ={tz}: want `{want}` in `{line}`");
+    }
+}
+
+/// CoreFoundation costs about 2 ms of every process start on macOS. Nothing
+/// in `locus` or `locus-mcp` needs it; chrono's `clock` feature used to pull it in.
+#[cfg(target_os = "macos")]
+#[test]
+fn binaries_do_not_link_core_foundation() {
+    let needle = b"CoreFoundation.framework";
+    for path in [env!("CARGO_BIN_EXE_locus"), env!("CARGO_BIN_EXE_locus-mcp")] {
+        let binary = std::fs::read(path).unwrap();
+        assert!(
+            !binary.windows(needle.len()).any(|w| w == needle),
+            "{path} links CoreFoundation again; check `cargo tree -i core-foundation-sys`"
+        );
+    }
+}

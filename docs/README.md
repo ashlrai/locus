@@ -10,7 +10,7 @@ Agents start here. Locus is the identity plane for coding agents: a person pins 
 | [../llms.txt](../llms.txt) | Short index for agents |
 | [../llms-full.txt](../llms-full.txt) | Heading index of the README and these docs |
 | [../AGENTS.md](../AGENTS.md) | Rules when changing this repo |
-| [../CONTRIBUTING.md](../CONTRIBUTING.md#contribute-with-an-agent) | Contribute with an agent: fork, worktree, `fast-check.sh`, CI Gate |
+| [../CONTRIBUTING.md](../CONTRIBUTING.md#contribute-with-an-agent) | Contribute with an agent: fork, worktree, `fast-check.mjs`, CI Gate |
 | [architecture.md](architecture.md) | How a pin becomes the only account |
 | [credential-compatibility.md](credential-compatibility.md) | `env:` and `phm:` refs |
 | [deepwiki.md](deepwiki.md) | DeepWiki auto-docs config (`.devin/wiki.json`) |
@@ -34,6 +34,7 @@ Every page in this folder appears once below.
 - [broker-recovery-q8.md](broker-recovery-q8.md): recovering a pin after its broker exits
 - [doctor-fix.md](doctor-fix.md): `locus doctor --fix` repair previews
 - [exit-codes.md](exit-codes.md): stable CLI exit codes
+- [installer.md](installer.md): the shell installer: platforms, checks and failure messages
 - [shell-completions.md](shell-completions.md): `locus completion` install
 - [cli-routing.md](cli-routing.md): `locus exec --for` with `gh`, `vercel`, `supabase`, `aws`
 - [autopin-suggest-output.md](autopin-suggest-output.md): `locus autopin suggest` output and examples
@@ -102,15 +103,6 @@ The overview is [below](#previewing-changes-with---dry-run). Details: [dry-run m
 - [RELEASE.md](RELEASE.md): releasing Locus
 - [release-automation.md](release-automation.md): release automation
 
-### Proposed one-command installer (design notes)
-
-Not shipped. Current install routes are in the [README](../README.md#install-options).
-
-- Journey and requirements: [user journey](installer-user-journey.md), [requirements](installer-requirements.md), [prerequisites](installer-prerequisites.md), [issue checklist](shell-installer-issue-checklist.md)
-- Archives: [archive installer requirements](archive-installer-requirements.md), [installer archive requirements](installer-archive-requirements.md), [archive selection](shell-installer-archive-selection.md), [installer archive questions](installer-archive-questions.md), [archive installer design questions](archive-installer-design-questions.md)
-- Platforms and errors: [platform matrix](installer-platform-matrix.md), [platform questions](installer-platform-questions.md), [failure matrix](installer-failure-matrix.md), [failure cases](shell-installer-failure-cases.md), [error questions](installer-error-questions.md)
-- Acceptance: [acceptance checklist](installer-acceptance.md), [acceptance cases](installer-acceptance-cases.md), [archive installer acceptance](archive-installer-acceptance.md), [acceptance evidence](installer-archive-acceptance.md)
-
 ### Test harness internals
 
 For people changing the dogfood, E2E, and Hub smoke scripts.
@@ -171,10 +163,16 @@ configuration instead of a plan.
   --rewrite-configs --dry-run` is also rejected.
 - `exec`, `run`, `ci run`, the `mcp` server (without a subcommand), `serve`,
   and `dashboard` cannot be previewed: they run a child or server rather than
-  produce a plan. `locus exec --dry-run -- <command>` fails its argument check
-  (exit 1); other placements and the other listed commands reject the flag as
-  a usage error (exit 2). An argument after `--` belongs to the child, so it
-  does not preview the Locus command.
+  produce a plan. On `exec`, `run` and `ci run` a `--dry-run` that lands
+  where the child command begins — `locus exec --dry-run -- <command>`,
+  `locus run -b <alias> --dry-run -- <command>` — is captured into the
+  trailing command and fails the shared "a command cannot start with `-`"
+  check (exit 1). Other placements and the other listed commands are usage
+  errors (exit 2): before the subcommand name, and on `serve`, `dashboard`
+  and the `mcp` server, the message is `unexpected argument '--dry-run'
+  found`; on `run` / `ci run` a `--dry-run` placed before the required
+  `--binding` instead reports the missing `--binding`. An argument after
+  `--` belongs to the child, so it does not preview the Locus command.
 - Read-only commands accept and ignore `--dry-run`; it does not suppress their
   normal behavior. Opening a store can create the Locus home, and session
   inspection can freeze a drifted pin as a fail-closed security measure. See the

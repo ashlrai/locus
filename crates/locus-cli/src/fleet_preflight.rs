@@ -12,7 +12,7 @@ struct Preflight {
 
 pub(crate) fn run() -> anyhow::Result<()> {
     let mut report = Preflight {
-        schema: "locus.fleet_preflight.v1",
+        schema: super::json_out::FLEET_PREFLIGHT,
         exec_ready: false,
         reason: "uninitialized",
         human_command: Some("locus init".into()),
@@ -91,22 +91,7 @@ fn observe(store: &Store, report: &mut Preflight) {
         report.reason = "credential_unavailable";
         return;
     }
-    if !std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            let Ok(meta) = dir.join("gh").metadata() else {
-                return false;
-            };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
-            }
-            #[cfg(not(unix))]
-            {
-                meta.is_file()
-            }
-        })
-    }) {
+    if locus_core::find_executable_on_path("gh").is_none() {
         report.reason = "gh_missing";
         report.human_command = Some("locus doctor".into());
         return;

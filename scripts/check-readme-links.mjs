@@ -66,6 +66,7 @@ export function anchorsOf(markdown) {
 
 const FENCE = /^\s*(```|~~~)/;
 const MD_LINK = /!?\[[^\]]*\]\(\s*([^)\s]+?)(?:\s+"[^"]*")?\s*\)/g;
+const DANGLING_ANCHOR = /!?\[[^\]]*\]\(\s*([^)\s]+?)(?:\s+"[^"]*")?\s*\)(#[A-Za-z0-9._~%-]+)/g;
 const HTML_ATTR = /\b(?:src|href)="([^"]+)"/g;
 const BARE_URL = /https?:\/\/[^\s"'`)>\]]+/g;
 
@@ -132,6 +133,19 @@ export async function checkMarkdown(path, { external = false } = {}) {
   const ownAnchors = anchorsOf(markdown);
   const failures = [];
   const remote = new Set();
+
+  let inFence = false;
+  for (const line of markdown.split('\n')) {
+    if (FENCE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const withoutCode = line.replace(/`[^`]*`/g, '');
+    for (const m of withoutCode.matchAll(DANGLING_ANCHOR)) {
+      failures.push(`dangling anchor ${m[2]} outside link destination ${m[1]}`);
+    }
+  }
 
   for (const target of collectTargets(markdown)) {
     if (/^https?:\/\//.test(target)) {

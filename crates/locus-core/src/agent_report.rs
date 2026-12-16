@@ -403,16 +403,6 @@ pub fn agent_report_from_doctor(doctor: DoctorReport, opts: AgentReportOptions) 
     }
 }
 
-/// Build agent report from store + external doctor facts + filesystem probes.
-pub fn build_agent_report(
-    store: &Store,
-    external: DoctorExternal,
-    opts: AgentReportOptions,
-) -> crate::Result<AgentReport> {
-    let doctor = build_doctor_report(store, external)?;
-    Ok(agent_report_from_doctor(doctor, opts))
-}
-
 fn compute_status(
     doctor: &DoctorReport,
     mcp: &McpRegistered,
@@ -471,6 +461,54 @@ fn build_commands(project_dir: Option<&Path>, pin: Option<&DoctorPin>) -> AgentC
 
 // ── MCP registration probe ─────────────────────────────────────────────────
 
+/// Where one AI client keeps the MCP config Locus registers itself in.
+///
+/// The single table behind `locus setup`, `locus agent setup` and
+/// [`probe_mcp_registered`], so the writer and the probe cannot drift apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientMcpConfig {
+    /// JSON `mcpServers.locus`: a project file, plus a user file for clients
+    /// that read one (`None` for Claude, or when the home dir is unknown).
+    Json {
+        project: PathBuf,
+        user: Option<PathBuf>,
+    },
+    /// Codex-style TOML `[mcp_servers.locus]` in a user file (`None` when the
+    /// home dir is unknown).
+    Toml { user: Option<PathBuf> },
+}
+
+/// Config location(s) for `client`; `None` for a client with no known on-disk
+/// config (`generic`, or an unknown name).
+///
+/// Claude's user scope (`~/.claude.json`) is CLI-managed and never written by
+/// setup, so it is not listed here; the probe reads it separately. Only the
+/// opt-in `locus pin --rewrite-configs` edits an existing entry in that file.
+pub fn client_mcp_config(
+    client: &str,
+    project_dir: &Path,
+    user_home: Option<&Path>,
+) -> Option<ClientMcpConfig> {
+    let json = |dir: &str, file: &str| ClientMcpConfig::Json {
+        project: project_dir.join(dir).join(file),
+        user: user_home.map(|h| h.join(dir).join(file)),
+    };
+    let toml = |dir: &str| ClientMcpConfig::Toml {
+        user: user_home.map(|h| h.join(dir).join("config.toml")),
+    };
+    match client {
+        "claude" => Some(ClientMcpConfig::Json {
+            project: project_dir.join(".mcp.json"),
+            user: None,
+        }),
+        "cursor" => Some(json(".cursor", "mcp.json")),
+        "gemini" => Some(json(".gemini", "settings.json")),
+        "codex" => Some(toml(".codex")),
+        "grok" => Some(toml(".grok")),
+        _ => None,
+    }
+}
+
 /// Detect whether locus-mcp is registered for common AI clients.
 ///
 /// - Claude: project `.mcp.json` → `mcpServers.locus`, **or** user-scope
@@ -478,7 +516,7 @@ fn build_commands(project_dir: Option<&Path>, pin: Option<&DoctorPin>) -> AgentC
 ///   add --scope user` manages), **or** local-scope `~/.claude.json` →
 ///   `projects.<cwd>.mcpServers.locus` (what `claude mcp add` writes by
 ///   default) for the current project dir. The probe only reads
-///   `~/.claude.json`; Locus never writes it. `claude_scope` reports which
+///   `~/.claude.json`; setup never writes it. `claude_scope` reports which
 ///   scope matched (`both` when more than one).
 /// - Cursor: project `.cursor/mcp.json` or `~/.cursor/mcp.json`
 /// - Codex: `~/.codex/config.toml` → `[mcp_servers.locus]`
@@ -504,8 +542,16 @@ pub fn probe_mcp_registered_with_grok(
     // top-level mcpServers — same JSON shape), and local scope (the default
     // `claude mcp add` target: ~/.claude.json `projects.<cwd>.mcpServers`
     // for the CURRENT project dir). Read-only probe: ~/.claude.json is
-    // owned by Claude Code and Locus never writes it.
-    let claude_project = mcp_json_has_locus(&project_dir.join(".mcp.json"));
+    // owned by Claude Code and setup never writes it.
+    let registered = |client: &str| {
+        client_mcp_config(client, project_dir, user_home).is_some_and(|config| match config {
+            ClientMcpConfig::Json { project, user } => {
+                mcp_json_has_locus(&project) || user.is_some_and(|p| mcp_json_has_locus(&p))
+            }
+            ClientMcpConfig::Toml { user } => user.is_some_and(|p| codex_config_has_locus(&p)),
+        })
+    };
+    let claude_project = registered("claude");
     let claude_user = user_home
         .map(|h| mcp_json_has_locus(&h.join(".claude.json")))
         .unwrap_or(false);
@@ -522,17 +568,8 @@ pub fn probe_mcp_registered_with_grok(
         _ => Some(ClaudeMcpScope::Both),
     };
 
-    let cursor_project = project_dir.join(".cursor").join("mcp.json");
-    let cursor_global = user_home.map(|h| h.join(".cursor").join("mcp.json"));
-    let cursor = mcp_json_has_locus(&cursor_project)
-        || cursor_global
-            .as_ref()
-            .map(|p| mcp_json_has_locus(p))
-            .unwrap_or(false);
-
-    let codex = user_home
-        .map(|h| codex_config_has_locus(&h.join(".codex").join("config.toml")))
-        .unwrap_or(false);
+    let cursor = registered("cursor");
+    let codex = registered("codex");
 
     // Grok Build: default probe at its documented `~/.grok/config.toml`
     // (Codex-style TOML). An explicit override path may be either shape —
@@ -540,17 +577,10 @@ pub fn probe_mcp_registered_with_grok(
     // stays false (fail closed), never a guessed positive.
     let grok = match grok_config {
         Some(p) => mcp_json_has_locus(p) || codex_config_has_locus(p),
-        None => user_home
-            .map(|h| codex_config_has_locus(&h.join(".grok").join("config.toml")))
-            .unwrap_or(false),
+        None => registered("grok"),
     };
 
-    // Gemini CLI: project `.gemini/settings.json` or user
-    // `~/.gemini/settings.json`, same `mcpServers` JSON shape as Claude/Cursor.
-    let gemini = mcp_json_has_locus(&project_dir.join(".gemini").join("settings.json"))
-        || user_home
-            .map(|h| mcp_json_has_locus(&h.join(".gemini").join("settings.json")))
-            .unwrap_or(false);
+    let gemini = registered("gemini");
 
     McpRegistered {
         claude,
@@ -707,12 +737,6 @@ pub fn agent_md_path(project_dir: &Path) -> PathBuf {
 /// Whether project has agent guidance file.
 pub fn agent_md_present(project_dir: &Path) -> bool {
     agent_md_path(project_dir).is_file()
-}
-
-/// Whether a workspace config is found from project_dir.
-/// Default options probed from the filesystem for a project dir.
-pub fn workspace_present(project_dir: &Path) -> bool {
-    matches!(find_workspace(project_dir), Ok(Some(_)))
 }
 
 /// Default options probed from the filesystem for a project dir.
@@ -1399,6 +1423,42 @@ mod tests {
         assert_eq!(report.status, AgentStatus::Unsafe);
         assert!(!report.ready);
         assert_eq!(report.exit_code, 2);
+    }
+
+    #[test]
+    fn client_mcp_config_table_covers_every_setup_client() {
+        let (project, home) = (Path::new("/p"), Path::new("/h"));
+        let json = |project: &str, user: Option<&str>| {
+            Some(ClientMcpConfig::Json {
+                project: PathBuf::from(project),
+                user: user.map(PathBuf::from),
+            })
+        };
+        let toml = |user: Option<&str>| {
+            Some(ClientMcpConfig::Toml {
+                user: user.map(PathBuf::from),
+            })
+        };
+        let at = |client| client_mcp_config(client, project, Some(home));
+        assert_eq!(at("claude"), json("/p/.mcp.json", None));
+        assert_eq!(
+            at("cursor"),
+            json("/p/.cursor/mcp.json", Some("/h/.cursor/mcp.json"))
+        );
+        assert_eq!(
+            at("gemini"),
+            json("/p/.gemini/settings.json", Some("/h/.gemini/settings.json"))
+        );
+        assert_eq!(at("codex"), toml(Some("/h/.codex/config.toml")));
+        assert_eq!(at("grok"), toml(Some("/h/.grok/config.toml")));
+        // No on-disk config is ever guessed for generic or unknown clients.
+        assert_eq!(at("generic"), None);
+        assert_eq!(at("not-a-client"), None);
+
+        // Unknown home: project files still resolve, user files do not.
+        let homeless = |client| client_mcp_config(client, project, None);
+        assert_eq!(homeless("cursor"), json("/p/.cursor/mcp.json", None));
+        assert_eq!(homeless("codex"), toml(None));
     }
 
     #[test]

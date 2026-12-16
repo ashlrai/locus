@@ -57,7 +57,7 @@ locus topic adapter
 | `adapter verify` | Soft by default: unsigned entries OK; **invalid/malformed** signatures fail. Uses **merged** trust keys (file + env). |
 | `adapter verify --require-signed` | **Fail closed** unless every entry has a valid trusted signature |
 | `adapter trust list` | List keys from `$LOCUS_HOME/trust/adapter-keys.toml` + `LOCUS_ADAPTER_TRUST_KEYS` overlay |
-| `adapter trust add` | Pin an ed25519 public key under the file store (mode `0600`) |
+| `adapter trust add` | Pin an ed25519 public key under the file store (mode `0600`); operator-only, needs the control capability like `adapter install` |
 
 Release manifests of the built-in set: `locus adapter registry export [--out FILE] [--sign [--key FILE] [--key-id ID]]` and `locus adapter verify-manifest FILE [--allow-unsigned]` (see [registry-trust.md](./registry-trust.md)).
 

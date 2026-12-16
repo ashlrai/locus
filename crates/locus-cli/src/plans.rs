@@ -50,7 +50,7 @@ pub(super) fn plan_init(
         );
     }
     plan_capability_bootstrap(&mut plan, home, persist);
-    let config = home.join("config.toml");
+    let config = locus_core::config::config_path(home);
     if !config.exists() {
         plan.change(
             "create",
@@ -272,10 +272,17 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
                 );
             }
             if cur.frozen {
-                bail!("pin is frozen; renew refused, human re-pin required");
+                let safe = locus_core::recovery::alias_or_placeholder(&cur.binding_alias);
+                bail!(
+                    "pin is frozen: the binding drifted under the active pin so renew is refused — \
+                     review with `locus binding show {safe}`, then re-pin with `locus enter {safe}` (human re-pin required)"
+                );
             }
             if cur.authority != locus_core::SessionAuthority::LocalControl {
-                bail!("renew requires an authenticated local-control session");
+                bail!(
+                    "renew refused: the active pin is not an authenticated local-control session — \
+                     run `unset LOCUS_SESSION_ID && locus enter <alias>` in an operator shell"
+                );
             }
             let binding = s.load_binding(&cur.binding_alias)?;
             locus_core::renew_identity_check(&s, &cur, &binding)?;
@@ -334,7 +341,7 @@ pub(super) fn plan_graph(sub: GraphCmd, json: bool) -> Result<()> {
         }
         GraphCmd::Import { path, force } => {
             // Decrypts (read-only) so a wrong passphrase fails like the real run.
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph import <file>")?;
             let preview = s
                 .graph_import_preview(&path, passphrase.as_str(), force)
                 .context("graph import")?;
@@ -515,9 +522,7 @@ pub(super) fn plan_mcp_mint(
 pub(super) fn plan_onboard(detect_only: bool, reset: bool, json: bool) -> Result<()> {
     let s = dry_run::existing_store()?;
     let plan_path = locus_core::OnboardPlan::plan_path(s.home());
-    let user_home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| s.home().to_path_buf());
+    let user_home = user_home_or(s.home());
     let candidates = locus_core::onboard::detect_ambient_candidates_read_only(&user_home, &cwd());
     let mut plan = dry_run::Plan::new("locus onboard");
     plan.note("GitHub CLI authentication is unknown: not probed in preview (external commands may have side effects)");
@@ -578,14 +583,14 @@ pub(super) fn plan_adapter(sub: AdapterCmd, json: bool) -> Result<()> {
         AdapterCmd::Install { id, yes } => {
             let sources = locus_core::marketplace::load_index_sources(home)?;
             if sources.is_empty() {
-                bail!("no community indexes configured; use locus adapter registry index add <HTTPS URL>");
+                bail!("{}", super::NO_INDEXES);
             }
             for source in &sources {
                 locus_core::marketplace::validate_index_url(&source.url)?;
             }
             let keys = load_merged_trust_keys(home);
             if keys.is_empty() {
-                bail!("install requires explicit trusted publisher trust keys (locus adapter trust add)");
+                bail!("{}", super::NO_TRUST_KEYS);
             }
             let mut plan = dry_run::Plan::new(format!("locus adapter install {id}"));
             plan.write_file(

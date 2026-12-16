@@ -24,13 +24,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cargo install --git https://github.com/ashlrai/locus locus-cli --locked
 ```
 
-The mirrored formula below targets an older source release with separate binary
-packages. Its two-install recipe may collide on `--HEAD`, because current main
-bundles both binaries in `locus-cli`. Test that path separately before use.
-For the pinned formula, a matching tag and valid `sha256` are required:
+The mirrored formula below builds from the tagged release tarball (currently
+v0.7.2) via `crates/locus-cli`, which installs both `locus` and `locus-mcp`.
+Test it locally with:
 
 ```bash
-# Test the mirrored v0.5.0 formula:
+# Test the mirrored formula:
 brew install --formula ./integrations/homebrew/Formula/locus.rb
 locus --version
 brew uninstall locus
@@ -93,13 +92,13 @@ refuse a mismatch, and `release.yml` publishes both npm packages. See
 
 ## Formula behavior
 
-This describes the mirrored v0.5.0 formula. Current main builds both binaries
-from `locus-cli`, so its separate `locus-mcp` install step needs updating
-before the formula targets a newer source release.
+`crates/locus-cli` packages both `locus` and `locus-mcp`, so the source and
+`--HEAD` installs run a single `cargo install` against `crates/locus-cli` and
+generate shell completions for bash, zsh, and fish.
 
 | Mode | What it does |
 |------|----------------|
-| **Source (default)** | `depends_on "rust" => :build`; `cargo install` of `locus-cli` + `locus-mcp` |
+| **Source (default)** | `depends_on "rust" => :build`; single `cargo install` of `crates/locus-cli` (installs both `locus` and `locus-mcp`) |
 | **HEAD** | `brew install --HEAD` builds from `main` |
 | **Prebuilt (optional)** | Downloads release tarballs; installs both binaries |
 

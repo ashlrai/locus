@@ -28,7 +28,6 @@ use crate::workspace::find_workspace;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// A repair `apply_fixes` may perform.
@@ -315,16 +314,7 @@ fn backup_copy(src: &Path, dest: &Path) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let bytes = fs::read(src)?;
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(dest)?;
-    f.write_all(&bytes)?;
-    f.sync_all()?;
+    crate::fs_atomic::write_private_new(dest, &bytes)?;
     Ok(())
 }
 
@@ -493,10 +483,9 @@ fn apply_workspace_file(
             "could not serialize the workspace file; not changed",
         );
     };
-    let tmp = PathBuf::from(format!("{}.doctor-fix.tmp", file.display()));
-    let written = fs::write(&tmp, text).and_then(|_| fs::rename(&tmp, file));
+    let written = crate::workspace::stage_file_replace(file, text.as_bytes())
+        .and_then(|staged| staged.commit());
     if written.is_err() {
-        let _ = fs::remove_file(&tmp);
         return fail_all(results, "write failed; file not changed (backup kept)");
     }
     results

@@ -8,21 +8,13 @@
 //! Authoritative approval is reserved for independently authenticated external
 //! envelopes. No external verifier is shipped yet, so that path fails closed.
 
-use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const EXTERNAL_APPROVAL_AUTHORITY_BLOCKER: &str =
     "peer_authenticated_os_broker_and_non_agent_issue_capability_required";
-
-/// Reserved external-grant lifetime (15 minutes).
-///
-/// Local advisory assertions never start this clock.
-pub fn default_grant_ttl() -> Duration {
-    Duration::minutes(15)
-}
 
 /// Status of an approval record on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,43 +81,6 @@ pub struct ApprovalGrant {
     pub envelope_id: Option<String>,
 }
 
-/// Closed schema required from a future external approval authority.
-///
-/// Persisting or editing this data is not verification. An authoritative
-/// adapter must authenticate the signature with a trust root independent from
-/// the Locus daemon key and atomically consume `(issuer, nonce)` before a grant
-/// can be used.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ExternalApprovalEnvelope {
-    pub schema_version: u32,
-    pub issuer: String,
-    pub key_id: String,
-    pub signature_algorithm: String,
-    /// Peer-authenticated broker identity, separate from the agent process.
-    pub broker_id: String,
-    /// Digest of the broker's OS-isolation attestation.
-    pub broker_attestation_sha256: String,
-    /// Opaque capability issued through a channel inaccessible to the agent.
-    pub issue_capability_id: String,
-    /// Digest only; the issue capability itself must never enter Locus JSON.
-    pub issue_capability_sha256: String,
-    pub issue_capability_audience: String,
-    pub envelope_id: String,
-    pub idempotency_key: String,
-    pub nonce: String,
-    pub approval_id: String,
-    pub approver_id: String,
-    pub requester_id: String,
-    pub tool: String,
-    pub binding: String,
-    pub session_id: String,
-    pub args_digest: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub signature: String,
-}
-
 /// One approval file under `$LOCUS_HOME/approvals/{id}.json`.
 ///
 /// Never stores raw tool args (only `args_digest`). Safe to list/print.
@@ -154,10 +109,6 @@ pub struct ApprovalRecord {
 }
 
 impl ApprovalRecord {
-    pub fn is_pending(&self) -> bool {
-        self.status == ApprovalStatus::Pending
-    }
-
     /// True only for a cryptographically authenticated external grant.
     ///
     /// The external verifier is not implemented in this release, so no local
@@ -184,18 +135,21 @@ impl ApprovalRecord {
     }
 
     /// Distinct local advisory labels that have been recorded.
+    ///
+    /// Duplicate principals (only possible via an edited record file — the
+    /// store refuses them) collapse to their first position.
     pub fn grant_principals(&self) -> Vec<&str> {
-        self.grants.iter().map(|g| g.principal.as_str()).collect()
+        let mut seen = std::collections::BTreeSet::new();
+        self.grants
+            .iter()
+            .map(|g| g.principal.as_str())
+            .filter(|p| seen.insert(*p))
+            .collect()
     }
 
     /// Whether `principal` has already granted this approval.
     pub fn has_grant_from(&self, principal: &str) -> bool {
         self.grants.iter().any(|g| g.principal == principal)
-    }
-
-    /// How many distinct advisory labels are still needed for display only.
-    pub fn grants_remaining(&self, required: usize) -> usize {
-        required.saturating_sub(self.grants.len())
     }
 }
 
@@ -211,29 +165,6 @@ pub fn required_grant_count(dual_control: bool) -> usize {
 /// Compact progress string: `"1/2"`, `"0/1"`, …
 pub fn format_grants_progress(grants: usize, required: usize) -> String {
     format!("{grants}/{required}")
-}
-
-/// Agent-facing hint when a tool is blocked pending approval (MCP / policy gate).
-///
-/// The legacy `grant` command only records local review evidence. It is named
-/// here so operators can inspect that evidence without confusing it with the
-/// independently authenticated authority required for provider execution.
-pub fn agent_approval_hint(
-    approval_id: &str,
-    dual_control: bool,
-    required: usize,
-    grants: usize,
-) -> String {
-    let mode = if dual_control {
-        "dual-control"
-    } else {
-        "single-approval"
-    };
-    format!(
-        "locus approve grant {approval_id} --as <principal> records local advisory evidence only \
-         ({grants} advisory labels observed; {mode} requires {required} externally authenticated \
-         approver(s)); provider execution remains blocked: {EXTERNAL_APPROVAL_AUTHORITY_BLOCKER}"
-    )
 }
 
 /// CLI / status line for dual-control progress after a grant.
@@ -266,19 +197,6 @@ pub fn format_dual_control_progress(
         let remaining = required.saturating_sub(grants);
         format!(
             "{prefix}  local advisory only; {remaining} more label(s) for review display; external authority required"
-        )
-    }
-}
-
-/// Next review action after a local advisory assertion.
-pub fn next_grant_command(approval_id: &str, externally_authenticated: bool) -> String {
-    if externally_authenticated {
-        format!(
-            "External authority for {approval_id} must be verified by the peer-authenticated broker before provider execution"
-        )
-    } else {
-        format!(
-            "locus approve grant {approval_id} --as <other-principal> records another local advisory only; external authority remains required"
         )
     }
 }
@@ -320,7 +238,9 @@ pub fn partial_grant_notification_body(rec: &ApprovalRecord) -> String {
 /// Always suppressed when `CI=true`, `LOCUS_QUIET=1`, or `LOCUS_NOTIFY=0`.
 pub fn notifications_enabled() -> bool {
     // Explicit kill switch always wins
-    if env_truthy("LOCUS_QUIET") || env_falsy("LOCUS_NOTIFY") {
+    if crate::config::env_truthy("LOCUS_QUIET")
+        || crate::config::env_bool("LOCUS_NOTIFY") == Some(false)
+    {
         return false;
     }
     if std::env::var("CI")
@@ -330,33 +250,11 @@ pub fn notifications_enabled() -> bool {
         return false;
     }
     // Explicit enable
-    if env_truthy("LOCUS_NOTIFY") {
+    if crate::config::env_truthy("LOCUS_NOTIFY") {
         return true;
     }
     // Config opt-in (best-effort; never fail)
-    if let Ok(home) = crate::store::locus_home() {
-        let path = home.join("config.toml");
-        if let Ok(Some(cfg)) = crate::config::LocusConfig::load(&path) {
-            if cfg.notify.enabled {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn env_truthy(key: &str) -> bool {
-    matches!(
-        std::env::var(key).as_deref(),
-        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("YES") | Ok("on") | Ok("ON")
-    )
-}
-
-fn env_falsy(key: &str) -> bool {
-    matches!(
-        std::env::var(key).as_deref(),
-        Ok("0") | Ok("false") | Ok("FALSE") | Ok("no") | Ok("NO") | Ok("off") | Ok("OFF")
-    )
+    crate::store::locus_home().is_ok_and(|home| crate::config::load_config(&home).notify.enabled)
 }
 
 /// Best-effort desktop notification when a **new** pending approval is created.
@@ -449,8 +347,8 @@ fn notify_macos(title: &str, body: &str) {
     // No sound name — silent banner only when user opted in
     let script = format!(
         "display notification \"{}\" with title \"{}\"",
-        escape_applescript(body),
-        escape_applescript(title)
+        escape_applescript(body, false),
+        escape_applescript(title, false)
     );
     spawn_and_reap_notification(osascript, &["-e".to_string(), script]);
 }
@@ -472,20 +370,19 @@ fn spawn_and_reap_notification(program: &std::path::Path, args: &[String]) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn escape_applescript(s: &str) -> String {
+/// Escape text for AppleScript double-quoted string literals, stripping control
+/// characters (preserving `\n` when `allow_newlines` is true).
+pub fn escape_applescript(s: &str, allow_newlines: bool) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| (allow_newlines && *c == '\n') || !c.is_control())
         .collect()
 }
 
 /// Mint a stable approval id: `appr_<24 hex chars>`.
 pub fn mint_approval_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("appr_{}", hex::encode(buf))
+    format!("appr_{}", crate::seal::random_hex(12))
 }
 
 /// Reject path traversal and malformed ids before joining under `approvals/`.
@@ -493,17 +390,22 @@ pub fn mint_approval_id() -> String {
 /// Accepts minted `appr_<hex>` and other single-component safe ids
 /// (`[A-Za-z0-9_-]+`, no `.` / `/` / `\`). Path separators are always denied.
 pub fn validate_approval_id(id: &str) -> crate::Result<()> {
+    const APPROVAL_ID_FIX: &str =
+        "list pending ids with `locus approve list` (format: `appr_<hex>`)";
     if id.is_empty() {
-        return Err(crate::LocusError::msg("approval id is required"));
+        return Err(crate::LocusError::msg(
+            "approval id is required: list pending ids with `locus approve list`, then pass \
+             one, for example `locus approve status appr_<hex>`",
+        ));
     }
     if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': path separators and '..' are not allowed"
+            "invalid approval id '{id}': path separators and '..' are not allowed — {APPROVAL_ID_FIX}"
         )));
     }
     if id.contains('.') {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': must not contain '.'"
+            "invalid approval id '{id}': must not contain '.' — {APPROVAL_ID_FIX}"
         )));
     }
     if !id
@@ -511,13 +413,13 @@ pub fn validate_approval_id(id: &str) -> crate::Result<()> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': use letters, digits, '-', '_'"
+            "invalid approval id '{id}': use letters, digits, '-', '_' — {APPROVAL_ID_FIX}"
         )));
     }
     if id.len() > 128 {
-        return Err(crate::LocusError::msg(
-            "invalid approval id: exceeds maximum length (128)",
-        ));
+        return Err(crate::LocusError::msg(format!(
+            "invalid approval id: exceeds maximum length (128) — {APPROVAL_ID_FIX}"
+        )));
     }
     Ok(())
 }
@@ -618,7 +520,14 @@ fn canonical_json(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
     use serde_json::json;
+
+    #[test]
+    fn empty_approval_id_names_the_list_command() {
+        let err = validate_approval_id("").unwrap_err().to_string();
+        assert!(err.contains("`locus approve list`"), "{err}");
+    }
 
     #[test]
     fn digest_stable_and_key_order_independent() {
@@ -804,72 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn external_envelope_requires_closed_broker_and_capability_provenance() {
-        let complete = json!({
-            "schema_version": 1,
-            "issuer": "locus-human-broker",
-            "key_id": "broker-key-1",
-            "signature_algorithm": "ed25519",
-            "broker_id": "peer-broker-1",
-            "broker_attestation_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "issue_capability_id": "cap-1",
-            "issue_capability_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "issue_capability_audience": "locus-approval",
-            "envelope_id": "env-1",
-            "idempotency_key": "idem-1",
-            "nonce": "nonce-1",
-            "approval_id": "appr_test",
-            "approver_id": "human-1",
-            "requester_id": "agent-1",
-            "tool": "supabase.table.delete",
-            "binding": "acme",
-            "session_id": "ses-1",
-            "args_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "issued_at": "2026-08-09T00:00:00Z",
-            "expires_at": "2026-08-09T00:05:00Z",
-            "signature": "base64-signature"
-        });
-        assert!(serde_json::from_value::<ExternalApprovalEnvelope>(complete.clone()).is_ok());
-
-        let mut absent_attestation = complete.clone();
-        absent_attestation
-            .as_object_mut()
-            .unwrap()
-            .remove("broker_attestation_sha256");
-        assert!(
-            serde_json::from_value::<ExternalApprovalEnvelope>(absent_attestation).is_err(),
-            "missing OS-broker attestation must fail closed"
-        );
-
-        let mut substituted_capability = complete;
-        let fields = substituted_capability.as_object_mut().unwrap();
-        fields.remove("issue_capability_sha256");
-        fields.insert(
-            "issue_capability".into(),
-            json!("caller-controlled-raw-capability"),
-        );
-        assert!(
-            serde_json::from_value::<ExternalApprovalEnvelope>(substituted_capability).is_err(),
-            "raw or substituted issue capability must not satisfy the closed envelope"
-        );
-
-        let duplicate_broker = r#"{
-            "schema_version":1,"issuer":"i","key_id":"k","signature_algorithm":"ed25519",
-            "broker_id":"a","broker_id":"b","broker_attestation_sha256":"sha256:a",
-            "issue_capability_id":"c","issue_capability_sha256":"sha256:b",
-            "issue_capability_audience":"locus-approval","envelope_id":"e",
-            "idempotency_key":"i","nonce":"n","approval_id":"a","approver_id":"h",
-            "requester_id":"r","tool":"t","binding":"b","session_id":"s",
-            "args_digest":"sha256:c","issued_at":"2026-08-09T00:00:00Z",
-            "expires_at":"2026-08-09T00:05:00Z","signature":"s"
-        }"#;
-        assert!(
-            serde_json::from_str::<ExternalApprovalEnvelope>(duplicate_broker).is_err(),
-            "duplicate broker identity must fail closed"
-        );
-    }
-
-    #[test]
     fn required_grant_count_dual() {
         assert_eq!(required_grant_count(false), 1);
         assert_eq!(required_grant_count(true), 2);
@@ -897,35 +740,6 @@ mod tests {
         };
         assert!(rec.has_grant_from("alice"));
         assert!(!rec.has_grant_from("bob"));
-        assert_eq!(rec.grants_remaining(2), 1);
-        assert_eq!(rec.grants_remaining(1), 0);
-    }
-
-    #[test]
-    fn agent_approval_hint_dual_control() {
-        let id = "appr_aabbccddeeff001122334455";
-        let zero = agent_approval_hint(id, true, 2, 0);
-        assert!(zero.contains("locus approve grant"));
-        assert!(zero.contains(id));
-        assert!(zero.contains("--as"));
-        assert!(zero.contains("records local advisory evidence only"));
-        assert!(zero.contains("requires 2 externally authenticated"));
-        assert!(zero.contains(EXTERNAL_APPROVAL_AUTHORITY_BLOCKER));
-
-        let partial = agent_approval_hint(id, true, 2, 1);
-        assert!(partial.contains("1 advisory labels observed"));
-        assert!(partial.contains("dual-control"));
-        assert!(partial.contains("provider execution remains blocked"));
-    }
-
-    #[test]
-    fn agent_approval_hint_single() {
-        let id = "appr_aabbccddeeff001122334455";
-        let h = agent_approval_hint(id, false, 1, 0);
-        assert!(h.contains("locus approve grant"));
-        assert!(h.contains(id));
-        assert!(h.contains("single-approval requires 1 externally authenticated"));
-        assert!(h.contains("records local advisory evidence only"));
     }
 
     #[test]
@@ -949,16 +763,8 @@ mod tests {
     }
 
     #[test]
-    fn next_grant_command_and_notification_body() {
+    fn notification_body_names_the_advisory() {
         let id = "appr_aabbccddeeff001122334455";
-        let next = next_grant_command(id, false);
-        assert!(next.contains(&format!("locus approve grant {id}")));
-        assert!(next.contains("another local advisory only"));
-        assert!(next.contains("external authority remains required"));
-        let done = next_grant_command(id, true);
-        assert!(done.contains("peer-authenticated broker"));
-        assert!(done.contains(id));
-
         let rec = ApprovalRecord {
             id: id.into(),
             tool: "vercel.deploy.prod".into(),
@@ -1122,5 +928,20 @@ mod tests {
         assert_eq!(format_grants_progress(0, 2), "0/2");
         assert_eq!(format_grants_progress(1, 2), "1/2");
         assert_eq!(format_grants_progress(2, 2), "2/2");
+    }
+
+    #[test]
+    fn escape_applescript_escapes_quotes_backslashes_and_controls() {
+        assert_eq!(escape_applescript("a\"b\\c\n\x07d", false), "a\\\"b\\\\cd");
+        assert_eq!(escape_applescript("a\"b\\c\n\x07d", true), "a\\\"b\\\\c\nd");
+    }
+
+    #[test]
+    fn invalid_approval_ids_name_locus_approve_list() {
+        let too_long = "a".repeat(129);
+        for bad in ["", "../escape", "bad.id", "bad id!", too_long.as_str()] {
+            let err = validate_approval_id(bad).unwrap_err().to_string();
+            assert!(err.contains("`locus approve list`"), "bad={bad:?}: {err}");
+        }
     }
 }

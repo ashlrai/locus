@@ -35,7 +35,17 @@ pub fn phantom_on_path() -> bool {
 /// verify, or the dashboard poll — probe failure just means "not on PATH".
 const PHANTOM_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// True when some PATH entry holds a file named `phantom`. A spawn can only
+/// succeed if this does, so the cheap stat walk lets the common "Phantom not
+/// installed" case skip the fork/exec attempt (and its reader thread) entirely.
+fn phantom_file_on_path() -> bool {
+    crate::isolation::find_on_path("phantom").is_some()
+}
+
 fn probe_phantom_version() -> bool {
+    if !phantom_file_on_path() {
+        return false;
+    }
     let mut cmd = Command::new("phantom");
     cmd.arg("--version");
     run_capture_stdout_with_deadline(cmd, PHANTOM_PROBE_TIMEOUT, "phantom --version")
@@ -202,7 +212,10 @@ fn valid_env_name(var: &str) -> bool {
 }
 
 fn invalid_ref() -> LocusError {
-    LocusError::msg("invalid credential_ref: use explicit phm:NAME or env:VAR")
+    LocusError::msg(
+        "invalid credential_ref: bindings store credential pointers, never raw tokens — \
+         use explicit `env:VAR` (supported for resolution) or `phm:NAME` (e.g. `--credential-ref env:GH_TOKEN`)",
+    )
 }
 
 /// Convert only a conservative legacy bare Phantom name. Unsafe input is never returned.
@@ -222,8 +235,12 @@ pub fn resolve(cred: &CredentialRef) -> Result<Zeroizing<String>> {
     match cred {
         CredentialRef::Phantom { .. } => Err(LocusError::PhantomCredentialIntegrationUnsupported),
         CredentialRef::Env { var } => {
-            let v = std::env::var(var)
-                .map_err(|_| LocusError::msg("credential unavailable (source=environment)"))?;
+            let v = std::env::var(var).map_err(|_| {
+                LocusError::msg(
+                    "credential unavailable (source=environment): the referenced env:VAR variable is not set — \
+                     export it in the environment before running `locus exec`, or inspect setup with `locus doctor`",
+                )
+            })?;
             Ok(Zeroizing::new(v))
         }
         CredentialRef::Test { value } => {
@@ -315,11 +332,7 @@ pub fn collect_unresolved_phm_refs(
     _phantom_on_path: bool,
 ) -> Result<Vec<CredentialResolutionIssue>> {
     let mut unresolved = Vec::new();
-    for summary in store.list_bindings()? {
-        let binding = match store.load_binding(&summary.alias) {
-            Ok(binding) => binding,
-            Err(_) => continue,
-        };
+    for binding in store.load_bindings()? {
         for provider in binding.providers {
             if matches!(
                 CredentialRef::parse(&provider.credential_ref),

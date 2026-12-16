@@ -41,14 +41,13 @@ env:
 
 jobs:
   fast:
-    name: fmt · clippy · security
+    name: fmt · clippy · installer
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -71,33 +70,19 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Installer target selection
-        run: python3 -m unittest discover -s scripts/tests -p 'test_installer_target_selection.py'
+      - name: Installer target selection and installer doc
+        run: python3 -m unittest discover -s scripts/tests -p 'test_installer*.py'
 
-      # Affected cargo test moved off macos-latest. The 15 minute job cap is the
-      # existing fast-job timeout. Scheduled cargo test p95 is 123s (n=15).
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
-
-      - name: Affected tests
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          CARGO_VERBS: test
-        run: node scripts/ci/os-cargo.mjs
-
-  # Runs beside fast so Node and Ruby setup stay off the Clippy critical path.
+  # Run affected Rust tests alongside Clippy on the existing wrapper runner.
   wrappers:
-    name: wrappers · crypto policy
+    name: wrappers · crypto policy · affected tests
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Node.js
@@ -123,6 +108,8 @@ jobs:
           # Keep generated agent indexes aligned with the current source docs.
           node apps/web/discoverability.mjs --check
           node --test scripts/check-support-links.test.mjs
+          # Offline link + anchor check over every tracked markdown file.
+          git ls-files '*.md' | xargs node scripts/check-readme-links.mjs
           # Exercise the dependency-free public-site contract in the required gate.
           node --test apps/web
           node --test scripts/install-extract.test.mjs
@@ -130,8 +117,9 @@ jobs:
           node --test scripts/install-checksum.test.mjs
           node --test scripts/install-download.test.mjs
           node --test scripts/hub-smoke-syntax.test.mjs scripts/hub-smoke-home-exit-cleanup.test.mjs
+          node --test scripts/hub-smoke-temp-failures.test.mjs
           node --test scripts/hub-smoke-err-cleanup.test.mjs
-          node --test scripts/dogfood-syntax.test.mjs
+          node --test scripts/dogfood-syntax.test.mjs scripts/dogfood-success-cleanup.test.mjs
           bash scripts/tests/dogfood-tmpdir.sh
           node --test scripts/e2e-syntax.test.mjs
           node --test scripts/e2e-home-failure.test.mjs
@@ -144,6 +132,29 @@ jobs:
           node --test scripts/ci/os-ci.test.mjs
           node scripts/check-crypto.mjs
           ruby -c integrations/homebrew/Formula/locus.rb
+
+      - name: Install Rust toolchain
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - name: Restore Rust test dependencies
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-tests
+          cache-bin: false
+          save-if: false
+
+      - name: Affected tests
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CARGO_VERBS: test
+        run: node scripts/ci/os-cargo.mjs
 
   # Tier-1 worker sandbox tests: pre-merge whenever the PR touches the sandbox,
   # locus-core, the lockfile or CI, and on every daily and dispatch run. The
@@ -198,7 +209,7 @@ jobs:
           [ "$n" -gt 0 ] || { echo "::error::no sandbox tests selected"; exit 1; }
 
   check:
-    name: fmt · clippy · test · release build
+    name: full tests · release build
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 10 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -209,56 +220,28 @@ jobs:
           fetch-depth: 0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
-          components: rustfmt, clippy
 
       - name: Install Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
 
-      - name: Install Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
-        with:
-          ruby-version: "3.3"
-
-      - name: Cache cargo
+      # The default-branch full suite warms the test dependency cache that
+      # the affected-test leg restores. Clippy keeps its own cache.
+      - name: Cache Rust test dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-tests
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest
-
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Validate distribution wrappers
-        run: |
-          node --check npm/install.js
-          node --check npm/bin/locus.js
-          node --check npm-mcp/install.js
-          node --check npm-mcp/bin/locus-mcp.js
-          node --test npm/test
-          node --test scripts/install-extract.test.mjs
-          node --test scripts/check-crypto.test.mjs
-          node --test scripts/install-checksum.test.mjs
-          node --test scripts/install-download.test.mjs
-          node --test scripts/hub-smoke-syntax.test.mjs scripts/hub-smoke-home-exit-cleanup.test.mjs
-          node --test scripts/hub-smoke-err-cleanup.test.mjs
-          node --test scripts/dogfood-syntax.test.mjs
-          node --test scripts/e2e-syntax.test.mjs
-          node --test scripts/e2e-home-failure.test.mjs
-          node --test scripts/hub-integration-syntax.test.mjs
-          node --test scripts/hub-integration-stubbed-cleanup.test.mjs
-          bash scripts/tests/hub-integration-first-mktemp.sh
-          node scripts/check-crypto.mjs
-          ruby -c integrations/homebrew/Formula/locus.rb
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
 
       # nextest: every test in its own process, parallel across binaries.
       # Doctests are not run by nextest, so they stay on cargo test --doc.
@@ -283,8 +266,6 @@ jobs:
             command -v "$tool" >/dev/null || { echo "missing e2e prerequisite: $tool" >&2; exit 1; }
           done
           node --test scripts/ci/e2e-release-gate.test.mjs
-          node --test scripts/e2e-workspace-success-cleanup.test.mjs
-          node --test scripts/e2e-workspace-selection.test.mjs
           node --test scripts/e2e-security-home-selection.test.mjs
           node --test scripts/e2e-security-workspace-selection.test.mjs
           bash scripts/e2e.test.sh

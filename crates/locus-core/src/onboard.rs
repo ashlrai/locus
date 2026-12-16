@@ -386,55 +386,6 @@ fn detect_mcp_json(cwd: &Path, out: &mut Vec<DetectedCandidate>) {
     }
 }
 
-/// Suggest a supported environment credential-ref name for a provider × account pair.
-/// Uppercase, non-alphanumeric → `_`; never includes secret material.
-pub fn suggest_credential_ref(provider: &str, account: &str) -> String {
-    let clean = |s: &str| {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-    };
-    format!("env:{}_{}", clean(provider), clean(account))
-}
-
-/// Suggest a binding alias from a candidate (lowercase, slugified).
-pub fn suggest_alias(provider: &str, account_hint: &str) -> String {
-    let slug = account_hint
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string();
-    if slug.is_empty() || slug == provider {
-        provider.to_string()
-    } else {
-        format!("{provider}-{slug}")
-    }
-}
-
-/// Scope fields worth freezing for a provider (mirrors the CLI's guided prompts).
-pub fn scope_fields_for_provider(provider: &str) -> &'static [&'static str] {
-    match provider.to_ascii_lowercase().as_str() {
-        "supabase" => &["project_ref"],
-        "vercel" => &["team_id", "project_ref"],
-        "github" => &["org", "repos"],
-        "aws" | "stripe" | "cloudflare" => &["account_id"],
-        _ => &[],
-    }
-}
-
 /// One wizard-produced binding draft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedBinding {
@@ -522,9 +473,6 @@ pub mod steps {
     pub const CREDENTIALS: &str = "credentials";
     pub const SCOPES: &str = "scopes";
     pub const WORKSPACES: &str = "workspaces";
-    pub const VERIFY: &str = "verify";
-
-    pub const ALL: &[&str] = &[DETECT, TENANTS, CREDENTIALS, SCOPES, WORKSPACES, VERIFY];
 }
 
 /// Resumable wizard state. Stored at `$LOCUS_HOME/onboard-plan.json` (mode 0600).
@@ -556,30 +504,46 @@ impl OnboardPlan {
                 ..Default::default()
             });
         }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| LocusError::msg(format!("read onboard plan {}: {e}", path.display())))?;
-        serde_json::from_str(&text).map_err(|e| LocusError::msg(format!("parse onboard plan: {e}")))
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read onboard plan {} ({e}); check its permissions, or discard it with \
+                 `locus onboard --reset`",
+                path.display()
+            ))
+        })?;
+        serde_json::from_str(&text).map_err(|e| {
+            LocusError::msg(format!(
+                "onboard plan {} is not valid JSON ({e}); it was edited or truncated: discard \
+                 it with `locus onboard --reset` and run `locus onboard` again",
+                path.display()
+            ))
+        })
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| LocusError::msg(format!("serialize onboard plan: {e}")))?;
-        std::fs::write(&path, text)
-            .map_err(|e| LocusError::msg(format!("write onboard plan: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
+        crate::fs_atomic::write_private(&path, text.as_bytes()).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot write onboard plan {} ({e}); check that `$LOCUS_HOME` is writable \
+                     (`locus doctor`), then retry",
+                path.display()
+            ))
+        })?;
         Ok(())
     }
 
     pub fn reset(home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| LocusError::msg(format!("remove onboard plan: {e}")))?;
+            std::fs::remove_file(&path).map_err(|e| {
+                LocusError::msg(format!(
+                    "cannot remove onboard plan {} ({e}); delete that file by hand, then \
+                         run `locus onboard`",
+                    path.display()
+                ))
+            })?;
         }
         Ok(())
     }
@@ -593,10 +557,6 @@ impl OnboardPlan {
             self.completed.push(step.to_string());
         }
     }
-
-    pub fn candidate_key(c: &DetectedCandidate) -> String {
-        format!("{}|{}|{}", c.source, c.provider, c.account_hint)
-    }
 }
 
 #[cfg(test)]
@@ -605,10 +565,17 @@ mod tests {
     use std::io::Write;
 
     fn tmp_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("locus-onboard-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::test_support::tmp_home("onboard", name)
+    }
+
+    #[test]
+    fn corrupt_plan_names_the_file_and_the_reset_command() {
+        let home = tmp_home("corrupt-plan");
+        let path = OnboardPlan::plan_path(&home);
+        std::fs::write(&path, "{").unwrap();
+        let err = OnboardPlan::load(&home).unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("`locus onboard --reset`"), "{err}");
     }
 
     #[test]
@@ -692,18 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn suggest_helpers() {
-        assert_eq!(
-            suggest_credential_ref("github", "acme-corp"),
-            "env:GITHUB_ACME_CORP"
-        );
-        assert_eq!(suggest_alias("github", "octocat"), "github-octocat");
-        assert_eq!(suggest_alias("aws", ""), "aws");
-        assert_eq!(scope_fields_for_provider("supabase"), &["project_ref"]);
-        assert!(scope_fields_for_provider("notion").is_empty());
-    }
-
-    #[test]
     fn planned_binding_rejects_raw_secrets() {
         let base = PlannedBinding {
             alias: "x".into(),
@@ -775,11 +730,6 @@ mod tests {
         assert!(!OnboardPlan::plan_path(&home).exists());
     }
 
-    #[test]
-    fn candidate_key_stable() {
-        let c = DetectedCandidate::new("gh", "github", "octocat", "d");
-        assert_eq!(OnboardPlan::candidate_key(&c), "gh|github|octocat");
-    }
     #[cfg(unix)]
     #[test]
     fn hung_gh_probe_returns_before_deadline_without_auth_access() {

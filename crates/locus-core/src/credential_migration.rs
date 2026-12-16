@@ -330,7 +330,7 @@ fn reconcile(
         )?;
         let _ = fs::remove_file(&paths.staged);
         let _ = fs::remove_file(&paths.backup);
-        let _ = sync_parent(&paths.parent);
+        let _ = crate::fs_atomic::sync_dir(&paths.parent);
         return Ok(result(&journal, true, recovered));
     }
 
@@ -431,7 +431,7 @@ fn reconcile(
         .map_err(|_| safe_error(alias, "migration durability pending; retry safely"))?;
     let installed = authenticate_transaction(&journal, paths)?;
     installed.file.sync_all()?;
-    sync_parent(&paths.parent)
+    crate::fs_atomic::sync_dir(&paths.parent)
         .map_err(|_| safe_error(alias, "migration durability pending; retry safely"))?;
 
     if journal.phase == JournalPhase::Intent {
@@ -482,7 +482,7 @@ fn reconcile(
 
     let _ = fs::remove_file(&paths.staged);
     let _ = fs::remove_file(&paths.backup);
-    let _ = sync_parent(&paths.parent);
+    let _ = crate::fs_atomic::sync_dir(&paths.parent);
     Ok(result(&journal, true, recovered))
 }
 
@@ -667,7 +667,7 @@ fn write_journal(path: &Path, journal: &MigrationJournal, replace: bool) -> Resu
         atomic_rename_noreplace(&temp, path)?;
     }
     authenticate_exact(path, &expected_hash, staged.identity, &journal.alias)?;
-    sync_parent(parent)?;
+    crate::fs_atomic::sync_dir(parent)?;
     Ok(())
 }
 
@@ -772,11 +772,7 @@ fn open_authenticated(path: &Path) -> Result<AuthenticatedFile> {
     if !metadata.file_type().is_file() {
         return Err(LocusError::msg("credential migration file is unsafe"));
     }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    authenticate_handle(options.open(path)?)
+    authenticate_handle(crate::fs_atomic::open_read_nofollow(path)?)
 }
 
 fn authenticate_handle(mut file: File) -> Result<AuthenticatedFile> {
@@ -891,10 +887,6 @@ fn atomic_rename_noreplace(_source: &Path, _target: &Path) -> std::io::Result<()
         std::io::ErrorKind::Unsupported,
         "atomic no-replace rename is unavailable",
     ))
-}
-
-fn sync_parent(parent: &Path) -> std::io::Result<()> {
-    File::open(parent)?.sync_all()
 }
 
 fn ensure_direct_child(parent: &Path, path: &Path) -> Result<()> {

@@ -16,6 +16,7 @@ body:
         - locus CLI (locus-cli)
         - MCP server (locus-mcp)
         - core (locus-core)
+        - provider adapter / worker
         - dashboard
         - npm wrapper / install
         - Homebrew formula
@@ -36,7 +37,7 @@ body:
       label: Steps to reproduce
       description: If you can, reproduce with a throwaway `LOCUS_HOME` in one shell, so the steps never touch your real `~/.locus`.
       placeholder: |
-        1. export LOCUS_HOME=/tmp/locus-repro
+        1. export LOCUS_HOME="$(mktemp -d)"
         2. locus quickstart
         3. eval "$(locus hook bash)"
         4. locus enter personal
@@ -66,4 +67,4 @@ body:
     id: os
     attributes:
       label: OS and architecture
-      placeholder: macOS 15 arm64 / Ubuntu 24.04 x86_64
+      placeholder: macOS 15 arm64 / Ubuntu 24.04 x86_64 / Windows 11 x64

@@ -143,11 +143,7 @@ pub struct NearMissSummary {
     pub require_approval: usize,
 }
 
-/// Whether an audit op is a "near miss" (scope freeze or require_approval block).
-pub fn is_near_miss_op(op: &str) -> bool {
-    is_scope_freeze_near_miss(op) || is_require_approval_near_miss(op)
-}
-
+/// Near miss: an audit op blocked by a scope freeze.
 pub fn is_scope_freeze_near_miss(op: &str) -> bool {
     op.contains("scope_freeze")
 }
@@ -173,15 +169,15 @@ pub fn count_near_misses(
                 continue;
             }
         }
-        if !event_in_near_miss_window(&ev.ts, cutoff) {
+        // Classify by op first: the RFC 3339 parse is the costly step and
+        // almost no event on a large log is a near miss.
+        let freeze = is_scope_freeze_near_miss(&ev.op);
+        let approval = is_require_approval_near_miss(&ev.op);
+        if !(freeze || approval) || !event_in_near_miss_window(&ev.ts, cutoff) {
             continue;
         }
-        if is_scope_freeze_near_miss(&ev.op) {
-            scope_freeze += 1;
-        }
-        if is_require_approval_near_miss(&ev.op) {
-            require_approval += 1;
-        }
+        scope_freeze += usize::from(freeze);
+        require_approval += usize::from(approval);
     }
     NearMissSummary {
         window_hours,
@@ -275,11 +271,9 @@ pub fn gather_doctor_external(
     // An invalid binding file is reported by build_doctor_report as an UNSAFE
     // `binding_invalid` finding; do not abort the diagnostic here (the MCP
     // `locus_doctor` tool reaches doctor through this helper).
-    let unresolved_phm = if store.list_bindings().is_ok() {
-        crate::credential::collect_unresolved_phm_refs(store, phantom)?
-    } else {
-        Vec::new()
-    };
+    // The scan fails only when the binding store cannot be listed.
+    let unresolved_phm =
+        crate::credential::collect_unresolved_phm_refs(store, phantom).unwrap_or_default();
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
@@ -533,8 +527,12 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
         active.as_ref().map(|s| s.binding_alias.as_str()),
     );
 
-    let audit = audit_summary(store, 5, 50)?;
-    let all_events = store.read_audit_events()?;
+    // One read + parse of the audit log feeds both the summary and the
+    // near-miss scan (the log is the largest file doctor touches). Only the
+    // `detail` is only read for the tail the low-confidence scan inspects
+    // (which also covers the 5 shown events); the rest are counted by op/ts.
+    let all_events = store.read_audit_events_light(DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN)?;
+    let audit = audit_summary(store, &all_events, 5, 50);
     let near_miss = count_near_misses(&all_events, 24, None);
     let near_miss_count = near_miss.count;
 
@@ -1057,8 +1055,12 @@ fn workspace_status(store: &Store, cwd: &Path, active_alias: Option<&str>) -> Wo
     }
 }
 
-fn audit_summary(store: &Store, last_n: usize, scan_n: usize) -> crate::Result<AuditSummary> {
-    let events = store.read_audit_events()?;
+fn audit_summary(
+    store: &Store,
+    events: &[AuditEvent],
+    last_n: usize,
+    scan_n: usize,
+) -> AuditSummary {
     let total = events.len();
     let scan_start = total.saturating_sub(scan_n);
     let scanned = &events[scan_start..];
@@ -1073,13 +1075,13 @@ fn audit_summary(store: &Store, last_n: usize, scan_n: usize) -> crate::Result<A
         }
     }
     let last: Vec<AuditEvent> = events.iter().rev().take(last_n).cloned().collect();
-    Ok(AuditSummary {
+    AuditSummary {
         path: store.audit_path().display().to_string(),
         total,
         last,
         scope_freeze,
         deny,
-    })
+    }
 }
 
 fn is_scope_freeze_op(op: &str) -> bool {
@@ -2216,6 +2218,42 @@ require_pin = true
         let report = build_doctor_report(&store, external()).unwrap();
         assert_eq!(report.audit.deny, 1);
         assert!(report.findings.iter().any(|f| f.code == "recent_deny"));
+    }
+
+    #[test]
+    fn ungrounded_claims_scan_covers_the_whole_recent_window_not_just_the_tail() {
+        // Five URL-bearing events followed by benign ones: the scan window is
+        // 50 events, so the finding must fire even though none of the last 5
+        // events carries a URL (their `detail` used to be the only one read).
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..5 {
+            store
+                .audit(
+                    "tool.call",
+                    "acme",
+                    Some(serde_json::json!({"url": format!("https://example.test/{i}")})),
+                )
+                .unwrap();
+        }
+        for _ in 0..10 {
+            store
+                .audit("tool.call", "acme", Some(serde_json::json!({"ok": true})))
+                .unwrap();
+        }
+        let report = build_doctor_report(
+            &store,
+            DoctorExternal {
+                phantom_on_path: true,
+                unresolved_phm: Vec::new(),
+                cwd: Some(dir.path().to_path_buf()),
+            },
+        )
+        .unwrap();
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.code == "ungrounded_claims"));
     }
 
     #[test]

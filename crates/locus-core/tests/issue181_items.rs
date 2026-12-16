@@ -1,6 +1,6 @@
 //! Issue #181: exercise the production writer without exposing a public or
 //! unauthenticated Store mutation API. CLI coverage checks the control gate.
-use locus_core::{binding, error, workspace, Binding, BindingBody, Policy, Store};
+use locus_core::{binding, error, fs_atomic, workspace, Binding, BindingBody, Policy, Store};
 use std::{fs, path::Path, process::Command};
 
 #[path = "../src/autopin_write.rs"]
@@ -156,4 +156,75 @@ fn item5_strips_only_git_toplevel_line_ending() {
     let (_, file) = store.autopin_suggestion_plan(&subdir).unwrap();
     assert_eq!(file, repo.canonicalize().unwrap().join(".locus.toml"));
     assert!(!file.exists(), "planning must remain read-only");
+}
+
+/// `.locus.toml` is a hand-written, usually committed file. Applying an autopin
+/// suggestion sets exactly one key: operator comments, key order and the other
+/// keys survive byte-for-byte, and re-applying the same default is a no-op.
+#[test]
+fn item6_apply_edits_only_default_binding_and_keeps_comments() {
+    let repo = tempfile::tempdir().unwrap();
+    let file = repo.path().join(".locus.toml");
+    let original = "# Workspace policy: reviewed by security, do not widen.\n\
+                    version = 1\n\
+                    require_pin = true # enforced in CI\n\
+                    default_binding = \"old\" # previous default\n\
+                    allowed_bindings = [\"acme\", \"personal\"]\n";
+    fs::write(&file, original).unwrap();
+    autopin_write::write_default_binding(&file, &binding()).unwrap();
+    let updated = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        updated,
+        original.replace("default_binding = \"old\"", "default_binding = \"acme\""),
+        "only the default_binding value may change"
+    );
+    let cfg = workspace::WorkspaceConfig::parse(&updated).unwrap();
+    assert_eq!(cfg.default_binding.as_deref(), Some("acme"));
+    assert!(cfg.require_pin);
+
+    // Idempotent: a second apply leaves the file identical.
+    autopin_write::write_default_binding(&file, &binding()).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), updated);
+
+    // A file without the key gains it; existing comments still survive.
+    let without = "# keep me\nrequire_pin = false\n";
+    fs::write(&file, without).unwrap();
+    autopin_write::write_default_binding(&file, &binding()).unwrap();
+    let added = fs::read_to_string(&file).unwrap();
+    assert!(added.starts_with(without), "{added}");
+    assert_eq!(
+        workspace::WorkspaceConfig::parse(&added)
+            .unwrap()
+            .default_binding
+            .as_deref(),
+        Some("acme")
+    );
+}
+
+/// A missing `.locus.toml` is created as a minimal, valid workspace file.
+#[test]
+fn item7_apply_creates_minimal_workspace_file() {
+    let repo = tempfile::tempdir().unwrap();
+    let file = repo.path().join(".locus.toml");
+    autopin_write::write_default_binding(&file, &binding()).unwrap();
+    let cfg = workspace::WorkspaceConfig::parse(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(cfg.default_binding.as_deref(), Some("acme"));
+    assert!(!cfg.require_pin);
+    assert_eq!(
+        fs::read_dir(repo.path()).unwrap().count(),
+        1,
+        "no temp file left"
+    );
+}
+
+/// Malformed TOML is refused without touching the file or leaving temp files.
+#[test]
+fn item8_malformed_workspace_file_is_refused_unchanged() {
+    let repo = tempfile::tempdir().unwrap();
+    let file = repo.path().join(".locus.toml");
+    let broken = "require_pin = \n[[[";
+    fs::write(&file, broken).unwrap();
+    assert!(autopin_write::write_default_binding(&file, &binding()).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    assert_eq!(fs::read_dir(repo.path()).unwrap().count(), 1);
 }

@@ -36,13 +36,13 @@ use http_session::{
 };
 use locus_core::{
     build_doctor_report, call_tool_gated, compute_safe_next, control_tools, enforce_policy,
-    find_workspace, gather_doctor_external, load_config, split_namespaced_tool, tools_for_binding,
-    validate_control_args, verify_claim, verify_session, AdapterTool, ApprovalGate, Binding,
-    Session, Store, WorkerManager, VERSION,
+    find_workspace, gather_doctor_external, load_config, locus_home, split_namespaced_tool,
+    tools_for_binding, validate_control_args, verify_claim, verify_session, AdapterTool,
+    ApprovalGate, Binding, Session, Store, WorkerManager, VERSION,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -199,7 +199,7 @@ impl AnchorScope {
 /// never secrets. Best-effort (anchor enforcement never depends on audit IO).
 fn audit_anchor_event(op: &str, alias: &str, detail: Value) {
     if let Ok(s) = store() {
-        let _ = s.audit(op, alias, Some(detail));
+        let _ = s.audit_deferred(op, alias, Some(detail));
     }
 }
 
@@ -378,7 +378,12 @@ struct RunMode {
 
 pub fn main_entry() {
     if route::is_upstream_child() {
-        eprintln!("locus-mcp: refusing recursive multiplexor launch from an upstream worker");
+        eprintln!(
+            "locus-mcp: refusing recursive multiplexor launch from an upstream worker: \
+             a provider child cannot start `locus-mcp`; remove `locus-mcp`/`locus mcp` from \
+             that binding's `[binding.providers.upstream]` command (inspect with `locus binding show <alias>`) \
+             and start the multiplexor once from your MCP client config"
+        );
         std::process::exit(1);
     }
     if let Some(result) = locus_core::run_authority_anchor_server_if_requested() {
@@ -388,9 +393,17 @@ pub fn main_entry() {
         }
         return;
     }
+    let debug = std::env::args().skip(1).any(|a| a == "--debug");
+    if debug {
+        std::env::set_var("RUST_LIB_BACKTRACE", "1");
+    }
     // MCP servers must not pollute stdout with logs (stdio mode).
     if let Err(e) = run() {
-        eprintln!("locus-mcp error: {e:#}");
+        if debug {
+            eprintln!("locus-mcp error: {e:?}");
+        } else {
+            eprintln!("locus-mcp error: {e:#}");
+        }
         std::process::exit(1);
     }
 }
@@ -473,34 +486,44 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
         match a.as_str() {
             "--peers" => {
                 if peers.is_some() {
-                    bail!("--peers may only be supplied once");
+                    bail!(
+                        "--peers may only be supplied once: pass a single manifest file with \
+                         `locus-mcp --http --multi-tenant --peers <engines.json>`"
+                    );
                 }
-                let path = args
-                    .get(i + 1)
-                    .filter(|p| !p.starts_with('-'))
-                    .context("--peers requires an engine manifest path")?;
+                let path = args.get(i + 1).filter(|p| !p.starts_with('-')).context(
+                    "--peers requires an engine manifest path: pass the file path, e.g. \
+                         `locus-mcp --http --multi-tenant --peers <engines.json>`",
+                )?;
                 peers = Some(PathBuf::from(path));
                 i += 1;
             }
             "--swarm" => {
                 if swarm.is_some() {
-                    bail!("--swarm may only be supplied once");
+                    bail!(
+                        "--swarm may only be supplied once: pass a single graph file with \
+                         `locus-mcp --http --multi-tenant --swarm <graph.json>`"
+                    );
                 }
-                let path = args
-                    .get(i + 1)
-                    .filter(|p| !p.starts_with('-'))
-                    .context("--swarm requires a graph manifest path")?;
+                let path = args.get(i + 1).filter(|p| !p.starts_with('-')).context(
+                    "--swarm requires a graph manifest path: pass the file path, e.g. \
+                         `locus-mcp --http --multi-tenant --swarm <graph.json>`",
+                )?;
                 swarm = Some(PathBuf::from(path));
                 i += 1;
             }
             "--route" => {
                 i += 1;
-                let provider = args.get(i).context("--route requires a provider name")?;
+                let provider = args.get(i).context(
+                    "--route requires a provider name: pass a bound provider, e.g. \
+                     `locus-mcp --route github` (check names with `locus binding list`)",
+                )?;
                 routes.insert(provider)?;
             }
             "--multi-tenant" => {
                 multi_tenant_flag = true;
             }
+            "--debug" => {}
             "--http" | "-H" => {
                 http_flag = true;
                 if let Some(next) = args.get(i + 1) {
@@ -527,28 +550,43 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
                 routes.insert(&other["--route=".len()..])?;
             }
             other => {
-                bail!("unknown argument: {other} (try --help)");
+                bail!(
+                    "unknown argument '{other}': not a `locus-mcp` option — \
+                     run `locus-mcp --help` to see supported flags"
+                );
             }
         }
         i += 1;
     }
 
-    let env_http = env_truthy("LOCUS_MCP_HTTP");
-    let multi_tenant = multi_tenant_flag || env_truthy("LOCUS_MCP_MULTI_TENANT");
+    let env_http = locus_core::env_truthy("LOCUS_MCP_HTTP");
+    let multi_tenant = multi_tenant_flag || locus_core::env_truthy("LOCUS_MCP_MULTI_TENANT");
     if peers.is_some() && (!multi_tenant || (!http_flag && !env_http)) {
-        bail!("--peers requires --http and --multi-tenant");
+        bail!(
+            "--peers requires --http and --multi-tenant: peer relay only runs on the multi-tenant HTTP transport — \
+             run `locus-mcp --http --multi-tenant --peers <engines.json>`"
+        );
     }
     if swarm.is_some() && (!multi_tenant || (!http_flag && !env_http)) {
-        bail!("--swarm requires --http and --multi-tenant");
+        bail!(
+            "--swarm requires --http and --multi-tenant: swarm graph routing only runs on the multi-tenant HTTP transport — \
+             run `locus-mcp --http --multi-tenant --swarm <graph.json>`"
+        );
     }
     if multi_tenant && routes.is_enabled() {
-        bail!("--route selects providers from one pinned binding and cannot be combined with --multi-tenant");
+        bail!(
+            "--route cannot be combined with --multi-tenant: --route narrows providers on a single pinned binding — \
+             drop `--route` for multi-tenant HTTP or drop `--multi-tenant` for single-pin routing"
+        );
     }
     if !http_flag && !env_http {
         if multi_tenant {
             // Fail closed: multi-tenant is meaningless without per-request
             // tenant tokens, which only the HTTP transport carries.
-            bail!("--multi-tenant requires --http (stdio has no per-request tenant token)");
+            bail!(
+                "--multi-tenant requires --http: stdio has no per-request tenant token header — \
+                 run `locus-mcp --http --multi-tenant` (mint grants with `locus mcp mint -b <alias>`)"
+            );
         }
         return Ok(RunMode {
             http_addr: None,
@@ -588,6 +626,7 @@ fn print_help() {
                                      X-Locus-Tenant-Token (mint: `locus mcp mint`)\n\
            locus-mcp --http --multi-tenant --swarm GRAPH.json   graph-node tool grants\n\
            locus-mcp --http --multi-tenant --peers ENGINES.json   local peer relay\n\
+           locus-mcp --debug         include full error chain and stack backtrace on stderr\n\
            locus-mcp --version       print the version and exit\n\n\
          HTTP endpoints:\n\
            GET  /health              unauthenticated liveness\n\
@@ -612,15 +651,6 @@ fn print_help() {
            LOCUS_WORKER_SANDBOX=1      require supported OS isolation or fail closed\n\
            LOCUS_WORKER_SANDBOX_NO_NETWORK=1  opt-in deny network (bwrap/Seatbelt)\n"
     );
-}
-
-fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            matches!(v.as_str(), "1" | "true" | "on" | "yes")
-        })
-        .unwrap_or(false)
 }
 
 fn run_stdio() -> Result<()> {
@@ -850,31 +880,60 @@ fn session_error_body(err: &HttpSessionError) -> (u16, Value) {
     }
 }
 
+/// Bind/auth refusals for HTTP mode, checked before any socket opens.
+/// Returns the trimmed shared token. `0.0.0.0` and every other non-loopback
+/// address take the same refusal; the token value never appears in an error.
+fn http_preflight(addr: SocketAddr, allow_remote: bool, raw_token: &str) -> Result<String> {
+    if !locus_core::loopback::is_exact_loopback_ip(addr.ip()) && !allow_remote {
+        bail!(
+            "refusing non-loopback bind {addr}: HTTP mode listens on loopback only by default; \
+             use `locus-mcp --http 127.0.0.1:{port}`, or opt in with \
+             `LOCUS_MCP_HTTP_ALLOW_REMOTE=1` if you have a firewall or TLS proxy in front",
+            port = addr.port()
+        );
+    }
+    let token = raw_token.trim();
+    if token.is_empty() {
+        bail!(
+            "LOCUS_MCP_HTTP_TOKEN is not set: HTTP mode refuses to start without a shared \
+             secret; run `export LOCUS_MCP_HTTP_TOKEN=\"$(openssl rand -hex 32)\"` and \
+             retry, then send it as `Authorization: Bearer <token>`"
+        );
+    }
+    Ok(token.to_string())
+}
+
+fn format_http_bind_error(addr: SocketAddr, err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::AddrInUse => format!(
+            "cannot bind HTTP MCP server on {addr}: port {} is already in use by another process — \
+             stop the existing listener or pick another address with `locus-mcp --http 127.0.0.1:<port>`",
+            addr.port()
+        ),
+        io::ErrorKind::PermissionDenied => format!(
+            "cannot bind HTTP MCP server on {addr}: permission denied binding port {} — \
+             pick an unprivileged port (>= 1024), e.g. `locus-mcp --http {DEFAULT_HTTP_ADDR}`",
+            addr.port()
+        ),
+        _ => format!(
+            "cannot bind HTTP MCP server on {addr}: {err} — \
+             pick another address with `locus-mcp --http 127.0.0.1:<port>`"
+        ),
+    }
+}
+
 fn run_http(addr: SocketAddr) -> Result<()> {
     if peers::enabled() {
         peers::validate_bind(addr)?;
     }
-    if !locus_core::loopback::is_exact_loopback_ip(addr.ip())
-        && !env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
-    {
-        bail!(
-            "refusing non-loopback bind {addr} — use 127.0.0.1 or [::1], or set LOCUS_MCP_HTTP_ALLOW_REMOTE=1"
-        );
-    }
-    // Prefer explicit loopback default even if caller passed IPv6 localhost only via env.
-    if matches!(addr.ip(), IpAddr::V4(ip) if ip == Ipv4Addr::UNSPECIFIED)
-        && !env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
-    {
-        bail!("refusing 0.0.0.0 bind without LOCUS_MCP_HTTP_ALLOW_REMOTE=1");
-    }
+    let token = http_preflight(
+        addr,
+        locus_core::env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE"),
+        &std::env::var("LOCUS_MCP_HTTP_TOKEN").unwrap_or_default(),
+    )?;
 
-    let token = std::env::var("LOCUS_MCP_HTTP_TOKEN").unwrap_or_default();
-    let token = token.trim().to_string();
-    if token.is_empty() {
-        bail!("LOCUS_MCP_HTTP_TOKEN is required for HTTP mode (set a non-empty shared secret)");
-    }
-
-    let listener = TcpListener::bind(addr).with_context(|| format!("bind {addr}"))?;
+    let listener = TcpListener::bind(addr)
+        .map_err(|err| anyhow::anyhow!("{}", format_http_bind_error(addr, &err)))?;
     eprintln!(
         "locus-mcp: HTTP listening on http://{addr}  (GET|POST|DELETE /mcp, GET /mcp/sse, GET /health)  token auth + Mcp-Session-Id"
     );
@@ -1211,7 +1270,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
         // clients always carry the header).
         if session_id.is_none()
             && rpc_method == Some("tools/call")
-            && env_truthy("LOCUS_MCP_HTTP_REQUIRE_SESSION")
+            && locus_core::env_truthy("LOCUS_MCP_HTTP_REQUIRE_SESSION")
         {
             let tool = msg
                 .get("params")
@@ -1310,7 +1369,7 @@ fn verify_session_tenant(id: &str, t: &TenantCtx) -> Option<(u16, Value)> {
         Some(rec) if rec.grant_id == t.grant_id => None,
         _ => {
             if let Ok(s) = store() {
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.tenant_mismatch",
                     &t.binding_alias,
                     Some(json!({
@@ -1366,7 +1425,7 @@ fn mint_tenant_http_session(t: &TenantCtx) -> std::result::Result<String, (u16, 
     match minted {
         Ok(id) => {
             if let Ok(s) = store() {
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.tenant_session_bound",
                     &t.binding_alias,
                     Some(json!({
@@ -1443,7 +1502,7 @@ fn sweep_dead_grant_sessions(grant_id: &str) {
         }
     }
     if let Ok(s) = store() {
-        let _ = s.audit(
+        let _ = s.audit_deferred(
             "mcp.grant_expired_swept",
             removed
                 .first()
@@ -1741,7 +1800,7 @@ fn http_token_ok(headers: &[(String, String)], expected: &str) -> bool {
     for (k, v) in headers {
         let k = k.to_ascii_lowercase();
         if (k == "x-locus-token" || k == "x-locus-mcp-token")
-            && constant_time_eq(v.trim(), expected)
+            && locus_core::constant_time_eq(v.trim().as_bytes(), expected.as_bytes())
         {
             return true;
         }
@@ -1751,24 +1810,13 @@ fn http_token_ok(headers: &[(String, String)], expected: &str) -> bool {
                 .strip_prefix("Bearer ")
                 .or_else(|| v.strip_prefix("bearer "))
             {
-                if constant_time_eq(rest.trim(), expected) {
+                if locus_core::constant_time_eq(rest.trim().as_bytes(), expected.as_bytes()) {
                     return true;
                 }
             }
         }
     }
     false
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn sse_multi_threshold() -> usize {
@@ -1819,8 +1867,7 @@ fn query_flag(query: &str, name: &str) -> bool {
         }
         if let Some((k, v)) = part.split_once('=') {
             if k == name {
-                let v = v.trim().to_ascii_lowercase();
-                return matches!(v.as_str(), "1" | "true" | "yes" | "on");
+                return locus_core::config::parse_env_bool(v) == Some(true);
             }
         }
     }
@@ -2661,7 +2708,23 @@ fn handle_initialize(params: &Value, scope: &RequestScope) -> Value {
 }
 
 fn store() -> Result<Store> {
-    Store::open_default().context("open locus store")
+    // `Store::open` re-pays canonicalize + private-home checks + nine
+    // directory probes + a seal-key read on every call, and handlers call
+    // this per RPC — some paths more than once. One process serves one
+    // home, so cache the opened store keyed by the resolved LOCUS_HOME; a
+    // changed home (test envs) re-opens. The store holds no pin state —
+    // sessions, pins and grants are still read from disk per request.
+    static STORE: Mutex<Option<(PathBuf, Store)>> = Mutex::new(None);
+    let home = locus_home().context("open locus store")?;
+    let mut guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_home, cached)) = guard.as_ref() {
+        if *cached_home == home {
+            return Ok(cached.clone());
+        }
+    }
+    let opened = Store::open(home.clone()).context("open locus store")?;
+    *guard = Some((home, opened.clone()));
+    Ok(opened)
 }
 
 /// Agent rules for a tenant session — identity comes from the grant only.
@@ -2696,7 +2759,7 @@ fn tenant_agent_instructions(t: &TenantCtx) -> String {
 }
 
 /// Active pin plus resolved bindings (alias, Binding) for exclusive or namespaced mode.
-type ActiveBindings = (Session, Vec<(String, Binding)>);
+type ActiveBindings = locus_core::PinnedBindings;
 
 /// Re-verify a tenant's grant + backing session on EVERY identity read so a
 /// `locus mcp revoke` propagates within one in-flight call. Fail closed with
@@ -2785,6 +2848,28 @@ fn scope_drift(s: &Store, scope: &RequestScope) -> locus_core::Result<locus_core
     }
 }
 
+/// [`scope_drift`] plus, when the scope is healthy (`drift.ok`), the session
+/// and bindings that drift check just accepted: exactly what
+/// [`resolve_scope_session`] would load next, without a second pin read,
+/// broker round trip and binding parse in the same request. Only these
+/// checked bindings may supply the provider catalog or authorize dispatch.
+fn scope_drift_checked(
+    s: &Store,
+    scope: &RequestScope,
+) -> locus_core::Result<(locus_core::RuntimeDrift, Option<ActiveBindings>)> {
+    let resolved = match &scope.tenant {
+        None => s.resolve_active_session()?,
+        Some(t) => match tenant_grant_recheck(s, t) {
+            Ok(resolved) => Some(resolved),
+            Err(issue) => return Ok((tenant_dead_drift(&issue), None)),
+        },
+    };
+    match resolved {
+        Some(resolved) => s.check_drift_and_freeze_checked(&resolved),
+        None => Ok((locus_core::RuntimeDrift::unpinned(), None)),
+    }
+}
+
 /// Scope-aware whoami: tenant `None` → [`Store::whoami`]; tenant `Some` →
 /// the grant session's identity only.
 fn scope_whoami(s: &Store, scope: &RequestScope) -> locus_core::Result<locus_core::Whoami> {
@@ -2794,6 +2879,46 @@ fn scope_whoami(s: &Store, scope: &RequestScope) -> locus_core::Result<locus_cor
             let resolved = tenant_grant_recheck(s, t).map_err(locus_core::LocusError::msg)?;
             s.whoami_for(&resolved)
         }
+    }
+}
+
+/// [`Store::whoami`] for a session + bindings the request's drift check
+/// already proved (`checked`): skips the session re-read, seal verify,
+/// broker round trip and binding parse. When the pin is not `checked`
+/// (unhealthy / unpinned) a fresh [`scope_whoami`] keeps the error surface
+/// identical to running it directly.
+fn checked_whoami(
+    s: &Store,
+    scope: &RequestScope,
+    checked: Option<&ActiveBindings>,
+) -> locus_core::Result<locus_core::Whoami> {
+    match checked.and_then(|(session, bindings)| primary_binding(bindings).map(|b| (session, b))) {
+        Some((session, binding)) => Store::whoami_from_parts(session.clone(), binding),
+        None => scope_whoami(s, scope),
+    }
+}
+
+/// Lazily shared `whoami` for a `call_control` request — computed at most
+/// once, from the request's checked pin when available.
+fn shared_whoami<'a>(
+    s: &Store,
+    scope: &RequestScope,
+    checked: &Option<ActiveBindings>,
+    cache: &'a mut Option<locus_core::Result<locus_core::Whoami>>,
+) -> &'a locus_core::Result<locus_core::Whoami> {
+    cache.get_or_insert_with(|| checked_whoami(s, scope, checked.as_ref()))
+}
+
+/// The request's shared drift heartbeat when the preflight produced one;
+/// otherwise `scope_drift` now, so an error still surfaces as before.
+fn take_drift(
+    s: &Store,
+    scope: &RequestScope,
+    cache: &mut Option<locus_core::RuntimeDrift>,
+) -> locus_core::Result<locus_core::RuntimeDrift> {
+    match cache.take() {
+        Some(drift) => Ok(drift),
+        None => scope_drift(s, scope),
     }
 }
 
@@ -2852,14 +2977,8 @@ fn cwd() -> PathBuf {
 ///
 /// Disabled when `LOCUS_MCP_AUTO_PIN=0|false|off`.
 fn mcp_auto_pin_policy_enabled(home: &Path) -> locus_core::Result<bool> {
-    if let Ok(v) = std::env::var("LOCUS_MCP_AUTO_PIN") {
-        let v = v.trim().to_ascii_lowercase();
-        if matches!(v.as_str(), "0" | "false" | "off" | "no") {
-            return Ok(false);
-        }
-        if matches!(v.as_str(), "1" | "true" | "on" | "yes") {
-            return Ok(true);
-        }
+    if let Some(enabled) = locus_core::env_bool("LOCUS_MCP_AUTO_PIN") {
+        return Ok(enabled);
     }
 
     if env_truthy_cwd("LOCUS_AUTO_PIN") {
@@ -2976,7 +3095,7 @@ fn maybe_mcp_auto_pin() -> Option<String> {
             // Unreachable today: pin_auto_delegated always refuses. Kept so a
             // future operator-delegation design slots in with the audit trail
             // already wired.
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "session.auto_pin",
                 &session.binding_alias,
                 Some(json!({
@@ -2998,7 +3117,7 @@ fn maybe_mcp_auto_pin() -> Option<String> {
             // Honest fail-closed: leave unpinned, audit the refusal, and point
             // agents at control tools + locus_request_pin.
             let advisory_alias = advisory.as_ref().map(|t| t.alias.as_str());
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "session.auto_pin_denied",
                 advisory_alias.unwrap_or("-"),
                 Some(json!({
@@ -3376,6 +3495,9 @@ fn build_locus_context_prompt(scope: &RequestScope) -> String {
 
 // ─── Tools list / call ──────────────────────────────────────────────────────
 
+/// What to do when a provider worker cannot start or a call into it fails.
+const WORKER_FAILED_HINT: &str = "The provider worker is not usable. Human: run `locus doctor` for the cause, check the binding's upstream with `locus upstream list`, and retry; the pin itself is unaffected.";
+
 /// Error body for `locus_whoami`. A server launched without an executor
 /// capability (the plain client entry) cannot observe the pin at all; it must
 /// not claim `pinned: false` or tell the human to re-pin, which never helps.
@@ -3560,7 +3682,8 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
 
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;
     // Heartbeat on every tools/list: freeze session if binding material drifted.
-    let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    let (drift, checked) =
+        scope_drift_checked(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
 
     // Control tools always. `locus_providers` when a pin exists (even frozen).
     let mut tools: Vec<AdapterTool> = control_tools(drift.pinned);
@@ -3588,8 +3711,7 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
         return Ok(tools_list_payload(tools, pin_alias.as_deref()));
     }
 
-    let pinned = resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
-    if let Some((ref session, ref bindings)) = pinned {
+    if let Some((ref session, ref bindings)) = checked {
         // Belt + suspenders: frozen session never lists provider tools.
         if session.is_frozen() {
             return Ok(tools_list_payload(
@@ -3769,8 +3891,10 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
     // Provider tools require a healthy pin
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;
 
-    // Continuous drift check — freezes session if binding file mutated.
-    let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    // Continuous drift check — freezes session if binding file mutated. A
+    // healthy check also yields the session and bindings it accepted.
+    let (drift, checked) =
+        scope_drift_checked(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
 
     // Tenant grant death (revoked / expired / swept) outranks every other
     // refusal — never a silent identity fallback.
@@ -3880,11 +4004,10 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
         ));
     }
 
-    let pinned = resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
-    let Some((session, bindings)) = pinned else {
+    let Some((session, bindings)) = checked else {
         let mut body = json!({
-            "error": "not_pinned",
-            "hint": "Human must run: locus pin <alias>. Agents: call locus_request_pin or locus_enter_hint."
+            "error": "runtime_unhealthy",
+            "hint": "The drift check did not return the pinned bindings. Run `locus verify session --json`."
         });
         attach_anchor_context(&mut body, session_anchor.as_ref());
         return Ok(tool_text(body, true));
@@ -3953,6 +4076,11 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                             "error": "namespace_not_in_session",
                             "alias": alias,
                             "tool": name,
+                            "namespaces": session.all_aliases(),
+                            "hint": format!(
+                                "`{alias}` is not pinned in this session. Call a tool under one of the pinned aliases, or ask the human to run `locus enter {alias}` (pinned: {}).",
+                                session.all_aliases().join(", ")
+                            ),
                         }),
                         true,
                     ));
@@ -3981,14 +4109,15 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
     // approval records, credentials, adapters, or workers can have effects.
     if let Err(error) = routes().validate(&session, &bindings) {
         return Ok(tool_text(
-            json!({"error": "invalid_route", "detail": error.to_string()}),
+            json!({"error": "invalid_route", "detail": error.to_string(),
+                "hint": "The --route selection does not match the pinned binding. Relaunch locus-mcp with a provider the binding lists (`locus binding show <alias>`), or run `locus mcp --supervised` without --route."}),
             true,
         ));
     }
     if !routes().allows_tool(tool_name) {
         return Ok(tool_text(
             json!({"error": "route_not_enabled", "tool": name,
-                "hint": "This provider is not selected by the server's launch configuration."}),
+                "hint": "This provider is not selected by the server's launch configuration. Human: relaunch locus-mcp with `--route <provider>` (see `locus topic mcp`), or call a tool of a routed provider."}),
             true,
         ));
     }
@@ -4065,7 +4194,8 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                 };
                 if let Err(error) = route::check_upstream(binding, provider) {
                     return Ok(tool_text(
-                        json!({"error": "worker_ensure_failed", "detail": error.to_string(), "tool": name}),
+                        json!({"error": "worker_ensure_failed", "detail": error.to_string(), "tool": name,
+                            "hint": WORKER_FAILED_HINT}),
                         true,
                     ));
                 }
@@ -4078,6 +4208,7 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                             "error": "worker_ensure_failed",
                             "detail": e.to_string(),
                             "tool": name,
+                            "hint": WORKER_FAILED_HINT,
                         }),
                         true,
                     ));
@@ -4100,7 +4231,7 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                         Ok(tool_text(r.content, !r.ok))
                     }
                     Err(e) => Ok(tool_text(
-                        json!({ "error": e.to_string(), "tool": name }),
+                        json!({ "error": e.to_string(), "tool": name, "hint": WORKER_FAILED_HINT }),
                         true,
                     )),
                 }
@@ -4133,14 +4264,14 @@ fn audit_tool_call(
             detail["http_session_id"] = json!(id);
         }
     }
-    let _ = s.audit("mcp.tools_call", alias, Some(detail));
+    let _ = s.audit_deferred("mcp.tools_call", alias, Some(detail));
 }
 
 fn audit_tool_block(s: &Store, alias: &str, tool: &str, content: &Value) {
     // Never log raw tool args — digests + meta only (secrets stay out of audit).
     if let Some(err) = content.get("error").and_then(|v| v.as_str()) {
         if err == "requires_approval" {
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.require_approval",
                 alias,
                 Some(json!({
@@ -4170,7 +4301,7 @@ fn scope_or_err(
     let msg = e.to_string();
     if msg.contains("scope freeze") {
         // Digest only — raw args may contain secrets or PII
-        let _ = s.audit(
+        let _ = s.audit_deferred(
             "mcp.scope_freeze",
             alias,
             Some(json!({
@@ -4201,8 +4332,15 @@ fn call_control(
         ));
     }
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;
-    // Heartbeat: detect drift and freeze when identity control tools are polled.
-    if matches!(
+    // One pin verification per request: the heartbeat below (detect drift and
+    // freeze when identity control tools are polled) also hands back, on a
+    // healthy pin, the exact session + bindings the whoami / anchor
+    // observation / status bodies would each re-resolve, re-seal,
+    // re-validate and re-parse — up to four independent pin passes per
+    // anchored `locus_whoami`. `drift` and `who` stay lazily-shared so arms
+    // that need a verdict reuse it and the rest never pay for it; anything
+    // the checked pin can't prove falls back to the call the arm made before.
+    let preflight = matches!(
         name,
         "locus_whoami"
             | "locus_status"
@@ -4210,8 +4348,15 @@ fn call_control(
             | "locus_heartbeat"
             | "locus_safe_next"
             | "locus_verify_session"
-    ) {
-        let _ = scope_drift(&s, scope);
+    );
+    let mut drift: Option<locus_core::RuntimeDrift> = None;
+    let mut checked: Option<ActiveBindings> = None;
+    let mut who: Option<locus_core::Result<locus_core::Whoami>> = None;
+    if preflight {
+        if let Ok((d, c)) = scope_drift_checked(&s, scope) {
+            drift = Some(d);
+            checked = c;
+        }
     }
     // Additive `mcp_anchor` block for identity-reporting control tools —
     // omitted entirely when this MCP session has no anchor (keeps unpinned
@@ -4225,9 +4370,12 @@ fn call_control(
             | "locus_verify_session"
     ) {
         scope.anchor.get().map(|a| {
-            let who = scope_whoami(&s, scope).ok();
-            let current = scope_identity_observation(&s, scope);
-            mcp_anchor_report(&a, who.as_ref(), current.as_ref())
+            let who = shared_whoami(&s, scope, &checked, &mut who).as_ref().ok();
+            let current = checked
+                .as_ref()
+                .map(|(session, bindings)| anchor::observation(session, bindings))
+                .or_else(|| scope_identity_observation(&s, scope));
+            mcp_anchor_report(&a, who, current.as_ref())
         })
     } else {
         None
@@ -4255,7 +4403,8 @@ fn call_control(
             if let Some(t) = &scope.tenant {
                 // Tenant-scoped: derived from this grant's drift only — never
                 // the operator store's global safe_next.
-                let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+                let drift = take_drift(&s, scope, &mut drift)
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?;
                 let dead = drift
                     .issues
                     .iter()
@@ -4305,8 +4454,9 @@ fn call_control(
                 body["command"] = json!(format!("locus enter {anchored_alias}"));
                 is_err = true;
             } else if next.action != "re_pin" {
-                if let Some(issues) = scope_drift(&s, scope)
-                    .ok()
+                if let Some(issues) = drift
+                    .take()
+                    .or_else(|| scope_drift(&s, scope).ok())
                     .map(|d| d.issues)
                     .filter(|issues| !next.ready && has_executor_authority_issue(issues))
                 {
@@ -4323,7 +4473,7 @@ fn call_control(
             // Informational: isError only when not ready so agents notice the gate.
             Ok(tool_text(body, is_err))
         }
-        "locus_whoami" => match scope_whoami(&s, scope) {
+        "locus_whoami" => match shared_whoami(&s, scope, &checked, &mut who) {
             Ok(w) => {
                 let mut body = serde_json::to_value(w).unwrap_or(json!({}));
                 if let Some(t) = &scope.tenant {
@@ -4331,11 +4481,12 @@ fn call_control(
                 }
                 Ok(tool_text(attach_report(body), false))
             }
-            Err(e) => Ok(tool_text(attach_report(whoami_error_body(&e)), true)),
+            Err(e) => Ok(tool_text(attach_report(whoami_error_body(e)), true)),
         },
         "locus_status" => {
             if let Some(t) = &scope.tenant {
-                let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+                let drift = take_drift(&s, scope, &mut drift)
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?;
                 let body = attach_report(json!({
                     "pinned": drift.pinned,
                     "scope": "tenant",
@@ -4350,23 +4501,33 @@ fn call_control(
                 }));
                 return Ok(tool_text(body, false));
             }
-            let active = s
-                .active_session()
-                .map_err(|e| rpc_error(-32000, e.to_string()))?;
+            let active = match &checked {
+                Some((session, _)) => Some(session.clone()),
+                None => s
+                    .active_session()
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?,
+            };
             match active {
                 None => Ok(tool_text(
                     attach_report(json!({ "pinned": false, "status": "unpinned" })),
                     false,
                 )),
                 Some(session) => {
-                    let key = s.seal_key().map_err(|e| rpc_error(-32000, e.to_string()))?;
-                    let seal_ok = session.verify_seal(&key).is_ok();
+                    // A checked pin already proved the seal inside the drift
+                    // check; only the fallback path pays for `seal_key` again.
+                    let seal_ok = if checked.is_some() {
+                        true
+                    } else {
+                        let key = s.seal_key().map_err(|e| rpc_error(-32000, e.to_string()))?;
+                        session.verify_seal(&key).is_ok()
+                    };
                     // The HMAC seal alone does not make a pin usable: its
                     // authority anchor (broker) may be retired or unobservable
                     // from this process. Report the same runtime verdict the
                     // provider gate uses so `pinned: true, seal_ok: true`
                     // never reads as "ready" when every provider call refuses.
-                    let drift = scope_drift(&s, scope).ok();
+                    // Reuse the preflight's verdict when it produced one.
+                    let drift = drift.take().or_else(|| scope_drift(&s, scope).ok());
                     let ok = drift.as_ref().is_some_and(|d| d.ok);
                     let issues = drift.as_ref().map(|d| d.issues.clone()).unwrap_or_default();
                     let hint = if ok {
@@ -4400,7 +4561,8 @@ fn call_control(
         }
         "locus_heartbeat" => {
             // Doctor-lite: full RuntimeDrift + operator hint. Never secrets.
-            let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+            let drift =
+                take_drift(&s, scope, &mut drift).map_err(|e| rpc_error(-32000, e.to_string()))?;
             let hint = if drift.ok {
                 None
             } else if !drift.pinned {
@@ -4454,7 +4616,7 @@ fn call_control(
             };
             let exists = alias.map(|a| s.load_binding(a).is_ok());
             if let Some(a) = alias {
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.enter_hint",
                     a,
                     Some(json!({ "binding_exists": exists })),
@@ -4499,7 +4661,7 @@ fn call_control(
         }
         "locus_request_pin" if scope.tenant.is_some() => {
             let t = scope.tenant.as_ref().expect("guarded");
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.request_pin",
                 &t.binding_alias,
                 Some(json!({ "refused": "tenant_fixed_by_grant", "grant_id": t.grant_id })),
@@ -4530,7 +4692,7 @@ fn call_control(
             }
             // Verify binding exists
             let exists = s.load_binding(alias).is_ok();
-            let _ = s.audit("mcp.request_pin", alias, Some(json!({ "exists": exists })));
+            let _ = s.audit_deferred("mcp.request_pin", alias, Some(json!({ "exists": exists })));
             if !exists {
                 // Audited above for forensics, but there is nothing to pin:
                 // no request is pending and no `locus enter` would succeed.
@@ -4559,11 +4721,11 @@ fn call_control(
                 false,
             ))
         }
-        "locus_providers" => match scope_whoami(&s, scope) {
-            Ok(w) => Ok(tool_text(json!({ "providers": w.providers }), false)),
+        "locus_providers" => match shared_whoami(&s, scope, &checked, &mut who) {
+            Ok(w) => Ok(tool_text(json!({ "providers": &w.providers }), false)),
             // Same body as locus_whoami so an unobservable pin names the
             // supervised launch instead of a bare error string.
-            Err(e) => Ok(tool_text(whoami_error_body(&e), true)),
+            Err(e) => Ok(tool_text(whoami_error_body(e), true)),
         },
         "locus_verify_claim" => {
             let text = args
@@ -4574,7 +4736,10 @@ fn call_control(
                 .filter(|t| !t.is_empty());
             let Some(text) = text else {
                 return Ok(tool_text(
-                    json!({ "error": "text (or claim) required — free-text assertion to score" }),
+                    json!({
+                        "error": "text (or claim) required — free-text assertion to score",
+                        "hint": "pass {\"text\": \"<the claim to score>\"}",
+                    }),
                     true,
                 ));
             };
@@ -4584,7 +4749,7 @@ fn call_control(
                 .as_ref()
                 .map(|w| w.binding_alias.as_str())
                 .unwrap_or("-");
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.verify_claim",
                 binding,
                 Some(json!({
@@ -4606,8 +4771,9 @@ fn call_control(
                 // Tenant-scoped pack: this grant's drift + whoami only. The
                 // full operator pack (global doctor / global pin) must never
                 // reach a tenant session.
-                let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
-                let who = scope_whoami(&s, scope).ok();
+                let drift = take_drift(&s, scope, &mut drift)
+                    .map_err(|e| rpc_error(-32000, e.to_string()))?;
+                let who = shared_whoami(&s, scope, &checked, &mut who).as_ref().ok();
                 let session_ok = drift.ok && who.is_some();
                 let body = attach_report(json!({
                     "scope": "tenant",
@@ -4623,7 +4789,7 @@ fn call_control(
                         },
                     },
                 }));
-                let _ = s.audit(
+                let _ = s.audit_deferred(
                     "mcp.verify_session",
                     &t.binding_alias,
                     Some(json!({
@@ -4645,7 +4811,7 @@ fn call_control(
                 .as_ref()
                 .map(|w| w.binding_alias.as_str())
                 .unwrap_or("-");
-            let _ = s.audit(
+            let _ = s.audit_deferred(
                 "mcp.verify_session",
                 binding,
                 Some(json!({
@@ -4677,7 +4843,10 @@ fn call_control(
             Ok(tool_text(body, false))
         }
         other => Ok(tool_text(
-            json!({ "error": format!("unknown control tool: {other}") }),
+            json!({
+                "error": format!("unknown control tool: {other}"),
+                "hint": "Call tools/list for the available tools; provider tools need a pin (`locus enter <alias>`, then `locus mcp --supervised`).",
+            }),
             true,
         )),
     }
@@ -4925,6 +5094,17 @@ mod stdio_framing_tests {
             !err.to_string().contains("exceeds max"),
             "cap must not fire at exactly the limit: {err}"
         );
+    }
+
+    #[test]
+    fn query_flag_uses_the_shared_boolean_tokens() {
+        assert!(query_flag("once", "once"));
+        assert!(query_flag("a=1&once= YES ", "once"));
+        assert!(query_flag("once=On", "once"));
+        assert!(!query_flag("once=0", "once"));
+        assert!(!query_flag("once=maybe", "once"));
+        assert!(!query_flag("onceish=1", "once"));
+        assert!(!query_flag("", "once"));
     }
 
     #[test]
@@ -5305,8 +5485,7 @@ mod catalog_shaping_tests {
     }
 
     fn session(mode: SessionMode) -> Session {
-        let namespaced = mode == SessionMode::Namespaced;
-        let s = Session::new(
+        let mut s = Session::new(
             "bnd_cmp",
             "cmp",
             "cmp-co",
@@ -5316,13 +5495,13 @@ mod catalog_shaping_tests {
             ChronoDuration::hours(1),
             "/tmp/unused-worker-home".into(),
             &SealKey::generate(),
-        )
-        .with_mode(mode);
-        if namespaced {
-            s.with_namespaces(vec!["other".into()], vec!["fp".into()])
-        } else {
-            s
+        );
+        if mode == SessionMode::Namespaced {
+            s.namespaces = vec!["other".into()];
+            s.namespace_fps = vec!["fp".into()];
         }
+        s.mode = mode;
+        s
     }
 
     #[test]
@@ -5461,5 +5640,30 @@ mod lifecycle_hint_tests {
         assert!(unobservable.contains("Pin not observable"));
         let unpinned = unpinned_instruction_line(&locus_core::LocusError::NotPinned);
         assert!(unpinned.contains("Currently unpinned"));
+    }
+}
+
+#[cfg(test)]
+mod http_preflight_tests {
+    use super::http_preflight;
+
+    #[test]
+    fn http_refusals_name_the_exact_fix_and_never_echo_the_token() {
+        for addr in ["0.0.0.0:8742", "192.0.2.7:8742"] {
+            let err = http_preflight(addr.parse().unwrap(), false, "t")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("`locus-mcp --http 127.0.0.1:8742`"), "{err}");
+            assert!(err.contains("`LOCUS_MCP_HTTP_ALLOW_REMOTE=1`"), "{err}");
+        }
+        assert!(http_preflight("0.0.0.0:1".parse().unwrap(), true, "t").is_ok());
+        let err = http_preflight("127.0.0.1:1".parse().unwrap(), false, "   ")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("export LOCUS_MCP_HTTP_TOKEN="), "{err}");
+        assert_eq!(
+            http_preflight("[::1]:1".parse().unwrap(), false, " sekrit-value ").unwrap(),
+            "sekrit-value"
+        );
     }
 }

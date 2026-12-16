@@ -69,13 +69,13 @@ Early design docs ([DESIGN.md](./DESIGN.md), [PLAN.md](./PLAN.md)) use the coden
 
 ## Build / test / lint
 
-One-command setup (safe to run again, no prompts): `node scripts/setup.mjs`. On macOS and Linux, `bash scripts/setup.sh` installs Node 20 first when it is missing. On Windows, `powershell -File scripts/setup.ps1` does the same. The setup installs Rust when it is missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Before pushing, `node scripts/fast-check.mjs` is the cross-platform merge gate (`bash scripts/fast-check.sh` on macOS and Linux). Details: [CONTRIBUTING.md](./CONTRIBUTING.md#start-here).
+One-command setup (safe to run again, no prompts): `node scripts/setup.mjs`. On macOS and Linux, `bash scripts/setup.sh` installs Node 20 first when it is missing. On Windows, `powershell -File scripts/setup.ps1` does the same. The setup installs Rust when it is missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Before pushing, `node scripts/fast-check.mjs` is the cross-platform merge gate (fmt, clippy, and affected tests; `bash scripts/fast-check.sh` on macOS and Linux skips `cargo test` unless `LOCUS_FAST_CHECK_TESTS=1`). Details: [CONTRIBUTING.md](./CONTRIBUTING.md#start-here).
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
 
 cargo build --workspace
-cargo build --release -p locus-cli -p locus-mcp
+cargo build --release -p locus-cli   # builds both ./target/release/locus and ./target/release/locus-mcp
 cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -92,8 +92,8 @@ cargo install --locked --path crates/locus-cli
 ```
 
 Before pushing, run the local merge gate: `git fetch origin && node scripts/fast-check.mjs`
-(`bash scripts/fast-check.sh` is the same gate on macOS and Linux).
-(fmt, then clippy `-D warnings` and tests for the crates changed relative to `origin/main`).
+(fmt, then clippy `-D warnings` and tests for the crates changed relative to `origin/main`;
+`bash scripts/fast-check.sh` on macOS and Linux skips `cargo test` unless `LOCUS_FAST_CHECK_TESTS=1`).
 The required PR check, CI Gate (`.github/workflows/ci.yml`), runs fmt, clippy, wrapper,
 discoverability and crypto checks, path-selected sandbox tests and diff secret scans;
 the full test suite, release build and MSRV run on the daily schedule and on dispatch.
@@ -120,7 +120,7 @@ locus init --with-samples
 eval "$(locus hook bash)"        # control commands need LOCUS_CONTROL_CAPABILITY
 locus pin personal
 locus whoami
-locus exec -- env | grep LOCUS_
+locus exec --expect personal --no-resolve -- echo ok
 ```
 
 ## Layout

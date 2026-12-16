@@ -106,7 +106,13 @@ pub fn charge(
         }
     } else {
         serde_json::from_str(&raw).map_err(|e| {
-            LocusError::msg(format!("budget state for {session_id} is unreadable: {e}"))
+            // Fail closed: a corrupt counter must not read as "no actions yet".
+            LocusError::msg(format!(
+                "budget state for {session_id} is unreadable ({e}) at {}: it was edited or \
+                 truncated, so the action budget fails closed; start a fresh session (and \
+                 budget) with `locus leave` then `locus enter <alias>`",
+                path.display()
+            ))
         })?
     };
 
@@ -198,6 +204,21 @@ mod tests {
             );
         }
         assert!(!dir.path().join("budgets").exists());
+    }
+
+    #[test]
+    fn corrupt_state_fails_closed_and_names_file_and_fix() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("budgets")).unwrap();
+        let path = dir.path().join("budgets").join("ses_bad.json");
+        fs::write(&path, "{ not json").unwrap();
+        let err = charge(&store, &cfg(Some(5), None), "ses_bad", Utc::now())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("fails closed"), "{err}");
+        assert!(err.contains("`locus enter <alias>`"), "{err}");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 <!-- fresh:begin release -->
 Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 All notable changes to this project will be documented in this file.
@@ -15,6 +15,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus-mcp` serves each request about a third faster. Every request used
+  to re-open the store — re-canonicalizing `LOCUS_HOME`, re-checking its
+  permissions, probing nine subdirectories and re-reading `daemon.key` —
+  often more than once per request. The store and its seal key are now
+  resolved once per process; pins, sessions, grants and the authority
+  broker check still hit disk (or the broker) on every request. `locus
+  whoami`/`status`/`exec` also read `daemon.key` once instead of three
+  times. `--dry-run` keeps its strict per-call seal-key check.
+- `locus --ashlr-handshake` now lists every fixed path a command can write in
+  `edits`. It left out the project `.cursor/mcp.json`, `.gemini/settings.json`
+  and `.locus/AGENT.md` that `locus agent setup --apply` writes, and the
+  `~/.claude.json` that `locus pin --rewrite-configs` can rewrite. A unit test
+  now holds the list to the paths those commands use.
+- `locus onboard --detect-only` prints `no ambient identity detected` and what
+  it checked when it finds nothing. It used to print nothing and exit 0.
+  `--json` output is unchanged.
+- README "Get started" and "For agents" match the output: step 4 also prints an
+  `exec as personal` line, and a failing `--json` command prints its
+  `locus.error.v1` object on stderr and, unless it already printed a report,
+  on stdout.
+- `locus doctor` does less work per run and no longer writes to
+  `$LOCUS_HOME/approvals`. It ran the drift check twice (two broker round
+  trips), created and removed a `.locus_write_probe` file to test the
+  approvals directory, and re-read every binding file for the `phm:` scan it
+  had just parsed. It now checks drift once, asks the kernel whether the
+  directory is writable (Unix), and reads each binding once for that scan.
+  Findings and exit codes are unchanged. The `locus serve` doctor endpoint
+  drops the same duplicate drift check.
+- `config.toml` no longer models the `[daemon]`, `[credential]` and `[audit]`
+  tables. Nothing ever read them. Old files still load, and a rewrite such as
+  `locus notify on` drops them.
+- More errors now say what happened and give the exact command that fixes it.
+  An unusable `LOCUS_HOME` names the path, `ls -ld` and `export LOCUS_HOME`.
+  A binding with a mistyped `policy.max_ttl`, `default_ttl` or
+  `max_session_lifetime`, or with no providers, names that field when it is
+  loaded. Before, a bad `max_ttl` only failed at `enter` with `invalid ttl: 8x`,
+  and the other two cases were reported as "invalid credential configuration".
+  Dead-broker errors name `locus enter <alias>`. Refusals from CI, run or
+  delegated sessions explain the cause and show the re-pin. `capability persist`
+  names the file and gives the hook and `unpersist` commands. I/O, TOML and
+  JSON errors no longer print their cause twice (`io: X: X`).
+- `locus --help` now lists the `agent-contract` topic that other help text
+  already points to, and `locus topic agent` names `integrations/phantom/`
+  instead of the legacy `integrations/ashlr-hub/` copy. Every command and flag
+  in the agent-facing docs (`CLAUDE.md`, `AGENTS.md`, `docs/mcp.md` and the
+  rest of the doc-facts set) is now checked against `--help`, as the README
+  already was.
+- Seventeen more errors now say what happened, why, and the command that
+  fixes it: delegated-session refusals in `locus run` and `locus ci run`
+  (another binding, `--force`, `--share-pin`), `locus graph export` and
+  `import` (no bindings, unreadable or foreign file, wrong passphrase,
+  unsupported version), `locus approve wait` and `grant` on a denied or
+  timed-out approval, `locus pin --rewrite-configs --dry-run`,
+  `locus agent setup --apply --dry-run`, `locus binding add --scope` without
+  `--from-adapter`, `locus watch --interval`, `locus engagement init` over an
+  existing binding, and any `--dry-run` against an uninitialized home. Some
+  opening words changed (for example `approval <id> denied` is now
+  `approval <id> was denied`), so re-check scripts that match on error text.
+- macOS: `locus` and `locus-mcp` no longer link CoreFoundation, which cost
+  about 2 ms of every process start (`locus --version` went from 7.1 ms to
+  5.3 ms of CPU). chrono is built without its `clock` feature on Unix; the
+  local `HH:MM` that `enter`, `switch` and `pin` print for a pin's expiry now
+  comes from libc and still follows `TZ`.
 - CI: the Windows and macOS fast checks no longer run on `pull_request` or
   `merge_group`, so a queued runner cannot hold a merge. They run over the whole
   workspace on the 10:00 UTC schedule and on dispatch; the install smokes keep
@@ -28,8 +91,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#1196](https://github.com/ashlrai/locus/pull/1196)).
 - Workflow actions bumped in the grouped Dependabot update
   ([#1195](https://github.com/ashlrai/locus/pull/1195)).
+- README: the `locus hook` prompt example is `[locus:enter]` (what
+  `_locus_prompt` prints when unpinned), `locus setup --client generic` is
+  documented as the paste-ready path for any other stdio MCP client, and the
+  roadmap table reflects the 0.7.x releases. `scripts/install.ps1` and
+  `npm/install.js` comments no longer say that no Windows archive is published
+  ([#1206](https://github.com/ashlrai/locus/pull/1206)).
 - `docs/release-automation.md` states the real full-suite schedule (daily at
   10:00 UTC) instead of 6 AM / 6 PM ET.
+- Docs: the shell installer is documented as shipped. The README, the docs
+  index, `docs/FIRST-RUN.md` and `npm/README.md` no longer call
+  `scripts/install.sh` a proposal, and the 18 installer design-note pages are
+  replaced by one page, `docs/installer.md`, checked against the script by
+  `scripts/tests/test_installer_doc.py`.
+- Docs: the contributor link check now covers every tracked markdown file
+  (`git ls-files '*.md'` instead of `README.md docs/*.md`), and the same
+  offline pass runs in CI Gate's wrappers job. It caught two template URLs
+  that are not real links — `CHANGELOG.md`'s `127.0.0.1:<port>` token example
+  and `DESIGN.md`'s `{locus_port}` proxy-path sketch — both now written as
+  address templates.
+- Examples: the agency-starter `personal.toml` no longer says "use phm: or
+  env: refs". `phm:` refs fail closed, so it now says to use `env:` refs, like
+  the other samples. `client-a`, `client-a-ro` and `client-b` gain the same
+  header, because each file is copied on its own. A new test,
+  `crates/locus-core/tests/example_bindings.rs`, checks that every example
+  binding parses and validates, and that each one carrying a `phm:` ref says
+  so in its header.
+
+### Added
+
+- `scripts/check-readme-links.mjs` fails on a dangling `#anchor` written after a
+  Markdown link destination, outside the link
+  ([#1206](https://github.com/ashlrai/locus/pull/1206)).
+- Tests: new `scripts/dogfood.test.sh` and `scripts/e2e.test.sh` cases and a
+  hub-smoke create-failure test, plus stricter temp-resource cleanup checks in
+  the e2e-security and hub-integration scripts
+  ([#1199](https://github.com/ashlrai/locus/pull/1199),
+  [#1201](https://github.com/ashlrai/locus/pull/1201)). A support-links test
+  covers the SUPPORT.md wording
+  ([#1200](https://github.com/ashlrai/locus/pull/1200)).
+
+### Removed
+
+- Stray generated files at the repo root (`results.json`, `RESULT.md`,
+  `eco-prune-20261124.md`). `/results.json`, the output of
+  `eval/env-reachability/redteam.py`, is now git-ignored.
 
 ## [0.7.2] - 2026-12-14
 
@@ -886,7 +992,7 @@ Highlights: `locus renew` and expired-pin recovery (#193), the global `--dry-run
 
 - **Audit webhook errors no longer carry the webhook URL.** A failed `locus events export --sink webhook` post (URL from `--url` or `LOCUS_AUDIT_WEBHOOK_URL`) (a non-2xx status or a connection error) put ureq's error text in the message, and that text starts with the full URL: user name, password, path token and query token included. The error now names only `scheme://host` and the status or transport kind. A new test posts to a 401, a 500 and a closed port with canary tokens in the path, query and password and fails on any 8-character run of them.
 
-- **`locus dashboard` / `locus serve --open` no longer put `LOCUS_DASHBOARD_TOKEN` in the opened URL.** The browser opener (`open`, `xdg-open`, `gio`, `cmd /C start`) received http://127.0.0.1:<port>/?token=<token> as an argument, visible to other local users in `ps`, and the browser kept it in history. The plain URL is opened; with a token set the page's token gate asks for it once. `?token=` is still accepted by the API.
+- **`locus dashboard` / `locus serve --open` no longer put `LOCUS_DASHBOARD_TOKEN` in the opened URL.** The browser opener (`open`, `xdg-open`, `gio`, `cmd /C start`) received `127.0.0.1:<port>/?token=<token>` as an argument, visible to other local users in `ps`, and the browser kept it in history. The plain URL is opened; with a token set the page's token gate asks for it once. `?token=` is still accepted by the API.
 
 ### Added
 
