@@ -3215,30 +3215,29 @@ impl Store {
             #[allow(dead_code)]
             detail: Option<serde::de::IgnoredAny>,
         }
-        let path = self.audit_path();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(path)?;
-        let mut out = Vec::new();
-        let mut lines: Vec<&str> = Vec::new();
-        for line in raw.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        // Stream with the shared line loop: no whole-file String, and only the
+        // last `full_tail` raw lines are retained for the full re-parse.
+        let mut out: Vec<AuditEvent> = Vec::new();
+        let mut tail: std::collections::VecDeque<String> =
+            std::collections::VecDeque::with_capacity(full_tail + 1);
+        for_each_audit_line(&self.audit_path(), |_, line| {
+            let l = serde_json::from_str::<Light>(line).ok()?;
+            out.push(AuditEvent {
+                ts: l.ts.into_owned(),
+                op: l.op.into_owned(),
+                binding: l.binding.into_owned(),
+                detail: None,
+            });
+            if full_tail > 0 {
+                if tail.len() == full_tail {
+                    tail.pop_front();
+                }
+                tail.push_back(line.to_owned());
             }
-            if let Ok(l) = serde_json::from_str::<Light>(line) {
-                out.push(AuditEvent {
-                    ts: l.ts.into_owned(),
-                    op: l.op.into_owned(),
-                    binding: l.binding.into_owned(),
-                    detail: None,
-                });
-                lines.push(line);
-            }
-        }
-        let start = out.len().saturating_sub(full_tail);
-        for (ev, line) in out[start..].iter_mut().zip(&lines[start..]) {
+            Some(std::ops::ControlFlow::Continue(()))
+        })?;
+        let start = out.len() - tail.len();
+        for (ev, line) in out[start..].iter_mut().zip(&tail) {
             if let Ok(full) = serde_json::from_str::<AuditEvent>(line) {
                 *ev = full;
             }
