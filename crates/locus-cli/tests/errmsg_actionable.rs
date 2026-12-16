@@ -1137,3 +1137,88 @@ fn approval_wait_grant_and_engagement_errors_name_exact_fix_commands() {
         "{engagement}"
     );
 }
+
+#[test]
+fn onboard_plan_errors_and_default_ttl_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let onboard_yes = || {
+        stderr_str(&run_locus(
+            home.path(),
+            cwd.path(),
+            Some(&cap),
+            &[],
+            &["onboard", "--yes"],
+        ))
+    };
+
+    // No saved plan at all: say how to build one.
+    let empty = onboard_yes();
+    assert!(empty.contains("no explicitly reviewed bindings"), "{empty}");
+    assert!(empty.contains("`locus onboard`"), "{empty}");
+    assert!(empty.contains("`locus binding add`"), "{empty}");
+
+    let plan_path = home.path().join("onboard-plan.json");
+
+    // Plan written by a different schema version: name both versions and the reset.
+    std::fs::write(&plan_path, r#"{"version":2}"#).unwrap();
+    let schema = onboard_yes();
+    assert!(schema.contains("version 2"), "{schema}");
+    assert!(schema.contains("`locus onboard --reset`"), "{schema}");
+
+    // A phm: reference in a saved plan: name the binding, the ref, and the fix.
+    let plan = |credential_ref: &str| {
+        format!(
+            r#"{{"version":1,"bindings":[{{"alias":"acme","tenant":"acme","provider":"github","account":"acct","credential_ref":"{credential_ref}"}}]}}"#
+        )
+    };
+    std::fs::write(&plan_path, plan("phm:GH_TOKEN")).unwrap();
+    let phm = onboard_yes();
+    assert!(phm.contains("binding `acme`"), "{phm}");
+    assert!(phm.contains("phm:GH_TOKEN"), "{phm}");
+    assert!(phm.contains("`env:VAR_NAME`"), "{phm}");
+    assert!(phm.contains("`locus onboard --reset`"), "{phm}");
+
+    // A plan binding that collides with a different existing (sample) binding.
+    std::fs::write(&plan_path, plan("env:OTHER_TOKEN")).unwrap();
+    let differs = onboard_yes();
+    assert!(
+        differs.contains("binding `acme` already exists"),
+        "{differs}"
+    );
+    assert!(differs.contains("`locus binding show acme`"), "{differs}");
+    assert!(
+        differs.contains("`locus binding rm acme --yes`"),
+        "{differs}"
+    );
+    assert!(differs.contains("`locus onboard --reset`"), "{differs}");
+
+    // --default-ttl errors name the flag the user typed, once.
+    let ttl = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &[
+            "binding",
+            "add",
+            "ttlcase",
+            "--tenant",
+            "acme",
+            "--provider",
+            "github",
+            "--account",
+            "acct",
+            "--credential-ref",
+            "env:GH_TOKEN",
+            "--default-ttl",
+            "abc",
+            "--non-interactive",
+        ],
+    ));
+    assert!(ttl.contains("invalid --default-ttl 'abc'"), "{ttl}");
+    assert!(ttl.contains("--default-ttl 2h"), "{ttl}");
+    assert!(!ttl.contains("--ttl 'abc'"), "{ttl}");
+    assert_eq!(ttl.matches("invalid").count(), 1, "{ttl}");
+}
