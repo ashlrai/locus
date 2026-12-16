@@ -3637,11 +3637,12 @@ fn route_requires_an_exclusive_binding_even_for_namespaced_tool_calls() {
         .unwrap();
     beta_binding(&store);
     store
-        .pin_namespaced(
+        .pin_namespaced_with_ttl(
             &["router".into(), "beta".into()],
             dir.path(),
             Some("route-namespaced".into()),
             false,
+            None,
         )
         .unwrap();
     let mut client = McpClient::spawn_args(
