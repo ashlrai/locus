@@ -18,31 +18,24 @@ struct Change {
 pub struct Rewrite(Vec<Change>);
 
 fn native_binary() -> Result<PathBuf> {
+    const NAME: &str = if cfg!(windows) {
+        "locus-mcp.exe"
+    } else {
+        "locus-mcp"
+    };
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(if cfg!(windows) {
-                "locus-mcp.exe"
-            } else {
-                "locus-mcp"
-            }));
-        }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(Path::parent)
+    {
+        candidates.push(dir.join(NAME));
     }
     if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".locus/bin").join(if cfg!(windows) {
-            "locus-mcp.exe"
-        } else {
-            "locus-mcp"
-        }));
+        candidates.push(home.join(".locus/bin").join(NAME));
     }
     if let Some(path) = std::env::var_os("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|dir| {
-            dir.join(if cfg!(windows) {
-                "locus-mcp.exe"
-            } else {
-                "locus-mcp"
-            })
-        }));
+        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(NAME)));
     }
     for candidate in candidates {
         if is_native(&candidate) {

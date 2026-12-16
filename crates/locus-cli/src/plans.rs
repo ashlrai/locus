@@ -522,9 +522,7 @@ pub(super) fn plan_mcp_mint(
 pub(super) fn plan_onboard(detect_only: bool, reset: bool, json: bool) -> Result<()> {
     let s = dry_run::existing_store()?;
     let plan_path = locus_core::OnboardPlan::plan_path(s.home());
-    let user_home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| s.home().to_path_buf());
+    let user_home = user_home_or(s.home());
     let candidates = locus_core::onboard::detect_ambient_candidates_read_only(&user_home, &cwd());
     let mut plan = dry_run::Plan::new("locus onboard");
     plan.note("GitHub CLI authentication is unknown: not probed in preview (external commands may have side effects)");
