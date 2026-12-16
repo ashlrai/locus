@@ -863,20 +863,6 @@ impl Store {
         Ok(path)
     }
 
-    /// Load one workspace template by name.
-    pub fn load_workspace_template(&self, name: &str) -> Result<WorkspaceConfig> {
-        validate_name_component("workspace name", name)?;
-        let path = self.workspaces_dir().join(format!("{name}.toml"));
-        ensure_under_dir(&self.workspaces_dir(), &path)?;
-        if !path.exists() {
-            return Err(LocusError::msg(format!(
-                "workspace template not found: {name}"
-            )));
-        }
-        let raw = fs::read_to_string(&path)?;
-        WorkspaceConfig::parse(&raw)
-    }
-
     /// List workspace templates as `(name, config)`.
     pub fn list_workspace_templates(&self) -> Result<Vec<WorkspaceTemplate>> {
         let mut out = Vec::new();
@@ -3067,18 +3053,6 @@ impl Store {
     ) -> Result<CapabilityTicket> {
         let key = self.seal_key()?;
         ticket::mint_ticket(&key, session_id, binding_id, tool, None)
-    }
-
-    /// Mint with an explicit TTL (tests / longer CI windows).
-    pub fn mint_capability_ticket_ttl(
-        &self,
-        session_id: &str,
-        binding_id: &str,
-        tool: &str,
-        ttl: Duration,
-    ) -> Result<CapabilityTicket> {
-        let key = self.seal_key()?;
-        ticket::mint_ticket(&key, session_id, binding_id, tool, Some(ttl))
     }
 
     /// Verify a capability ticket against the daemon seal key (HMAC + TTL).
@@ -7593,7 +7567,13 @@ allowed_bindings = ["acme"]
                 .as_deref(),
             Some("proj_acme")
         );
-        let ws = dest.load_workspace_template("acme").unwrap();
+        let ws = dest
+            .list_workspace_templates()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.name == "acme")
+            .unwrap()
+            .config;
         assert_eq!(ws.default_binding.as_deref(), Some("acme"));
         assert!(ws.require_pin);
 
@@ -7724,17 +7704,5 @@ allowed_bindings = ["acme"]
         // Cross-store with different daemon key fails
         let other = Store::open(dir.path().join("other-home")).unwrap();
         assert!(other.verify_capability_ticket(&t).is_err());
-    }
-
-    #[test]
-    fn capability_ticket_ttl_override() {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let t = store
-            .mint_capability_ticket_ttl("ses", "bnd", "tool.x", Duration::seconds(120))
-            .unwrap();
-        let now = Utc::now().timestamp();
-        assert!(t.exp >= now + 100);
-        store.verify_capability_ticket(&t).unwrap();
     }
 }

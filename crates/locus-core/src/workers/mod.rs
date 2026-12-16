@@ -182,10 +182,6 @@ impl InMemoryWorkerManager {
     pub fn synthetic() -> Self {
         Self::new(Box::new(SyntheticBackend))
     }
-
-    pub fn backend_name(&self) -> &'static str {
-        self.backend.name()
-    }
 }
 
 impl WorkerManager for InMemoryWorkerManager {
@@ -323,7 +319,6 @@ mod tests {
         let binding = sample_binding();
 
         let mut mgr = InMemoryWorkerManager::synthetic();
-        assert_eq!(mgr.backend_name(), "synthetic");
         assert!(mgr.list().is_empty());
 
         let slot = mgr.ensure(&session, &binding, "supabase").unwrap();
@@ -456,8 +451,6 @@ mod tests {
             sandbox_no_network: false,
             sandbox_incompatibility: None,
         });
-        assert!(backend.sandbox_active());
-        assert!(!backend.sandbox_no_network_active());
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -566,10 +559,10 @@ for line in sys.stdin:
         let slot = backend.ensure(&session, &binding, pb, &work_dir).unwrap();
         assert_eq!(slot.state, WorkerState::Running);
         assert!(slot.pid.is_some());
-        let names = backend
-            .upstream_tools(&session.session_id, "github")
+        let tools = backend
+            .list_upstream_tools(&session.session_id, "github")
             .unwrap();
-        assert!(names.iter().any(|n| n == "ping"));
+        assert!(tools.iter().any(|t| t.name == "ping"));
         let r = backend
             .call_tool(&slot, &binding, "ping", &serde_json::json!({}))
             .unwrap();
