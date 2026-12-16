@@ -67,6 +67,21 @@ for (const [name, locus] of [["phantom", phantom], ["ashlr-hub", legacyHub]]) {
     assert.deepEqual(result.config.mcpServers.locus, locus.locusServerSpec(options));
   });
 
+  test(`${name}: preserves and updates a literal __proto__ server name`, (t) => {
+    const raw = '{"mcpServers":{"__proto__":{"command":"other-server"}}}';
+    const path = configFile(t, raw);
+    assert.deepEqual(locus.parseMcpConfigJson(raw), JSON.parse(raw));
+    locus.registerLocusInMcpConfig(path, options);
+    const { mcpServers } = JSON.parse(readFileSync(path, "utf8"));
+    assert.deepEqual(mcpServers["__proto__"], { command: "other-server" });
+    const named = { ...options, name: "__proto__" };
+    assert.equal(locus.registerLocusInMcpConfig(path, named).written, true);
+    const expected = locus.locusServerSpec(options);
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).mcpServers,
+      { locus: expected, ["__proto__"]: expected });
+    assert.equal(locus.registerLocusInMcpConfig(path, named).written, false);
+  });
+
   test(`${name}: malformed input is not exposed in the error`, (t) => {
     const marker = "synthetic-private-config-marker";
     const path = configFile(t, `{"private":"${marker}",`);

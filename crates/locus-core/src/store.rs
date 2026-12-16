@@ -2755,11 +2755,7 @@ impl Store {
     pub fn verify_runtime(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.verify_runtime_for(&resolved),
-            None => {
-                let mut drift = empty_runtime_drift();
-                drift.issues.push("not_pinned".into());
-                Ok(drift)
-            }
+            None => Ok(RuntimeDrift::unpinned()),
         }
     }
 
@@ -2961,7 +2957,7 @@ impl Store {
     pub fn check_drift_and_freeze(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.check_drift_and_freeze_for(&resolved),
-            None => self.verify_runtime(),
+            None => Ok(RuntimeDrift::unpinned()),
         }
     }
 
@@ -4007,6 +4003,14 @@ pub struct RuntimeDrift {
 }
 
 impl RuntimeDrift {
+    /// Report an observed absence of a session without re-reading the active pin.
+    pub fn unpinned() -> Self {
+        Self {
+            issues: vec!["not_pinned".into()],
+            ..empty_runtime_drift()
+        }
+    }
+
     /// Degraded drift facts for a **wedged** active session — one whose file
     /// exists but cannot even be read/resolved (corrupt JSON, invalid backing,
     /// unavailable seal key). Doctor uses this to keep reporting (with a

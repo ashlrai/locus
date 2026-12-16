@@ -335,36 +335,12 @@ async fn api_whoami(
     let s = open_store(&state)?;
     let _ = s.check_drift_and_freeze();
     match s.whoami() {
-        Ok(w) => {
-            // Whoami exposes credential presence/source metadata only — never
-            // locator names or resolved secrets.
-            let v = serde_json::to_value(&w).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
-            Ok(Json(v))
-        }
-        Err(e) => {
-            // Match the typed error: the human-readable `NotPinned` message
-            // ("no active pin: no binding is pinned …") does not contain any
-            // of the spellings a substring check would look for, so it must
-            // not fall through to a 500.
-            let msg = e.to_string();
-            if matches!(e, locus_core::LocusError::NotPinned)
-                || msg.contains("not pinned")
-                || msg.contains("no active pin")
-                || msg.contains("unpinned")
-            {
-                Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({ "error": "not pinned", "pinned": false })),
-                ))
-            } else {
-                Err(store_err(e))
-            }
-        }
+        Ok(w) => serde_json::to_value(w).map(Json).map_err(store_err),
+        Err(locus_core::LocusError::NotPinned) => Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "not pinned", "pinned": false })),
+        )),
+        Err(e) => Err(store_err(e)),
     }
 }
 
@@ -1085,6 +1061,20 @@ mod tests {
             "locator leaked in /api/whoami: {text}"
         );
         assert!(!text.contains("ghp_") && !text.contains("sk-"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn whoami_reports_invalid_session_data_even_if_the_error_contains_unpinned() {
+        let (dir, _store, state) = temp_store();
+        std::fs::write(
+            dir.path().join("sessions/active.json"),
+            r#"{"mode":"unpinned-demo"}"#,
+        )
+        .unwrap();
+
+        let (status, body) = api_json(&build_router(state), "/api/whoami").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.get("pinned").is_none());
     }
 
     #[tokio::test]

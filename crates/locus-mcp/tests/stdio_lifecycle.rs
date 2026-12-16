@@ -288,6 +288,16 @@ fn unpinned_plain_entry_still_says_unpinned() {
     );
     let (body, _) = c.tool(2, "locus_status");
     assert_eq!(body["pinned"], false);
+    let list = c.request(3, "tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    assert!(tools
+        .iter()
+        .all(|t| t["name"].as_str().unwrap().starts_with("locus_")));
+    let (body, is_error) = c.tool(4, "github.scope");
+    assert!(is_error);
+    assert_eq!(body["error"], "not_pinned");
+    assert_eq!(body["issues"], json!(["not_pinned"]));
 }
 
 /// `locus-mcp --version` / `-V` print the version on stdout and exit 0
