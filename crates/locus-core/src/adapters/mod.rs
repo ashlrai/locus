@@ -551,21 +551,9 @@ fn preflight_scope_freeze(binding: &Binding, tool_name: &str, args: &Value) -> R
         p.scope.account_id.as_deref(),
     )?;
     freeze_org_selector_aliases(args, &p.scope.orgs)?;
-    // Stripe (and similar) may freeze livemode via scope.extra
-    let frozen_live = p
-        .scope
-        .extra
-        .get("livemode")
-        .and_then(|v| v.as_bool())
-        .or_else(|| {
-            // also accept boolean-ish string
-            p.scope.extra.get("livemode").and_then(|v| match v {
-                toml::Value::Boolean(b) => Some(*b),
-                toml::Value::String(s) if s == "true" => Some(true),
-                toml::Value::String(s) if s == "false" => Some(false),
-                _ => None,
-            })
-        });
+    // Stripe (and similar) may freeze livemode via scope.extra. Same resolver
+    // as the Stripe adapter, so the gate and the adapter can never disagree.
+    let frozen_live = frozen_livemode(p);
     freeze_bool_arg(args, "livemode", frozen_live)?;
     // Nested / typed coverage for livemode: a frozen mode cannot be flipped via
     // a nested object, an array member, or a non-boolean spelling.
@@ -585,6 +573,29 @@ fn preflight_scope_freeze(binding: &Binding, tool_name: &str, args: &Value) -> R
         walk_frozen_keys(args, FREEZE_SCAN_MAX_DEPTH, &check)?;
     }
     Ok(())
+}
+
+/// Frozen `livemode` for a provider scope: `extra.livemode` as a boolean or
+/// the strings `"true"` / `"false"`; for Stripe only, a missing livemode falls
+/// back to the inverse of `read_only` (a read-only Stripe pin is test mode).
+///
+/// Shared by the call-gate preflight and the Stripe adapter — they used to
+/// parse this separately, so `livemode = "false"` with `read_only = false`
+/// froze test mode at the gate but live mode in the adapter, refusing every
+/// explicit livemode and reporting the wrong identity.
+pub(crate) fn frozen_livemode(p: &ProviderBinding) -> Option<bool> {
+    let explicit = p.scope.extra.get("livemode").and_then(|v| match v {
+        toml::Value::Boolean(b) => Some(*b),
+        toml::Value::String(s) if s == "true" => Some(true),
+        toml::Value::String(s) if s == "false" => Some(false),
+        _ => None,
+    });
+    explicit.or_else(|| {
+        p.provider
+            .eq_ignore_ascii_case("stripe")
+            .then_some(p.scope.read_only.map(|ro| !ro))
+            .flatten()
+    })
 }
 
 /// Alias spellings per canonical frozen selector. The freeze scan enforces the
