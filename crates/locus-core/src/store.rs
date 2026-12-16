@@ -1908,40 +1908,13 @@ impl Store {
             .parent()
             .ok_or_else(|| LocusError::msg("session path has no parent"))?;
         fs::create_dir_all(parent)?;
-        // Write a fresh temp file, then rename over the target: rename
-        // replaces a symlink planted at the target instead of following it
-        // (plain `fs::write` would write through it to wherever it points).
-        let name = path.file_name().ok_or(LocusError::InvalidSeal)?;
-        let tmp = parent.join(format!(
-            ".{}.{}.tmp",
-            name.to_string_lossy(),
-            std::process::id()
-        ));
-        let _ = fs::remove_file(&tmp);
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        // 0600 at creation: the session (control seal) is never readable by
-        // others, not even between open and a later chmod.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let written = opts
-            .open(&tmp)
-            .and_then(|mut f| {
-                use std::io::Write;
-                f.write_all(serde_json::to_string_pretty(session)?.as_bytes())?;
-                f.sync_all()
-            })
-            .and_then(|()| fs::rename(&tmp, path));
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
+        // Owner-only temp + rename: the session (control seal) is never
+        // readable by others, and rename replaces a symlink planted at the
+        // target instead of writing through it.
+        let bytes = serde_json::to_string_pretty(session)?;
+        crate::fs_atomic::write_private(path, bytes.as_bytes())?;
         // Make the rename itself durable.
-        #[cfg(unix)]
-        fs::File::open(parent)?.sync_all()?;
+        crate::fs_atomic::sync_dir(parent)?;
         Ok(())
     }
 

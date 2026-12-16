@@ -1915,21 +1915,8 @@ mod windows_tests {
 }
 
 fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
-    let path = endpoint_path(home);
-    let temp = runtime_dir(home).join(format!(".authority.{}.tmp", random_hex(8)));
     let bytes = serde_json::to_vec(endpoint)?;
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temp)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temp, &path)?;
+    crate::fs_atomic::write_private(&endpoint_path(home), &bytes)?;
     Ok(())
 }
 
@@ -2281,22 +2268,8 @@ pub(crate) fn record_broker_retirement(home: &Path, epoch: &str, reason: &str) {
     let Ok(bytes) = serde_json::to_vec(&record) else {
         return;
     };
-    let temp = runtime_dir(home).join(format!(".authority-retired.{}.tmp", random_hex(8)));
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .mode(0o600);
-    }
-    let Ok(mut file) = options.open(&temp) else {
-        return;
-    };
-    if file.write_all(&bytes).is_err() || fs::rename(&temp, retirement_path(home)).is_err() {
-        let _ = fs::remove_file(&temp);
-    }
+    // Best effort: the record is diagnostic only.
+    let _ = crate::fs_atomic::write_private(&retirement_path(home), &bytes);
 }
 
 /// Why the authority anchor for broker generation `epoch` is gone, when Locus

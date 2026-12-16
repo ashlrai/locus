@@ -9,7 +9,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -698,7 +698,7 @@ fn read_disk_records(dir: &Path, ttl: Duration) -> Vec<HttpSessionDiskRecord> {
     out
 }
 
-/// Atomic write: temp file + `sync_all` + rename. Mode 0600 on Unix.
+/// Owner-only atomic write (see [`locus_core::fs_atomic`]).
 fn write_http_session_atomic(
     dir: &Path,
     final_path: &Path,
@@ -707,29 +707,7 @@ fn write_http_session_atomic(
     fs::create_dir_all(dir)?;
     let bytes =
         serde_json::to_vec(rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    // Unique temp name avoids clobbering concurrent writers for other ids.
-    let mut nonce = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = dir.join(format!(".{}.{}.tmp", rec.id, hex::encode(nonce)));
-    {
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp, final_path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(final_path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    locus_core::fs_atomic::write_private(final_path, &bytes)
 }
 
 /// Resolve directory for HTTP session files.
