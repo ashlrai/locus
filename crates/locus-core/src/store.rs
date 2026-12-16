@@ -3229,10 +3229,16 @@ impl Store {
                 detail: None,
             });
             if full_tail > 0 {
-                if tail.len() == full_tail {
-                    tail.pop_front();
-                }
-                tail.push_back(line.to_owned());
+                // Recycle the evicted line's buffer: one allocation per
+                // retained slot instead of one per audit line.
+                let mut slot = if tail.len() == full_tail {
+                    tail.pop_front().unwrap_or_default()
+                } else {
+                    String::with_capacity(line.len())
+                };
+                slot.clear();
+                slot.push_str(line);
+                tail.push_back(slot);
             }
             Some(std::ops::ControlFlow::Continue(()))
         })?;
