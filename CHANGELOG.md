@@ -90,6 +90,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that are not real links — `CHANGELOG.md`'s `127.0.0.1:<port>` token example
   and `DESIGN.md`'s `{locus_port}` proxy-path sketch — both now written as
   address templates.
+- Examples: the agency-starter `personal.toml` no longer says "use phm: or
+  env: refs". `phm:` refs fail closed, so it now says to use `env:` refs, like
+  the other samples. `client-a`, `client-a-ro` and `client-b` gain the same
+  header, because each file is copied on its own. A new test,
+  `crates/locus-core/tests/example_bindings.rs`, checks that every example
+  binding parses and validates, and that each one carrying a `phm:` ref says
+  so in its header.
 
 ### Added
 
