@@ -15,7 +15,7 @@
 //!
 //! 1. **File store** — `$LOCUS_HOME/trust/adapter-keys.toml` (mode `0600`; see [`crate::adapter_trust`])
 //! 2. **Env** — [`LOCUS_ADAPTER_TRUST_KEYS`] (overlays file on same id)
-//! 3. Tests / tooling — [`install_trust_keys`] / explicit [`verify_entry_with_keys`]
+//! 3. Tests / tooling — explicit [`verify_entry_with_keys`]
 //!
 //! `--require-signed` is fail-closed: unsigned or invalid → error.
 //!
@@ -203,15 +203,6 @@ static TRUST_KEYS: OnceLock<Vec<RegistryTrustKey>> = OnceLock::new();
 
 fn trust_keys() -> &'static [RegistryTrustKey] {
     TRUST_KEYS.get_or_init(crate::adapter_trust::load_merged_trust_keys_default)
-}
-
-/// Install trust keys for the process (primarily tests / tooling).
-///
-/// Returns `Err` if keys were already installed (OnceLock semantics).
-pub fn install_trust_keys(keys: Vec<RegistryTrustKey>) -> Result<()> {
-    TRUST_KEYS.set(keys).map_err(|_| {
-        LocusError::msg("adapter registry trust keys already installed for this process")
-    })
 }
 
 /// Parse `LOCUS_ADAPTER_TRUST_KEYS` value into trust keys.
