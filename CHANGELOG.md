@@ -145,6 +145,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   binding parses and validates, and that each one carrying a `phm:` ref says
   so in its header.
 
+### Fixed
+
+- `curl -fsSL …/scripts/install.sh | bash`, the README's macOS and Linux
+  install line, did nothing and exited 0: bash leaves `BASH_SOURCE` empty for a
+  script read from stdin, so the run-unless-sourced guard never called `main`.
+  The guard now falls back to `$0`, `scripts/test-install.sh` covers the piped
+  and sourced forms, and CI runs that offline suite.
+
 ### Added
 
 - `scripts/check-readme-links.mjs` fails on a dangling `#anchor` written after a

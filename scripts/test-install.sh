@@ -222,6 +222,25 @@ assert_binaries "$TEST_CASE/home/.local/bin"
 ok 'upgrades existing binaries and safely repeats installation'
 
 new_case; fixture
+HOME="$TEST_CASE/home" TMPDIR="$TEST_CASE/tmp" PATH="$TEST_CASE/bin" \
+    "$BASH_BIN" -s -- --version v1.2.3 < "$INSTALLER" > "$TEST_CASE/stdout" 2> "$TEST_CASE/stderr" \
+    || fail 'piped installer failed'
+assert_binaries "$TEST_CASE/home/.local/bin"
+assert_clean
+grep -Fq 'Installed locus and locus-mcp v1.2.3' "$TEST_CASE/stdout" || fail 'piped installer did not run main'
+HOME="$TEST_CASE/home" PATH="$TEST_CASE/bin" "$BASH_BIN" -s -- --bogus < "$INSTALLER" 2> "$TEST_CASE/stderr" \
+    && fail 'piped installer accepted an unknown option'
+grep -Fq 'unknown option: --bogus' "$TEST_CASE/stderr" || fail 'piped installer skipped argument parsing'
+ok 'runs when piped to bash on stdin (curl | bash)'
+
+new_case
+# shellcheck disable=SC2016 # $1 expands in the child shell, not here.
+"$BASH_BIN" -c 'source "$1"; declare -F platform_target >/dev/null' sourced "$INSTALLER" \
+    > "$TEST_CASE/stdout" 2>&1 || fail 'sourcing the installer failed'
+[[ ! -s "$TEST_CASE/stdout" && ! -e "$TEST_CASE/downloads" ]] || fail 'sourcing the installer ran main'
+ok 'sourcing defines helpers without running main'
+
+new_case; fixture
 TAR_OPTIONS=--definitely-invalid-locus-option run_installer --version v1.2.3 || fail 'ambient TAR_OPTIONS changed extraction'
 assert_binaries "$TEST_CASE/home/.local/bin"
 assert_clean
