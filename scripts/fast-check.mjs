@@ -37,7 +37,7 @@ function step(label, command, args) {
 
 // Git prints paths with "/" even on Windows. A backslash is normalized so a
 // core.quotepath or Windows git still matches crates/<name>/.
-export function affectedPackages(paths, crateNames) {
+function affectedPackages(paths, crateNames) {
   const normalized = paths.map((path) => path.replaceAll('\\', '/'));
   const all = normalized.some((path) =>
     path === 'Cargo.toml' ||
