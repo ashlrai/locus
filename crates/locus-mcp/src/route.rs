@@ -227,4 +227,53 @@ mod tests {
             "{rec_err}"
         );
     }
+
+    #[test]
+    fn route_selectors_accept_plain_provider_names_only() {
+        for ok in ["github", "a", "my-provider_2", &"a".repeat(64)] {
+            Routes::default()
+                .insert(ok)
+                .unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in [
+            "",
+            "Github",
+            "1github",
+            "-x",
+            "_x",
+            "git hub",
+            "github.scope",
+            "github/../x",
+            "a__b",
+            "ünï",
+            &"a".repeat(65),
+        ] {
+            let mut routes = Routes::default();
+            assert!(routes.insert(bad).is_err(), "{bad:?} must be rejected");
+            assert!(!routes.is_enabled(), "{bad:?} must not enable routing");
+        }
+    }
+
+    #[test]
+    fn routing_narrows_tools_to_selected_providers() {
+        let mut routes = Routes::default();
+        // No routes: nothing is narrowed, including un-namespaced control tools.
+        assert!(!routes.is_enabled());
+        assert!(routes.allows_tool("github.search"));
+        assert!(routes.allows_tool("locus_whoami"));
+
+        routes.insert("github").unwrap();
+        routes.insert("github").unwrap(); // idempotent
+        assert!(routes.is_enabled());
+        assert!(routes.allows_tool("github.search"));
+        assert!(routes.allows_tool("github.repos.list"));
+        assert!(!routes.allows_tool("vercel.deploy"));
+        assert!(!routes.allows_tool("githubx.search"));
+        assert!(
+            !routes.allows_tool("github"),
+            "bare name has no provider prefix"
+        );
+        assert!(!routes.allows_tool(".search"));
+        assert!(!routes.allows_tool("locus_whoami"));
+    }
 }
