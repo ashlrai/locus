@@ -15,13 +15,13 @@ use std::time::Duration;
 /// Upstream MCP server stayed silent past the read deadline.
 pub(crate) const READ_TIMEOUT_MSG: &str = "upstream MCP server did not reply within 10s: run \
 the `[binding.providers.upstream]` command from `locus binding show <alias>` by hand to check \
-that it starts and speaks MCP on stdio, then retry (`locus doctor` checks the binding)";
+that it starts and speaks MCP on stdio (`locus doctor` checks the binding)";
 
 /// Upstream MCP server closed stdout (exited or crashed) before answering.
 pub(crate) const CHILD_EOF_MSG: &str =
     "upstream MCP server exited before replying (EOF on stdout): run the \
 `[binding.providers.upstream]` command from `locus binding show <alias>` by hand to see why it \
-stops (missing binary, bad args, or a missing credential env var), then retry";
+stops (missing binary, bad args, or a missing credential env var)";
 
 /// Live connection to one upstream MCP server process.
 pub struct McpStdioClient {
@@ -158,7 +158,10 @@ impl McpStdioClient {
             if let Some(err) = msg.get("error") {
                 return Err(LocusError::msg(format!("upstream mcp error: {err}")));
             }
-            return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            return msg
+                .get("result")
+                .cloned()
+                .ok_or_else(|| LocusError::msg("upstream MCP reply is missing its result"));
         }
     }
 
@@ -259,13 +262,19 @@ impl McpStdioClient {
                 let _ = self.handshake()?;
             }
         }
-        self.request(
+        let result = self.request(
             "tools/call",
             json!({
                 "name": name,
                 "arguments": arguments,
             }),
-        )
+        )?;
+        if !result.get("content").is_some_and(Value::is_array)
+            || result.get("isError").is_some_and(|flag| !flag.is_boolean())
+        {
+            return Err(LocusError::msg("malformed upstream MCP tool result"));
+        }
+        Ok(result)
     }
 }
 

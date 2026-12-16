@@ -183,7 +183,7 @@ pub fn write_meta(dir: &Path, meta: &EngagementMeta) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", meta.alias));
     crate::store::ensure_under_dir_labeled(dir, &path, "engagements")?;
-    fs::write(&path, serde_json::to_string_pretty(meta)?)?;
+    crate::fs_atomic::write_private(&path, &serde_json::to_vec_pretty(meta)?)?;
     Ok(path)
 }
 
@@ -251,13 +251,16 @@ mod tests {
     fn meta_roundtrip_close() {
         let dir = tempdir().unwrap();
         let mut meta = EngagementMeta::open("acme", "acme-corp");
-        write_meta(dir.path(), &meta).unwrap();
+        let path = write_meta(dir.path(), &meta).unwrap();
+        let snapshot = fs::File::open(&path).unwrap();
         let loaded = read_meta(dir.path(), "acme").unwrap().unwrap();
         assert_eq!(loaded.status, "open");
         meta.mark_closed(Some("/tmp/a.jsonl".into()));
         assert_eq!(meta.status, "closed");
         assert!(meta.closed_at.is_some());
         write_meta(dir.path(), &meta).unwrap();
+        let before_close: EngagementMeta = serde_json::from_reader(snapshot).unwrap();
+        assert_eq!(before_close.status, "open");
         let closed = read_meta(dir.path(), "acme").unwrap().unwrap();
         assert_eq!(closed.status, "closed");
         assert!(closed.archive_path.is_some());
