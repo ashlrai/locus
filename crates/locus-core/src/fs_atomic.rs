@@ -21,7 +21,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 /// Open `path` read-only without following a final symlink (`O_NOFOLLOW` on
-/// Unix; ELOOP surfaces as an error). Callers still `fstat` the handle when
+/// Unix, where ELOOP surfaces as an error; `FILE_FLAG_OPEN_REPARSE_POINT` on
+/// Windows). Callers still `fstat` the handle when
 /// they need to know it is a regular file.
 pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
@@ -30,6 +31,11 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
     }
     options.open(path)
 }
