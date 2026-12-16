@@ -1083,6 +1083,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "toml_edit",
  "ureq",
  "url",
  "windows-sys 0.61.2",

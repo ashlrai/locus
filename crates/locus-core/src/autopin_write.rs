@@ -72,21 +72,28 @@ pub(crate) fn write_default_binding_with_sync(
             ));
         }
     }
-    let mut table = match &existing {
-        Some((text, _)) => toml::from_str::<toml::Table>(text)
+    // Edit in place so a hand-written (usually committed) `.locus.toml` keeps
+    // its comments, key order and formatting; only `default_binding` changes.
+    let mut doc = match &existing {
+        Some((text, _)) => text
+            .parse::<toml_edit::DocumentMut>()
             .map_err(|e| LocusError::msg(format!("{}: {e}", file.display())))?,
         None => {
-            let mut t = toml::Table::new();
-            t.insert("version".into(), toml::Value::Integer(1));
-            t
+            let mut d = toml_edit::DocumentMut::new();
+            d["version"] = toml_edit::value(1);
+            d
         }
     };
-    table.insert(
-        "default_binding".into(),
-        toml::Value::String(binding.alias.clone()),
-    );
-    let text = toml::to_string_pretty(&table)
-        .map_err(|e| LocusError::msg(format!("serialize .locus.toml: {e}")))?;
+    let mut value = toml_edit::Value::from(binding.alias.as_str());
+    if let Some(old) = doc
+        .get("default_binding")
+        .and_then(toml_edit::Item::as_value)
+    {
+        // Keep the operator's inline comment and spacing around the value.
+        *value.decor_mut() = old.decor().clone();
+    }
+    doc["default_binding"] = toml_edit::Item::Value(value);
+    let text = doc.to_string();
     let dir = file
         .parent()
         .ok_or_else(|| LocusError::msg("workspace file has no parent"))?;
