@@ -27,7 +27,9 @@ thiserror = "2"
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env", "color"] }
 clap_complete = "4"
-chrono = { version = "0.4", features = ["serde"] }
+# No `clock`: it links CoreFoundation on macOS (about 2 ms per process start).
+# `now` is `Utc::now()`; local time is crates/locus-cli/src/local_time.rs.
+chrono = { version = "0.4", default-features = false, features = ["std", "now", "serde"] }
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
