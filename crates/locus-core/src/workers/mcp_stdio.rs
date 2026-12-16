@@ -631,12 +631,14 @@ impl WorkerBackend for McpStdioBackend {
 }
 
 fn redact_known_text(text: &str, known: &[zeroize::Zeroizing<String>]) -> String {
-    known
-        .iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(text.to_string(), |text, secret| {
-            text.replace(secret.as_str(), "[redacted]")
-        })
+    // Longest first: otherwise a registered prefix of a longer secret would be
+    // replaced first and leave the longer secret's tail in the output.
+    let mut secrets: Vec<&zeroize::Zeroizing<String>> =
+        known.iter().filter(|secret| !secret.is_empty()).collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    secrets.into_iter().fold(text.to_string(), |text, secret| {
+        text.replace(secret.as_str(), "[redacted]")
+    })
 }
 
 fn redact_known_value(value: &mut Value, known: &[zeroize::Zeroizing<String>], depth: usize) {
@@ -707,6 +709,40 @@ mod community_concurrency_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn overlapping_secrets_never_leave_a_fragment_behind() {
+        // A secret that is a prefix of another must not shield the longer
+        // one's tail, regardless of the order the secrets were registered.
+        for known in [
+            vec![
+                zeroize::Zeroizing::new("synthetic-key".to_string()),
+                zeroize::Zeroizing::new("synthetic-key-TAIL42".to_string()),
+            ],
+            vec![
+                zeroize::Zeroizing::new("synthetic-key-TAIL42".to_string()),
+                zeroize::Zeroizing::new("synthetic-key".to_string()),
+            ],
+        ] {
+            let out = redact_known_text("echo synthetic-key-TAIL42!", &known);
+            assert!(!out.contains("TAIL42"), "{out}");
+            assert!(!out.contains("synthetic"), "{out}");
+        }
+    }
+
+    #[test]
+    fn redaction_covers_nested_values_and_object_keys() {
+        let known = vec![zeroize::Zeroizing::new("synthetic-s3cret".to_string())];
+        let mut value = json!({
+            "synthetic-s3cret": 1,
+            "content": [{"text": "a synthetic-s3cret b"}, 7, null, true],
+        });
+        redact_known_value(&mut value, &known, 0);
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(!text.contains("synthetic-s3cret"), "{text}");
+        assert_eq!(value["content"][1], json!(7));
+        assert_eq!(value["content"][0]["text"], json!("a [redacted] b"));
     }
 
     #[test]

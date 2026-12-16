@@ -323,4 +323,84 @@ for line in sys.stdin:
             .unwrap_or("");
         assert_eq!(text, "hello-locus");
     }
+
+    /// Spawn `sh` that emits canned output for the client, then drains stdin.
+    fn canned_server(output: &str) -> (super::super::ProcessGuard, McpStdioClient) {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf '%s' '{output}'; cat >/dev/null"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("sh available");
+        let mut guard = super::super::ProcessGuard::new(child);
+        let client = McpStdioClient::from_child(guard.child_mut()).unwrap();
+        (guard, client)
+    }
+
+    #[test]
+    fn skips_notifications_blank_lines_and_foreign_ids() {
+        let (_g, client) = canned_server(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n\
+             {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"wrong\":true}}\n\
+             {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n",
+        );
+        let result = client.request("ping", json!({})).unwrap();
+        assert_eq!(result, json!({"ok": true}));
+    }
+
+    #[test]
+    fn upstream_error_response_is_an_error_not_a_result() {
+        let (_g, client) = canned_server(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"nope\"}}\n",
+        );
+        let err = client.request("ping", json!({})).unwrap_err().to_string();
+        assert!(err.contains("upstream mcp error"), "{err}");
+        assert!(err.contains("nope"), "{err}");
+    }
+
+    #[test]
+    fn child_exit_before_reply_reports_eof() {
+        let child = Command::new("true")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut guard = super::super::ProcessGuard::new(child);
+        let client = McpStdioClient::from_child(guard.child_mut()).unwrap();
+        let err = client.request("ping", json!({})).unwrap_err().to_string();
+        assert!(err.contains("EOF") || err.contains("write mcp"), "{err}");
+    }
+
+    #[test]
+    fn content_length_framed_reply_is_understood() {
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"framed":1}}"#;
+        let framed = format!("Content-Length: {}\r\n\r\n{body}", body.len());
+        let (_g, client) = canned_server(&framed);
+        let result = client.request("ping", json!({})).unwrap();
+        assert_eq!(result, json!({"framed": 1}));
+    }
+
+    #[test]
+    fn handshake_drops_unnamed_tools_and_defaults_the_schema() {
+        let (_g, client) = canned_server(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\
+             {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"\"},{\"description\":\"x\"},{\"name\":\"a\"}]}}\n",
+        );
+        let tools = client.handshake().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "a");
+        assert_eq!(tools[0].description, "");
+        assert_eq!(tools[0].input_schema, json!({"type": "object"}));
+        // Cached: a second listing must not need the child to answer again.
+        assert_eq!(client.list_tools_cached().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn client_key_is_session_scoped_per_provider() {
+        assert_eq!(client_key("s1", "github"), "s1:github");
+        assert_ne!(client_key("s1", "github"), client_key("s2", "github"));
+        assert_ne!(client_key("s1", "github"), client_key("s1", "aws"));
+    }
 }
