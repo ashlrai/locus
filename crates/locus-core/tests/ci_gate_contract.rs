@@ -222,6 +222,7 @@ fn gate_aggregates_every_ci_job() {
         "sandbox",
         "secret-scan",
         "secret-shape",
+        "tests",
         "wrappers",
     ]
     .into_iter()
@@ -287,6 +288,15 @@ fn per_os_gates_report_from_ubuntu() {
                 .iter()
                 .any(|line| line.trim() == "runs-on: ubuntu-latest"),
             "{id} must not take a macOS or Windows runner"
+        );
+        assert!(
+            block.iter().any(|line| line.trim() == "permissions: {}"),
+            "{id} must run with empty permissions"
+        );
+        let text = block.join("\n");
+        assert!(
+            !text.contains("actions/checkout") && !text.contains("actions/setup-node"),
+            "{id} should evaluate needs inline without checkout or setup-node"
         );
     }
     for (id, runner) in [

@@ -25,11 +25,18 @@ permissions:
 
 jobs:
   test:
-    name: Test coverage
+    name: Test coverage (${{ matrix.shard }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -D warnings
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,38 +48,39 @@ jobs:
         with:
           # Required with a SHA pin: the action can no longer read it from the ref.
           toolchain: stable
-          components: rustfmt, clippy, llvm-tools-preview
+          components: llvm-tools-preview
 
+      # cargo-llvm-cov builds into target/llvm-cov-target; point rust-cache at
+      # that target dir so instrumented external dependencies are cached across runs.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target/llvm-cov-target"
+          shared-key: linux-coverage
+          cache-bin: false
+          save-if: ${{ matrix.shard == 1 && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - name: Install cargo-nextest
+      - name: Install cargo-nextest and cargo-llvm-cov
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: cargo-nextest
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: cargo-llvm-cov
+          tool: cargo-nextest,cargo-llvm-cov
 
       # show-env only sets the coverage environment. The test runner is
-      # cargo nextest itself. Fail if lcov.info was not written.
+      # cargo nextest itself. Fail if the shard's lcov file was not written.
       - name: Test with coverage
         env:
-          CARGO_TERM_COLOR: always
-          RUSTFLAGS: -D warnings
+          SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           source <(cargo llvm-cov show-env --sh)
           cargo llvm-cov clean --workspace
           set +e
-          cargo nextest run --workspace --no-fail-fast -E 'all()'
+          cargo nextest run --workspace --locked --no-fail-fast -E 'all()' --partition "count:${SHARD}/2"
           status=$?
           set -e
-          cargo llvm-cov report --lcov --output-path lcov.info
-          if [ ! -s lcov.info ]; then
-            echo "lcov.info is missing or empty" >&2
+          cargo llvm-cov report --lcov --output-path "lcov-${SHARD}.info"
+          if [ ! -s "lcov-${SHARD}.info" ]; then
+            echo "lcov-${SHARD}.info is missing or empty" >&2
             exit 1
           fi
           exit "$status"
@@ -80,8 +88,8 @@ jobs:
       - name: Upload coverage artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-lcov
-          path: lcov.info
+          name: coverage-lcov-${{ matrix.shard }}
+          path: lcov-${{ matrix.shard }}.info
           if-no-files-found: error
           retention-days: 1
 
@@ -93,21 +101,22 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    # No checkout: this job runs no repo code. It only uploads the artifact.
+    # No checkout: this job runs no repo code. It only uploads the artifacts.
     steps:
-      - name: Download coverage artifact
+      - name: Download coverage artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-lcov
+          pattern: coverage-lcov-*
+          merge-multiple: true
           path: coverage
 
-      - name: Require coverage file
-        run: test -s coverage/lcov.info
+      - name: Require coverage files
+        run: test -s coverage/lcov-1.info && test -s coverage/lcov-2.info
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
           fail_ci_if_error: false
-          files: coverage/lcov.info
+          files: coverage/lcov-1.info,coverage/lcov-2.info
           disable_search: true

@@ -28,74 +28,82 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
-  conformance:
-    name: invariants · mcp · hub-smoke · e2e
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+  rust-conformance:
+    name: invariants · mcp
     runs-on: ubuntu-latest
-    # e2e builds release binaries and runs the full shell pack
-    timeout-minutes: 90
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-
-      # Docs-only PRs skip the heavy steps below, but this job still runs and
-      # reports, so the required check never strands. Pushes, dispatches and
-      # any PR touching a non-docs path run everything. If the diff cannot be
-      # read, everything runs (fail open to the full suite).
-      - name: Classify changes
-        id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          code=true
-          if [ "$EVENT" = "pull_request" ] && files="$(git diff --name-only "$BASE...$HEAD")" && [ -n "$files" ]; then
-            if ! printf '%s\n' "$files" | grep -Evq '^(docs/[^/]+\.md|docs/assets/.*|[A-Za-z_-]+\.md|LICENSE)$'; then
-              code=false
-            fi
-          fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "full conformance suite: $code"
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        if: steps.scope.outputs.code == 'true'
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
 
-      - name: Cache cargo
-        if: steps.scope.outputs.code == 'true'
+      - name: Restore Rust test dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: conformance
+          shared-key: linux-tests-core
+          cache-bin: false
+          save-if: false
 
       - name: Install cargo-nextest
-        if: steps.scope.outputs.code == 'true'
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest
 
-      - name: Install jq
-        if: steps.scope.outputs.code == 'true'
-        # ubuntu-latest ships jq; apt only runs if an image ever drops it.
-        run: command -v jq >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq jq; }
+      - name: Invariant suite and MCP protocol
+        run: cargo nextest run -p locus-core --test invariants -p locus-mcp --locked --no-fail-fast
 
-      - name: Invariant suite (locus-core)
-        if: steps.scope.outputs.code == 'true'
-        run: cargo nextest run -p locus-core --test invariants --locked --no-fail-fast
+  hub-smoke:
+    name: hub-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: MCP protocol + transport (locus-mcp)
-        if: steps.scope.outputs.code == 'true'
-        run: cargo nextest run -p locus-mcp --locked --no-fail-fast
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - name: Restore Rust CLI dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-tests-cli
+          cache-bin: false
+          save-if: false
 
       - name: Hub contract smoke
-        if: steps.scope.outputs.code == 'true'
         run: ./scripts/hub-smoke.sh
 
+  e2e:
+    name: e2e shell pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      - name: Restore Rust release dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-release
+          cache-bin: false
+          save-if: false
+
       - name: End-to-end shell pack
-        if: steps.scope.outputs.code == 'true'
         run: ./scripts/e2e.sh
-        timeout-minutes: 60

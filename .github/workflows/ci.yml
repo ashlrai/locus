@@ -1,14 +1,15 @@
 name: CI
 
 # PR and merge_group run one fast required check (CI Gate): fmt, clippy,
-# the distribution wrapper and crypto policy checks, the sandbox tests and
-# a pinned diff secret scan. The full suite runs on the 10:00 UTC schedule
-# and on workflow_dispatch. Windows and macOS legs run only on schedule and
-# dispatch, never on pull_request or merge_group. Install smokes run at 16:23
-# UTC, off the :00, :57 and :59 slots. Per-OS gates report beside CI Gate and are not part of its
-# needs. A red scheduled run files a P0 FIX-MAIN issue (fix-main.yml). Pushes to main no
-# longer run CI: the merge queue already ran the gate on the merged tree.
-# The phantom+locus integration lives in integration.yml.
+# the distribution wrapper and crypto policy checks, sharded affected tests,
+# the sandbox tests and pinned diff secret scans. The full suite and release
+# build run in parallel on the 10:00 UTC schedule and on workflow_dispatch.
+# Windows and macOS legs run only on schedule and dispatch, never on
+# pull_request or merge_group. Install smokes run at 16:23 UTC, off the :00,
+# :57 and :59 slots. Per-OS gates report beside CI Gate and are not part of its
+# needs. A red scheduled run files a P0 FIX-MAIN issue (fix-main.yml). Pushes
+# to main no longer run CI: the merge queue already ran the gate on the merged
+# tree. The phantom+locus integration lives in integration.yml.
 on:
   pull_request:
     branches: [main, master]
@@ -60,9 +61,10 @@ jobs:
       # PR and queue runs restore the cache saved by the daily main run and
       # skip the save, so they do not pay the post-job upload.
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -73,16 +75,14 @@ jobs:
       - name: Installer target selection and installer doc
         run: python3 -m unittest discover -s scripts/tests -p 'test_installer*.py'
 
-  # Run affected Rust tests alongside Clippy on the existing wrapper runner.
   wrappers:
-    name: wrappers · crypto policy · affected tests
+    name: wrappers · crypto policy · discoverability
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Node.js
@@ -95,66 +95,48 @@ jobs:
         with:
           ruby-version: "3.3"
 
-      # Includes the crypto policy check (Tier-1).
+      # Includes the crypto policy check (Tier-1) and runs all node:test files
+      # in one parallel runner invocation instead of 20+ sequential processes.
       - name: Validate distribution wrappers
         run: |
+          set -euo pipefail
           node --check npm/install.js
           node --check npm/bin/locus.js
           node --check npm-mcp/install.js
           node --check npm-mcp/bin/locus-mcp.js
-          node --test npm/test
-          node --test scripts/release-version.test.mjs scripts/ci/release-workflow.test.mjs
+          ruby -c integrations/homebrew/Formula/locus.rb
           node scripts/release-version.mjs check
           # Keep generated agent indexes aligned with the current source docs.
           node apps/web/discoverability.mjs --check
-          node --test scripts/check-support-links.test.mjs
           # Offline link + anchor check over every tracked markdown file.
           git ls-files '*.md' | xargs node scripts/check-readme-links.mjs
-          # Exercise the dependency-free public-site contract in the required gate.
-          node --test apps/web
-          node --test scripts/install-extract.test.mjs
-          node --test scripts/check-crypto.test.mjs
-          node --test scripts/install-checksum.test.mjs
-          node --test scripts/install-download.test.mjs
-          node --test scripts/hub-smoke-syntax.test.mjs scripts/hub-smoke-home-exit-cleanup.test.mjs
-          node --test scripts/hub-smoke-temp-failures.test.mjs
-          node --test scripts/hub-smoke-err-cleanup.test.mjs
-          node --test scripts/dogfood-syntax.test.mjs scripts/dogfood-success-cleanup.test.mjs
-          bash scripts/tests/dogfood-tmpdir.sh
-          node --test scripts/e2e-syntax.test.mjs
-          node --test scripts/e2e-home-failure.test.mjs
-          node --test scripts/e2e-workspace-selection.test.mjs
-          node --test scripts/e2e-workspace-success-cleanup.test.mjs
-          node --test scripts/e2e-security-cleanup.test.mjs
-          node --test scripts/hub-integration-syntax.test.mjs
-          node --test scripts/hub-integration-stubbed-cleanup.test.mjs
-          bash scripts/tests/hub-integration-first-mktemp.sh
-          node --test scripts/ci/os-ci.test.mjs
           node scripts/check-crypto.mjs
-          ruby -c integrations/homebrew/Formula/locus.rb
-
-      - name: Install Rust toolchain
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-
-      - name: Restore Rust test dependencies
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux-tests
-          cache-bin: false
-          save-if: false
-
-      - name: Affected tests
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          CARGO_VERBS: test
-        run: node scripts/ci/os-cargo.mjs
+          bash scripts/tests/dogfood-tmpdir.sh
+          bash scripts/tests/hub-integration-first-mktemp.sh
+          node --test --test-concurrency=4 \
+            npm/test \
+            apps/web \
+            scripts/release-version.test.mjs \
+            scripts/ci/release-workflow.test.mjs \
+            scripts/check-support-links.test.mjs \
+            scripts/install-extract.test.mjs \
+            scripts/check-crypto.test.mjs \
+            scripts/install-checksum.test.mjs \
+            scripts/install-download.test.mjs \
+            scripts/hub-smoke-syntax.test.mjs \
+            scripts/hub-smoke-home-exit-cleanup.test.mjs \
+            scripts/hub-smoke-temp-failures.test.mjs \
+            scripts/hub-smoke-err-cleanup.test.mjs \
+            scripts/dogfood-syntax.test.mjs \
+            scripts/dogfood-success-cleanup.test.mjs \
+            scripts/e2e-syntax.test.mjs \
+            scripts/e2e-home-failure.test.mjs \
+            scripts/e2e-workspace-selection.test.mjs \
+            scripts/e2e-workspace-success-cleanup.test.mjs \
+            scripts/e2e-security-cleanup.test.mjs \
+            scripts/hub-integration-syntax.test.mjs \
+            scripts/hub-integration-stubbed-cleanup.test.mjs \
+            scripts/ci/os-ci.test.mjs
 
   # Tier-1 worker sandbox tests: pre-merge whenever the PR touches the sandbox,
   # locus-core, the lockfile or CI, and on every daily and dispatch run. The
@@ -167,7 +149,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 0 || 1 }}
           persist-credentials: false
 
       - name: Select
@@ -192,11 +174,13 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Cache cargo
+      - name: Restore Rust test dependencies
         if: steps.sel.outputs.run == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+          shared-key: linux-tests-core
+          cache-bin: false
+          save-if: false
 
       - name: Sandbox tests
         if: steps.sel.outputs.run == 'true'
@@ -208,16 +192,109 @@ jobs:
           # Tier-1 guard: a rename that drops every sandbox test must fail, not pass empty.
           [ "$n" -gt 0 ] || { echo "::error::no sandbox tests selected"; exit 1; }
 
-  check:
-    name: full tests · release build
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 10 * * *' }}
+  # Crate-scoped, sharded Rust test suite. Starts at t=0 in parallel with fmt,
+  # clippy, wrappers and release-build. On PR and merge_group each shard skips
+  # Rust setup completely when none of its crates are affected; on the 10:00 UTC
+  # schedule and workflow_dispatch all 4 shards run the complete suite with
+  # --no-fail-fast and warm the per-scope Linux test caches.
+  tests:
+    name: tests · ${{ matrix.name }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event.schedule == '0 10 * * *' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core-mcp (1/2)
+            crates: locus-core,locus-mcp
+            partition: count:1/2
+            cache_key: linux-tests-core
+            save_cache: true
+            run_doctests: "1"
+          - name: core-mcp (2/2)
+            crates: locus-core,locus-mcp
+            partition: count:2/2
+            cache_key: linux-tests-core
+            save_cache: false
+            run_doctests: "0"
+          - name: cli (1/2)
+            crates: locus-cli
+            partition: count:1/2
+            cache_key: linux-tests-cli
+            save_cache: true
+            run_doctests: "0"
+          - name: cli (2/2)
+            crates: locus-cli
+            partition: count:2/2
+            cache_key: linux-tests-cli
+            save_cache: false
+            run_doctests: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 0 || 1 }}
+          persist-credentials: false
+
+      - name: Select affected crates
+        id: sel
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CRATE_SCOPE: ${{ matrix.crates }}
+          OS_CARGO_ALL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
+        run: node scripts/ci/os-cargo.mjs select
+
+      - name: Install Rust toolchain
+        if: steps.sel.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+
+      # Only default-branch full runs write the shared per-scope test caches;
+      # PR and merge_group runs restore them without paying post-job upload.
+      - name: Cache Rust test dependencies
+        if: steps.sel.outputs.run == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ matrix.cache_key }}
+          cache-bin: false
+          save-if: ${{ matrix.save_cache && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Install cargo-nextest
+        if: steps.sel.outputs.run == 'true'
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest
+
+      - name: Run shard tests
+        if: steps.sel.outputs.run == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CARGO_VERBS: nextest
+          CRATE_SCOPE: ${{ matrix.crates }}
+          NEXTEST_PARTITION: ${{ matrix.partition }}
+          RUN_DOCTESTS: ${{ matrix.run_doctests }}
+          OS_CARGO_ALL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
+        run: node scripts/ci/os-cargo.mjs
+
+  # Runs in parallel with the 4-shard `tests` job on the 10:00 UTC schedule and
+  # on workflow_dispatch. Warms `linux-release` for install-smoke-linux and
+  # conformance e2e without polluting the debug test caches.
+  check:
+    name: release build · e2e gate
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '0 10 * * *' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -229,31 +306,15 @@ jobs:
         with:
           node-version: 20
 
-      # The default-branch full suite warms the test dependency cache that
-      # the affected-test leg restores. Clippy keeps its own cache.
-      - name: Cache Rust test dependencies
+      - name: Cache Rust release dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: linux-tests
+          shared-key: linux-release
           cache-bin: false
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
-        with:
-          tool: cargo-nextest
-
-      # nextest: every test in its own process, parallel across binaries.
-      # Doctests are not run by nextest, so they stay on cargo test --doc.
-      # Scheduled and dispatch runs always run the complete suite.
-      - name: Test
-        run: cargo nextest run --workspace --no-fail-fast
-
-      - name: Doctests
-        run: cargo test --workspace --doc
-
       - name: Release build
-        run: cargo build --workspace --release
+        run: cargo build --workspace --release --locked
 
       # The release guide requires this shell suite in addition to Rust tests.
       # It uses disposable Locus homes, synthetic fixtures and loopback servers.
@@ -265,9 +326,10 @@ jobs:
           for tool in bash cargo python3 curl git jq; do
             command -v "$tool" >/dev/null || { echo "missing e2e prerequisite: $tool" >&2; exit 1; }
           done
-          node --test scripts/ci/e2e-release-gate.test.mjs
-          node --test scripts/e2e-security-home-selection.test.mjs
-          node --test scripts/e2e-security-workspace-selection.test.mjs
+          node --test --test-concurrency=4 \
+            scripts/ci/e2e-release-gate.test.mjs \
+            scripts/e2e-security-home-selection.test.mjs \
+            scripts/e2e-security-workspace-selection.test.mjs
           bash scripts/e2e.test.sh
           bash scripts/e2e.sh
 
@@ -309,6 +371,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: msrv-1.89.0
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Check
         run: cargo +1.89.0 check --workspace --locked
@@ -392,13 +456,14 @@ jobs:
           git diff --no-color --no-ext-diff --no-textconv --text "${base}" "${HEAD_SHA}" > "${RUNNER_TEMP}/candidate.diff"
           perl .github/tests/secret-shape/scrub.pl --check --allow-fixtures < "${RUNNER_TEMP}/candidate.diff"
 
-  # The one required check. Every event needs the fast job and the secret
-  # scan; scheduled and dispatch runs also need the full suite and MSRV.
+  # The one required check. PR and merge_group runs need fast, wrappers,
+  # sandbox, sharded tests and both secret scans; scheduled full-suite and
+  # dispatch runs also need check (release build + e2e) and msrv.
   # Any needed job that is not success (failure, cancelled or skipped) fails.
   gate:
     name: CI Gate
     if: always()
-    needs: [fast, wrappers, sandbox, secret-scan, check, msrv, secret-shape]
+    needs: [fast, wrappers, sandbox, tests, secret-scan, check, msrv, secret-shape]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
@@ -411,10 +476,18 @@ jobs:
         run: |
           set -euo pipefail
           # Exact dependency keys: a missing or extra job fails closed.
-          printf '%s' "$NEEDS" | jq -e --argjson exp "[\"check\", \"fast\", \"msrv\", \"sandbox\", \"secret-scan\", \"secret-shape\", \"wrappers\"]" '(keys | sort) == $exp' > /dev/null || { echo "::error::gate dependency inventory changed"; exit 1; }
+          printf '%s' "$NEEDS" | jq -e --argjson exp "[\"check\", \"fast\", \"msrv\", \"sandbox\", \"secret-scan\", \"secret-shape\", \"tests\", \"wrappers\"]" '(keys | sort) == $exp' > /dev/null || { echo "::error::gate dependency inventory changed"; exit 1; }
           full=false
+          smoke=false
           if [ "$EVENT" = "workflow_dispatch" ] || { [ "$EVENT" = "schedule" ] && [ "$SCHEDULE" = "$FULL_SUITE_CRON" ]; }; then full=true; fi
-          bad="$(printf '%s' "$NEEDS" | jq -r --argjson full "$full" 'to_entries[] | select(.value.result != "success") | select(($full | not) and (.key == "check" or .key == "msrv") and .value.result == "skipped" | not) | "\(.key)=\(.value.result)"')"
+          if [ "$EVENT" = "schedule" ] && [ "$SCHEDULE" = "$INSTALL_SMOKE_CRON" ]; then smoke=true; fi
+          bad="$(printf '%s' "$NEEDS" | jq -r --argjson full "$full" --argjson smoke "$smoke" '
+            to_entries[]
+            | select(.value.result != "success")
+            | select((($full | not) and (.key == "check" or .key == "msrv") and .value.result == "skipped") | not)
+            | select(($smoke and .key == "tests" and .value.result == "skipped") | not)
+            | "\(.key)=\(.value.result)"
+          ')"
           if [ -n "$bad" ]; then echo "::error::CI Gate: $bad"; exit 1; fi
           echo "CI Gate passed ($EVENT)"
 
@@ -423,7 +496,7 @@ jobs:
     # ci-efficiency). One line per failed job from the needs context only: no
     # logs or env, read-only token, passed through the pinned scrub.pl.
     name: Daily fixup queue
-    needs: [fast, wrappers, sandbox, check, msrv, secret-scan, secret-shape, gate]
+    needs: [fast, wrappers, sandbox, tests, check, msrv, secret-scan, secret-shape, gate]
     if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -473,12 +546,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 0 || 1 }}
           persist-credentials: false
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
       - id: plan
         name: Decide which OS legs run
         env:
@@ -505,7 +574,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -516,14 +584,16 @@ jobs:
         with:
           node-version: 20
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || github.event_name == 'push' }}
-      - name: Affected check, build, and test
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      - name: Build and test
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CARGO_VERBS: build,test
           OS_CARGO_ALL: "1"
         run: node scripts/ci/os-cargo.mjs
 
@@ -537,7 +607,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -548,15 +617,16 @@ jobs:
         with:
           node-version: 20
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || github.event_name == 'push' }}
-      - name: Affected check and build
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      - name: Build all targets
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          CARGO_VERBS: check,build
+          CARGO_VERBS: build
           OS_CARGO_ALL: "1"
         run: node scripts/ci/os-cargo.mjs
 
@@ -580,9 +650,11 @@ jobs:
         with:
           node-version: 20
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || github.event_name == 'push' }}
+          shared-key: linux-release
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       - name: This commit
         run: node scripts/ci/install-smoke.mjs commit
       - name: Latest published release
@@ -611,9 +683,11 @@ jobs:
         with:
           node-version: 20
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || github.event_name == 'push' }}
+          shared-key: install-smoke
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       - name: This commit
         run: node scripts/ci/install-smoke.mjs commit
       - name: Latest published release
@@ -642,9 +716,11 @@ jobs:
         with:
           node-version: 20
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group' || github.event_name == 'push' }}
+          shared-key: install-smoke
+          cache-bin: false
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       - name: This commit
         run: node scripts/ci/install-smoke.mjs commit
       - name: Latest published release
@@ -656,23 +732,21 @@ jobs:
   gate-linux:
     name: Gate (linux)
     if: always()
-    needs: [fast, wrappers, sandbox, secret-scan, secret-shape, check, msrv, install-smoke-linux]
+    needs: [fast, wrappers, sandbox, tests, secret-scan, secret-shape, check, msrv, install-smoke-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: {}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
       - name: Require this OS
         env:
           NEEDS: ${{ toJSON(needs) }}
           GATE_NAME: Gate (linux)
-        run: node scripts/ci/os-gate.mjs
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEEDS" | jq -e 'type == "object" and length > 0' >/dev/null || { echo "::error::${GATE_NAME} could not read needs"; exit 1; }
+          bad="$(printf '%s' "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"')"
+          if [ -n "$bad" ]; then echo "::error::${GATE_NAME}: $bad"; exit 1; fi
+          echo "${GATE_NAME} passed"
 
   gate-windows:
     name: Gate (windows)
@@ -680,20 +754,18 @@ jobs:
     needs: [os-classify, windows-fast, install-smoke-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: {}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
       - name: Require this OS
         env:
           NEEDS: ${{ toJSON(needs) }}
           GATE_NAME: Gate (windows)
-        run: node scripts/ci/os-gate.mjs
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEEDS" | jq -e 'type == "object" and length > 0' >/dev/null || { echo "::error::${GATE_NAME} could not read needs"; exit 1; }
+          bad="$(printf '%s' "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"')"
+          if [ -n "$bad" ]; then echo "::error::${GATE_NAME}: $bad"; exit 1; fi
+          echo "${GATE_NAME} passed"
 
   gate-macos:
     name: Gate (macos)
@@ -701,17 +773,15 @@ jobs:
     needs: [os-classify, macos-fast, install-smoke-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: {}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 20
       - name: Require this OS
         env:
           NEEDS: ${{ toJSON(needs) }}
           GATE_NAME: Gate (macos)
-        run: node scripts/ci/os-gate.mjs
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEEDS" | jq -e 'type == "object" and length > 0' >/dev/null || { echo "::error::${GATE_NAME} could not read needs"; exit 1; }
+          bad="$(printf '%s' "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key)=\(.value.result)"')"
+          if [ -n "$bad" ]; then echo "::error::${GATE_NAME}: $bad"; exit 1; fi
+          echo "${GATE_NAME} passed"
