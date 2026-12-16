@@ -211,4 +211,77 @@ mod tests {
             )
         );
     }
+
+    fn minted() -> (SealKey, CapabilityTicket) {
+        let key = SealKey::generate();
+        let t = mint_ticket(
+            &key,
+            "ses_1",
+            "bnd_1",
+            "tool.a",
+            Some(Duration::seconds(60)),
+        )
+        .unwrap();
+        (key, t)
+    }
+
+    #[test]
+    fn every_bound_field_is_tamper_evident() {
+        let (key, t) = minted();
+        verify_ticket(&key, &t).unwrap();
+        let mut a = t.clone();
+        a.session_id = "ses_2".into();
+        let mut b = t.clone();
+        b.binding_id = "bnd_2".into();
+        let mut c = t.clone();
+        c.exp += 1; // extending the lifetime must not be possible
+        let mut d = t.clone();
+        d.ticket_id = format!("{TICKET_ID_PREFIX}{}", "0".repeat(64));
+        for forged in [a, b, c, d] {
+            let err = verify_ticket(&key, &forged).unwrap_err().to_string();
+            assert!(err.contains("HMAC mismatch"), "{err}");
+        }
+    }
+
+    #[test]
+    fn malformed_tickets_are_rejected_before_hmac() {
+        let (key, t) = minted();
+        let mut bad_prefix = t.clone();
+        bad_prefix.ticket_id = t.ticket_id.replacen("cap_", "tok_", 1);
+        assert!(verify_ticket(&key, &bad_prefix)
+            .unwrap_err()
+            .to_string()
+            .contains("invalid prefix"));
+        let mut empty_tool = t.clone();
+        empty_tool.tool.clear();
+        assert!(verify_ticket(&key, &empty_tool)
+            .unwrap_err()
+            .to_string()
+            .contains("incomplete"));
+        let mut truncated = t;
+        truncated.ticket_id.truncate(20);
+        assert!(verify_ticket(&key, &truncated).is_err());
+    }
+
+    #[test]
+    fn non_positive_ttl_falls_back_to_default_and_ids_are_per_tool() {
+        let key = SealKey::generate();
+        for ttl in [
+            Some(Duration::seconds(0)),
+            Some(Duration::seconds(-5)),
+            None,
+        ] {
+            let t = mint_ticket(&key, "s", "b", "t", ttl).unwrap();
+            let now = Utc::now().timestamp();
+            assert!(t.exp > now && t.exp <= now + DEFAULT_TICKET_TTL_SECS + 2);
+            verify_ticket(&key, &t).unwrap();
+        }
+        let a = mint_ticket(&key, "s", "b", "tool.a", Some(Duration::seconds(60))).unwrap();
+        let b = mint_ticket(&key, "s", "b", "tool.b", Some(Duration::seconds(60))).unwrap();
+        assert_ne!(a.ticket_id, b.ticket_id);
+        // A ticket minted for one tool cannot be replayed for another.
+        let mut replay = a;
+        replay.tool = b.tool;
+        assert!(verify_ticket(&key, &replay).is_err());
+    }
 }
