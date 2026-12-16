@@ -67,9 +67,6 @@ pub enum LocusError {
         allowed: Vec<String>,
     },
 
-    #[error("workspace requires an active pin (require_pin = true in .locus.toml); run `locus enter <alias>` (`locus binding list` shows aliases)")]
-    PinRequired,
-
     // The wrapped errors below are deliberately NOT `#[source]`/`#[from]`:
     // the Display already carries the inner text, and a source would make
     // anyhow's `{:#}` chain print it twice ("io: Permission denied: Permission
@@ -189,7 +186,6 @@ mod tests {
                 LocusError::SessionFrozen("drift".into()),
                 "`locus binding show <alias>`",
             ),
-            (LocusError::PinRequired, "`locus enter <alias>`"),
             (
                 LocusError::AuthorityAnchorUnavailable("no supervised broker".into()),
                 "human re-pin required: run `locus enter <alias>` from an operator shell",
