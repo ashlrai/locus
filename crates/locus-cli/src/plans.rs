@@ -341,7 +341,7 @@ pub(super) fn plan_graph(sub: GraphCmd, json: bool) -> Result<()> {
         }
         GraphCmd::Import { path, force } => {
             // Decrypts (read-only) so a wrong passphrase fails like the real run.
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph import <file>")?;
             let preview = s
                 .graph_import_preview(&path, passphrase.as_str(), force)
                 .context("graph import")?;

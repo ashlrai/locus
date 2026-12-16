@@ -1519,6 +1519,18 @@ fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
         "binding rm" => "locus binding rm <alias> --yes   (`locus binding list` shows aliases)",
         "binding add" => "locus binding add <alias> --tenant <tenant> --provider github --account <account> --credential-ref env:VAR",
         "workspace" => "locus workspace --default <alias>",
+        "setup" => "locus setup --client claude   (claude|cursor|codex|grok|gemini|generic; --print previews)",
+        "agent setup" => "locus agent setup --dry-run   (then --apply to write; --client claude|cursor|codex|grok|gemini|generic|all)",
+        "approve" | "approve grant" | "approve deny" => "locus approve list   (then `locus approve grant <id> --as <label>` or `locus approve deny <id>`)",
+        "mcp mint" => "locus mcp mint --binding <alias>   (`locus binding list` shows aliases)",
+        "mcp revoke" => "locus mcp revoke <grant-id>",
+        "graph export" => "LOCUS_GRAPH_PASSPHRASE=\"<passphrase>\" locus graph export --out <file>",
+        "graph import" => "LOCUS_GRAPH_PASSPHRASE=\"<passphrase>\" locus graph import <file>",
+        "offboard" => "locus offboard <alias>   (`locus binding list` shows aliases)",
+        "binding" => "locus binding list | show <alias> | add <alias> ... | rm <alias> --yes",
+        "upstream" => "locus upstream list",
+        "adapter" => "locus adapter list",
+        "doctor" => "locus doctor   (--fix repairs what it can; --json for machines)",
         _ => "",
     };
     if example.is_empty() {
@@ -3904,12 +3916,15 @@ fn cmd_leave_force(no_verifier: bool, json: bool) -> Result<()> {
 /// Graph passphrase: `LOCUS_GRAPH_PASSPHRASE`, else a prompt only when interactive.
 /// Never prompts when stdin is not a terminal, under `--json`, or with
 /// `LOCUS_NON_INTERACTIVE` set.
-fn graph_passphrase(json: bool) -> Result<impl std::ops::Deref<Target = String>> {
+///
+/// `verb` is the command line the fix names, so an import failure never tells
+/// the operator to run an export.
+fn graph_passphrase(json: bool, verb: &str) -> Result<impl std::ops::Deref<Target = String>> {
     let in_env = env::var_os(locus_core::GRAPH_PASSPHRASE_ENV).is_some_and(|v| !v.is_empty());
     if !in_env && !dry_run::interactive(json) {
         bail!(
             "cannot encrypt or decrypt binding graph: {} is not set and prompting is disabled (non-interactive) — \
-             run interactively in a terminal, or set it before running: `{}=\"<passphrase>\" locus graph export --out <file>`",
+             run interactively in a terminal, or set it before running: `{}=\"<passphrase>\" locus {verb}`",
             locus_core::GRAPH_PASSPHRASE_ENV,
             locus_core::GRAPH_PASSPHRASE_ENV
         );
@@ -3979,7 +3994,7 @@ fn cmd_graph(sub: GraphCmd, json: bool, dry_run: bool) -> Result<()> {
             Ok(())
         }
         GraphCmd::Export { bindings, out } => {
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph export --out <file>")?;
             let out_path = out.unwrap_or_else(|| PathBuf::from(default_export_filename()));
             let aliases = bindings.as_deref();
             let result = s
@@ -4013,7 +4028,7 @@ fn cmd_graph(sub: GraphCmd, json: bool, dry_run: bool) -> Result<()> {
             Ok(())
         }
         GraphCmd::Import { path, force } => {
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph import <file>")?;
             let result = s
                 .graph_import(&path, passphrase.as_str(), force)
                 .context("graph import")?;
@@ -13132,6 +13147,17 @@ mod json_parse_error_tests {
             (&["binding", "show"], "locus binding show <alias>"),
             (&["binding", "rm", "x"], "locus binding rm <alias> --yes"),
             (&["workspace", "init"], "locus workspace --default <alias>"),
+            (&["setup", "claude"], "locus setup --client claude"),
+            (&["agent", "setup"], "locus agent setup --dry-run"),
+            (&["approve", "nope"], "locus approve list"),
+            (&["approve", "deny"], "locus approve deny <id>"),
+            (&["mcp", "mint"], "locus mcp mint --binding <alias>"),
+            (&["graph", "import"], "locus graph import <file>"),
+            (&["graph", "export"], "locus graph export --out <file>"),
+            (&["offboard"], "locus offboard <alias>"),
+            (&["binding", "ls"], "locus binding list"),
+            (&["upstream", "show"], "locus upstream list"),
+            (&["adapter", "show"], "locus adapter list"),
             (&["bogus"], "locus --help"),
             (&["--json", "binding", "frobnicate"], "locus binding --help"),
             (&["--debug", "doctor", "--nope"], "locus doctor --help"),
