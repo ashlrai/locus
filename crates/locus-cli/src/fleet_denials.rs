@@ -5,7 +5,7 @@
 //! log is scanned once — corrupt lines skipped exactly like
 //! `Store::read_audit_events` — retaining only fixed denial kinds and their
 //! 1-based positions among parsed records.
-use locus_core::{audit_events_path, locus_home, scan_audit_events};
+use locus_core::{audit_events_path, locus_home, scan_audit_ops};
 use serde::Serialize;
 use std::ops::ControlFlow;
 
@@ -48,8 +48,8 @@ fn scan(cursor: Option<usize>) -> anyhow::Result<(usize, Vec<Denial>)> {
     let path = audit_events_path(&locus_home().map_err(|_| unavailable())?);
     let page_end = cursor.map(|c| c.saturating_add(WINDOW));
     let mut denials = Vec::new();
-    let parsed = scan_audit_events(&path, |parsed, event| {
-        if let Some(kind) = classify(&event.op) {
+    let parsed = scan_audit_ops(&path, |parsed, op, _line| {
+        if let Some(kind) = classify(op) {
             denials.push(Denial {
                 position: parsed,
                 kind,
