@@ -271,7 +271,14 @@ impl Store {
             "archives",
             "runtime",
         ] {
-            fs::create_dir_all(home.join(dir))?;
+            // `create_dir_all` issues a failing mkdir before it stats an
+            // existing directory; the steady state is "already there", so
+            // probe first (one stat instead of mkdir + stat, nine times per
+            // open, which every MCP request pays).
+            let path = home.join(dir);
+            if !path.is_dir() {
+                fs::create_dir_all(&path)?;
+            }
         }
         Ok(home)
     }
@@ -3707,26 +3714,34 @@ pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) ->
     {
         return Err(refused());
     }
-    // When both exist, also compare canonical prefixes
-    if base.exists() && path.exists() {
-        let base_c = fs::canonicalize(base)?;
-        let path_c = fs::canonicalize(path)?;
+    // Compare canonical prefixes. Canonicalizing is itself the existence
+    // probe (NotFound = absent), so no separate stat per path.
+    let Some(base_c) = canonicalize_if_exists(base)? else {
+        return Ok(());
+    };
+    if let Some(path_c) = canonicalize_if_exists(path)? {
         if !path_c.starts_with(&base_c) {
             return Err(refused());
         }
-    } else if base.exists() {
-        let base_c = fs::canonicalize(base)?;
-        // Resolve parent + file name against base
-        if let Some(parent) = path.parent() {
-            if parent.exists() {
-                let parent_c = fs::canonicalize(parent)?;
-                if !parent_c.starts_with(&base_c) {
-                    return Err(refused());
-                }
+    } else if let Some(parent) = path.parent() {
+        // Resolve the parent (when present) against base instead.
+        if let Some(parent_c) = canonicalize_if_exists(parent)? {
+            if !parent_c.starts_with(&base_c) {
+                return Err(refused());
             }
         }
     }
     Ok(())
+}
+
+/// `fs::canonicalize`, mapping NotFound to `None` (replaces `exists()` +
+/// `canonicalize`, which stat the same path twice).
+fn canonicalize_if_exists(path: &Path) -> Result<Option<PathBuf>> {
+    match fs::canonicalize(path) {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Doctor / ops view of `$LOCUS_HOME/approvals`.
@@ -4418,6 +4433,36 @@ pub fn locus_home() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn containment_check_keeps_refusing_escapes_and_allows_missing_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("base");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(base.join("inner")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let check = |p: &std::path::Path| super::ensure_under_dir_labeled(&base, p, "store");
+
+        // Existing path inside, and a not-yet-created file inside an existing dir.
+        assert!(check(&base.join("inner")).is_ok());
+        assert!(check(&base.join("inner/new.toml")).is_ok());
+        // Missing base: nothing to compare against.
+        assert!(super::ensure_under_dir_labeled(&d.path().join("nope"), &base, "store").is_ok());
+        // Lexical traversal.
+        assert!(check(&base.join("../outside")).is_err());
+        // A path (or only its parent) outside the base is refused.
+        assert!(check(&outside).is_err());
+        assert!(check(&outside.join("new.toml")).is_err());
+        #[cfg(unix)]
+        {
+            // Symlink escape: existing target, missing leaf through it, and dangling.
+            std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
+            assert!(check(&base.join("link")).is_err());
+            assert!(check(&base.join("link/new.toml")).is_err());
+            std::os::unix::fs::symlink(d.path().join("gone"), base.join("dangling")).unwrap();
+            assert!(check(&base.join("dangling")).is_ok());
+        }
+    }
+
     #[test]
     fn terse_refusals_name_the_command_that_fixes_them() {
         let d = tempfile::tempdir().unwrap();
