@@ -5818,7 +5818,7 @@ fn community_search_in(
     if !warnings.is_empty() {
         bail!("community index fetch failed, so nothing was selected (partial results are never used); check network access and the configured URLs with `locus adapter registry index list`");
     }
-    Ok(hits.into_iter().map(|hit| hit.entry).collect())
+    Ok(hits)
 }
 
 fn cmd_adapter_index(sub: AdapterIndexCmd, json: bool) -> Result<()> {

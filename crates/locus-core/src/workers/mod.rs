@@ -114,8 +114,6 @@ pub struct WorkerToolResult {
 
 /// Backend that owns how tools are served for a provider.
 pub trait WorkerBackend: Send + Sync {
-    fn name(&self) -> &'static str;
-
     /// Ensure a slot is ready for the given provider binding.
     fn ensure(
         &self,
@@ -565,7 +563,7 @@ for line in sys.stdin:
         assert_eq!(slot.state, WorkerState::Running);
         assert!(slot.pid.is_some());
         let tools = backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .unwrap();
         assert!(tools.iter().any(|t| t.name == "ping"));
         let r = backend
@@ -594,7 +592,7 @@ for line in sys.stdin:
         assert_eq!(slot.key.provider, "github");
         for spelling in ["GitHub", "github"] {
             let tools = backend
-                .list_upstream_tools(&session.session_id, spelling)
+                .list_upstream_tools_for(&session.session_id, None, spelling)
                 .unwrap();
             assert!(tools.iter().any(|t| t.name == "ping"), "{spelling}");
         }
@@ -611,7 +609,7 @@ for line in sys.stdin:
         assert!(!after.ok);
         assert_eq!(after.content["error"], "mcp_stdio_not_connected");
         assert!(backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .is_err());
     }
 
@@ -630,15 +628,15 @@ for line in sys.stdin:
         let slot = backend.ensure(&session, &binding, pb, &work_dir).unwrap();
 
         assert!(backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .is_ok());
         // The only live client belongs to `session`/github: it must not be
         // offered to another session or under another provider name.
         assert!(backend
-            .list_upstream_tools(&other.session_id, "github")
+            .list_upstream_tools_for(&other.session_id, None, "github")
             .is_err());
         assert!(backend
-            .list_upstream_tools(&session.session_id, "supabase")
+            .list_upstream_tools_for(&session.session_id, None, "supabase")
             .is_err());
         assert!(backend
             .list_upstream_tools_for(&session.session_id, Some("beta"), "github")
@@ -665,7 +663,7 @@ for line in sys.stdin:
         assert!(err.contains("failed to spawn mcp_stdio worker"), "{err}");
         assert!(err.contains("/nonexistent/locus-test-mcp-server"), "{err}");
         assert!(backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .is_err());
 
         let empty = McpStdioBackend::new(McpStdioConfig {

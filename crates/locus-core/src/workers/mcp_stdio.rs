@@ -325,15 +325,6 @@ impl McpStdioBackend {
         Ok(())
     }
 
-    /// List tools from a live upstream client (handshake if needed).
-    pub fn list_upstream_tools(
-        &self,
-        session_id: &str,
-        provider: &str,
-    ) -> Result<Vec<super::UpstreamTool>> {
-        self.list_upstream_tools_for(session_id, None, provider)
-    }
-
     /// List tools; `binding_alias` disambiguates namespaced multi-bind clients.
     pub fn list_upstream_tools_for(
         &self,
@@ -372,10 +363,6 @@ impl McpStdioBackend {
 }
 
 impl WorkerBackend for McpStdioBackend {
-    fn name(&self) -> &'static str {
-        "mcp_stdio"
-    }
-
     fn ensure(
         &self,
         session: &Session,
