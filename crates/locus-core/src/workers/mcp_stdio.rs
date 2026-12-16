@@ -320,16 +320,6 @@ impl McpStdioBackend {
         Ok(())
     }
 
-    /// Whether this backend will apply sandbox on spawn (config or env).
-    pub fn sandbox_active(&self) -> bool {
-        sandbox_enabled(self.config.sandbox)
-    }
-
-    /// Whether network isolation is requested (config or env); only applied when sandboxed.
-    pub fn sandbox_no_network_active(&self) -> bool {
-        sandbox_no_network_enabled(self.config.sandbox_no_network)
-    }
-
     /// List tools from a live upstream client (handshake if needed).
     pub fn list_upstream_tools(
         &self,
@@ -377,15 +367,6 @@ impl McpStdioBackend {
             redact_known_value(&mut tool.input_schema, &known, 0);
         }
         Ok(tools)
-    }
-
-    /// Convenience: tool names only.
-    pub fn upstream_tools(&self, session_id: &str, provider: &str) -> Result<Vec<String>> {
-        Ok(self
-            .list_upstream_tools(session_id, provider)?
-            .into_iter()
-            .map(|t| t.name)
-            .collect())
     }
 }
 

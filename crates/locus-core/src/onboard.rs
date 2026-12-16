@@ -593,10 +593,6 @@ impl OnboardPlan {
             self.completed.push(step.to_string());
         }
     }
-
-    pub fn candidate_key(c: &DetectedCandidate) -> String {
-        format!("{}|{}|{}", c.source, c.provider, c.account_hint)
-    }
 }
 
 #[cfg(test)]
@@ -775,11 +771,6 @@ mod tests {
         assert!(!OnboardPlan::plan_path(&home).exists());
     }
 
-    #[test]
-    fn candidate_key_stable() {
-        let c = DetectedCandidate::new("gh", "github", "octocat", "d");
-        assert_eq!(OnboardPlan::candidate_key(&c), "gh|github|octocat");
-    }
     #[cfg(unix)]
     #[test]
     fn hung_gh_probe_returns_before_deadline_without_auth_access() {
