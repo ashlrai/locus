@@ -49,14 +49,11 @@ fn phm_refs_needing_probe(
     store: &Store,
     already_unresolved: &[CredentialResolutionIssue],
 ) -> Vec<(String, String)> {
-    let Ok(summaries) = store.list_bindings() else {
+    let Ok(bindings) = store.load_bindings() else {
         return Vec::new();
     };
     let mut needed: Vec<(String, String)> = Vec::new();
-    for sum in summaries {
-        let Ok(binding) = store.load_binding(&sum.alias) else {
-            continue;
-        };
+    for binding in bindings {
         for p in &binding.providers {
             let CredentialRef::Phantom { name } = CredentialRef::parse(&p.credential_ref) else {
                 continue;

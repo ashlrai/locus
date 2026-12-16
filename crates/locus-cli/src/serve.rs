@@ -403,7 +403,7 @@ async fn api_doctor(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
-    let _ = s.check_drift_and_freeze();
+    // build_doctor_report runs the drift check itself.
     let report = gather_doctor(&s).map_err(store_err)?;
     let v = serde_json::to_value(&report).map_err(|e| {
         (

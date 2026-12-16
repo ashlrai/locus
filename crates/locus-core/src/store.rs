@@ -815,6 +815,16 @@ impl Store {
     }
 
     pub fn list_bindings(&self) -> Result<Vec<BindingSummary>> {
+        Ok(self
+            .load_bindings()?
+            .iter()
+            .map(BindingSummary::from)
+            .collect())
+    }
+
+    /// Every binding, sorted by file name, read and parsed once under one
+    /// bindings lock. Fails closed on the first unreadable or invalid file.
+    pub fn load_bindings(&self) -> Result<Vec<Binding>> {
         let _lock = self.lock_bindings_for_read()?;
         let mut out = Vec::new();
         let dir = self.bindings_dir();
@@ -836,7 +846,7 @@ impl Store {
             let raw = fs::read_to_string(&path).map_err(|_| binding_unreadable_error(label))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
-            out.push(BindingSummary::from(&binding));
+            out.push(binding);
         }
         Ok(out)
     }
@@ -3491,10 +3501,7 @@ impl Store {
         let mut writable = false;
 
         if exists {
-            // Probe writability without leaving debris when possible
-            let probe = dir.join(".locus_write_probe");
-            writable = fs::write(&probe, b"ok").is_ok();
-            let _ = fs::remove_file(&probe);
+            writable = dir_is_writable(&dir);
 
             if let Ok(entries) = fs::read_dir(&dir) {
                 for ent in entries.flatten() {
@@ -3654,6 +3661,38 @@ fn sanitize_session_suffix(suffix: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Whether this process may create entries in `dir`.
+///
+/// Unix asks the kernel (`faccessat` with the effective ids) instead of
+/// creating and unlinking a probe file, so a read-only diagnostic such as
+/// `locus doctor` writes nothing and pays no create/unlink per run.
+#[cfg(unix)]
+fn dir_is_writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the whole call.
+    let rc = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    };
+    rc == 0
+}
+
+/// Whether this process may create entries in `dir` (create-and-remove probe).
+#[cfg(not(unix))]
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(".locus_write_probe");
+    let writable = fs::write(&probe, b"ok").is_ok();
+    let _ = fs::remove_file(&probe);
+    writable
 }
 
 /// Ensure `path` resolves under `base` (no path traversal escapes).
@@ -5777,6 +5816,33 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(h.writable);
         assert!(h.ok);
         assert_eq!(h.total, 0);
+    }
+
+    /// Doctor's approvals check is a pure read: it must not create (or leave)
+    /// a probe file, and it must still notice a directory it cannot write.
+    #[cfg(unix)]
+    #[test]
+    fn approvals_health_probes_writability_without_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let approvals = store.approvals_dir();
+        let entries = || fs::read_dir(&approvals).unwrap().count();
+        let mtime = || fs::metadata(&approvals).unwrap().modified().unwrap();
+        let (before_entries, before_mtime) = (entries(), mtime());
+        assert!(store.approvals_health().unwrap().writable);
+        assert_eq!(entries(), before_entries);
+        assert_eq!(mtime(), before_mtime, "health check modified the dir");
+
+        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o500)).unwrap();
+        let h = store.approvals_health().unwrap();
+        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!h.writable, "read-only approvals dir reported writable");
+            assert!(!h.ok);
+        }
+        assert!(!dir_is_writable(&approvals.join("missing")));
     }
 
     #[test]
