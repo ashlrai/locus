@@ -2549,21 +2549,12 @@ fn missing_control_capability_persist_error() -> anyhow::Error {
     )
 }
 
-/// Safe alias token for copy-pasteable commands (falls back to `<alias>`).
-fn safe_alias_hint(alias: &str) -> &str {
-    if locus_core::recovery::is_plain_alias(alias) {
-        alias
-    } else {
-        "<alias>"
-    }
-}
-
 /// Alias ergonomics for enter/pin: a bare BindingNotFound becomes a message
 /// listing known aliases plus a nearest-match suggestion. Never alters the
 /// fail-closed outcome — only the operator-facing text.
 fn with_alias_suggestions(s: &Store, err: locus_core::LocusError) -> anyhow::Error {
     if let locus_core::LocusError::BindingNotFound(missing) = &err {
-        let add_alias = safe_alias_hint(missing);
+        let add_alias = locus_core::recovery::alias_or_placeholder(missing);
         if let Ok(list) = s.list_bindings() {
             let aliases: Vec<String> = list.into_iter().map(|b| b.alias).collect();
             if aliases.is_empty() {
@@ -4393,7 +4384,7 @@ fn pin_check_failed_message(issues: &[String]) -> String {
 }
 
 fn session_frozen_message(alias: &str, issues: &[String]) -> String {
-    let safe = safe_alias_hint(alias);
+    let safe = locus_core::recovery::alias_or_placeholder(alias);
     format!(
         "session_frozen: binding drifted under the active pin ({}); nothing was run — \
          review the binding with `locus binding show {safe}`, then re-pin with `locus enter {safe}`",
@@ -4410,11 +4401,11 @@ fn delegated_resolve_refused(command: &str) -> anyhow::Error {
 
 /// A delegated session is bound to one binding and cannot select another.
 fn delegated_binding_refused(command: &str, requested: &str, bound: &str) -> anyhow::Error {
-    let bound = safe_alias_hint(bound);
+    let bound = locus_core::recovery::alias_or_placeholder(bound);
     anyhow!(
         "locus {command} cannot select binding `{}`: this delegated session (child or explicit `LOCUS_SESSION_ID`) is bound to `{bound}` and cannot switch bindings — \
          re-run with `locus {command} -b {bound} -- <command>`, or run from an operator shell after `unset LOCUS_SESSION_ID`",
-        safe_alias_hint(requested)
+        locus_core::recovery::alias_or_placeholder(requested)
     )
 }
 
@@ -4427,7 +4418,7 @@ fn delegated_flag_refused(command: &str, flag: &str) -> anyhow::Error {
 }
 
 fn strict_creds_refused(alias: &str, cred_lines: &[String]) -> anyhow::Error {
-    let safe = safe_alias_hint(alias);
+    let safe = locus_core::recovery::alias_or_placeholder(alias);
     anyhow!(
         "credential resolve failed (--strict-creds): {} — child did not start; \
          export the referenced `env:VAR` credential(s) (inspect with `locus binding show {safe}` and `locus doctor`), \
@@ -7784,7 +7775,7 @@ fn plan_workspace_file(
     // as absent through `exists()`, and writing through it created the link's
     // target outside the project.
     if locus_core::path_entry_exists(&path) && !force {
-        let safe_default = safe_alias_hint(&default);
+        let safe_default = locus_core::recovery::alias_or_placeholder(&default);
         bail!(
             "refusing to overwrite existing workspace policy at {}: nothing was written — \
              edit {} directly or re-run `locus workspace --default {safe_default} --force`",

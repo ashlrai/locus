@@ -272,7 +272,7 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
                 );
             }
             if cur.frozen {
-                let safe = super::safe_alias_hint(&cur.binding_alias);
+                let safe = locus_core::recovery::alias_or_placeholder(&cur.binding_alias);
                 bail!(
                     "pin is frozen: the binding drifted under the active pin so renew is refused — \
                      review with `locus binding show {safe}`, then re-pin with `locus enter {safe}` (human re-pin required)"
