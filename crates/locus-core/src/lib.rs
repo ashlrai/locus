@@ -68,8 +68,8 @@ pub use adapter_registry::{
     canonical_entry_material, canonical_release_manifest_material, ed25519_public_key_b64,
     entry_digest, list_adapters, parse_ed25519_signing_key, parse_manifest, parse_release_manifest,
     parse_trust_keys_env, release_manifest_json, sign_entry, sign_entry_ed25519,
-    sign_entry_material, sign_entry_material_ed25519, sign_release_manifest, verify_builtin,
-    verify_entry, verify_entry_with_keys, verify_manifest, verify_manifest_with_keys,
+    sign_entry_material, sign_entry_material_ed25519, sign_release_manifest,
+    verify_entry_with_keys, verify_manifest, verify_manifest_with_keys,
     verify_release_manifest_against, verify_release_manifest_with_keys, AdapterManifest,
     AdapterManifestEntry, EntryVerifyReport, EntryVerifyStatus, ManifestVerifyReport,
     RegistryKeyMaterial, RegistryTrustKey, ReleaseManifest, ReleaseManifestAdapter,
@@ -153,7 +153,7 @@ pub use graph::{
 };
 pub use isolation::{
     build_ci_env_map, build_isolated_env, build_isolated_env_for_provider_opts,
-    build_isolated_env_opts, build_isolated_env_strict, ci_secrets_allowed, IsolatedEnv,
+    build_isolated_env_opts, ci_secrets_allowed, IsolatedEnv,
 };
 pub use marketplace::{
     fetch_index, fetch_manifest, fetch_url, install_adapter, installed_manifests,
@@ -167,8 +167,7 @@ pub use offboard::{
 };
 pub use onboard::steps;
 pub use onboard::{
-    detect_ambient_candidates, scope_fields_for_provider, suggest_alias, suggest_credential_ref,
-    DetectedCandidate, OnboardPlan, PlannedBinding, ONBOARD_PLAN_FILE,
+    detect_ambient_candidates, DetectedCandidate, OnboardPlan, PlannedBinding, ONBOARD_PLAN_FILE,
 };
 pub use policy::{evaluate as evaluate_policy, glob_match, Decision, PolicyVerdict};
 pub use recipes::{

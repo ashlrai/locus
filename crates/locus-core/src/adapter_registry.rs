@@ -517,11 +517,6 @@ pub fn ed25519_public_key_b64(verifying_key: &VerifyingKey) -> String {
     B64.encode(verifying_key.as_bytes())
 }
 
-/// Verify one entry against the process trust store.
-pub fn verify_entry(entry: &AdapterManifestEntry) -> EntryVerifyReport {
-    verify_entry_with_keys(entry, trust_keys())
-}
-
 /// Verify one entry against an explicit key set (tests / offline).
 pub fn verify_entry_with_keys(
     entry: &AdapterManifestEntry,
@@ -739,12 +734,6 @@ pub fn verify_manifest_with_keys(
         entries,
         errors,
     }
-}
-
-/// Verify the built-in embedded catalog.
-pub fn verify_builtin(require_signed: bool) -> Result<ManifestVerifyReport> {
-    let m = builtin_manifest()?;
-    Ok(verify_manifest(&m, require_signed))
 }
 
 // ---------------------------------------------------------------------------
@@ -1525,7 +1514,7 @@ name = "Empty"
     #[test]
     fn builtin_verify_soft_ok_when_unsigned() {
         // Built-in catalog ships unsigned; soft verify must pass.
-        let report = verify_builtin(false).unwrap();
+        let report = verify_manifest(&builtin_manifest().unwrap(), false);
         assert!(report.ok, "builtin soft verify failed: {:?}", report.errors);
         assert_eq!(report.failed, 0);
     }

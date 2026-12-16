@@ -9,7 +9,6 @@
 
 use crate::binding::{Binding, ProviderBinding};
 use crate::credential::{resolve_binding_secrets, CredentialRef, CredentialResolutionIssue};
-use crate::error::Result;
 use crate::session::Session;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -330,22 +329,6 @@ pub fn build_isolated_env_for_provider_opts(
     let mut scoped = binding.clone();
     scoped.providers = vec![provider.clone()];
     build_isolated_env_opts(session, &scoped, resolve_secrets)
-}
-
-/// Fallible variant that propagates resolve errors when soft mode is off.
-pub fn build_isolated_env_strict(session: &Session, binding: &Binding) -> Result<IsolatedEnv> {
-    let env = build_isolated_env_opts(session, binding, true);
-    if !env.secrets_failed.is_empty() {
-        return Err(crate::error::LocusError::msg(format!(
-            "credential resolve failed: {}",
-            env.secrets_failed
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        )));
-    }
-    Ok(env)
 }
 
 /// Build the **export surface** for CI mint JSON / `locus ci env`.
@@ -781,10 +764,10 @@ mod tests {
     }
 
     #[test]
-    fn isolated_env_strict_errors_when_resolution_fails() {
+    fn isolated_env_records_redacted_failure_when_resolution_fails() {
         if !crate::test_support::run_in_isolated_process(
             module_path!(),
-            "isolated_env_strict_errors_when_resolution_fails",
+            "isolated_env_records_redacted_failure_when_resolution_fails",
         ) {
             return;
         }
@@ -812,12 +795,6 @@ mod tests {
         assert!(!soft.vars.contains_key("SUPABASE_ACCESS_TOKEN"));
         let soft_serialized = serde_json::to_string(&soft.secrets_failed).unwrap();
         assert!(!soft_serialized.contains("LOCUS_STRICT_MISSING"));
-
-        let err = build_isolated_env_strict(&session, &binding).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("credential resolve failed"));
-        assert!(msg.contains("unavailable") || msg.contains("provider=supabase"));
-        assert!(!msg.contains("LOCUS_STRICT_MISSING"));
     }
 
     #[test]
