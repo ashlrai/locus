@@ -317,3 +317,41 @@ fn version_flag_prints_version_and_exits_zero() {
         );
     }
 }
+
+#[test]
+fn cli_errors_are_actionable_and_suppress_backtraces_unless_debug_is_set() {
+    // Default (even with RUST_BACKTRACE=1): actionable message on stderr, empty stdout, no stack trace.
+    let out = Command::new(mcp_bin())
+        .arg("--multi-tenant")
+        .env("RUST_BACKTRACE", "1")
+        .env_remove("LOCUS_MCP_HTTP")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run locus-mcp");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "MCP stdout must stay sacred");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--multi-tenant requires --http"), "{err}");
+    assert!(err.contains("`locus-mcp --http --multi-tenant`"), "{err}");
+    assert!(
+        !err.contains("Stack backtrace:") && !err.contains("stack backtrace"),
+        "default stderr must not include a backtrace:\n{err}"
+    );
+
+    // With --debug (even with RUST_BACKTRACE=0): stderr includes Stack backtrace, stdout still empty.
+    let debug = Command::new(mcp_bin())
+        .args(["--debug", "--multi-tenant"])
+        .env("RUST_BACKTRACE", "0")
+        .env_remove("LOCUS_MCP_HTTP")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run locus-mcp --debug");
+    assert!(!debug.status.success());
+    assert!(debug.stdout.is_empty(), "MCP stdout must stay sacred");
+    let debug_err = String::from_utf8_lossy(&debug.stderr);
+    assert!(
+        debug_err.contains("--multi-tenant requires --http")
+            && debug_err.contains("Stack backtrace:"),
+        "expected backtrace under --debug:\n{debug_err}"
+    );
+}

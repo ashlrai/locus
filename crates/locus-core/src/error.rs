@@ -13,11 +13,16 @@ pub enum LocusError {
     #[error("Phantom credential integration unsupported: trusted-terminal reveal cannot be used by Locus; use an explicitly supplied env:VAR reference until a supported scoped bridge is available; no Phantom credential was retrieved")]
     PhantomCredentialIntegrationUnsupported,
 
-    #[error("binding not found: {0}")]
+    #[error(
+        "binding not found: {0} — no binding with that alias or id exists in $LOCUS_HOME/bindings; \
+         list aliases with `locus binding list` or create one with `locus binding add {add}`",
+        add = safe_alias_arg(.0)
+    )]
     BindingNotFound(String),
 
     #[error(
-        "no active pin — run `locus enter <alias>` first (`locus binding list` shows aliases)"
+        "no active pin: no binding is pinned for this session — run `locus enter <alias>` first \
+         (list aliases with `locus binding list`, or run `locus quickstart` for a fresh setup)"
     )]
     NotPinned,
 
@@ -103,6 +108,14 @@ fn allowed_list(allowed: &[String]) -> String {
     }
 }
 
+fn safe_alias_arg(alias: &str) -> &str {
+    if crate::recovery::is_plain_alias(alias) {
+        alias
+    } else {
+        "<alias>"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +176,23 @@ mod tests {
             err.to_string(),
             "session expired at 2026-10-16T00:00:00+00:00; clear it with `locus leave --force`, then `locus enter <alias>`"
         );
+    }
+
+    #[test]
+    fn not_pinned_and_binding_not_found_name_fix_commands_safely() {
+        let np = LocusError::NotPinned.to_string();
+        assert!(np.contains("no binding is pinned"), "{np}");
+        assert!(np.contains("`locus enter <alias>`"), "{np}");
+        assert!(np.contains("`locus binding list`"), "{np}");
+        assert!(np.contains("`locus quickstart`"), "{np}");
+
+        let plain = LocusError::BindingNotFound("acme".into()).to_string();
+        assert!(plain.contains("binding not found: acme"), "{plain}");
+        assert!(plain.contains("`locus binding list`"), "{plain}");
+        assert!(plain.contains("`locus binding add acme`"), "{plain}");
+
+        let hostile = LocusError::BindingNotFound("$(id)".into()).to_string();
+        assert!(hostile.contains("`locus binding add <alias>`"), "{hostile}");
+        assert!(!hostile.contains("`locus binding add $(id)`"), "{hostile}");
     }
 }

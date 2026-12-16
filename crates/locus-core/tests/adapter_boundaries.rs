@@ -57,16 +57,42 @@ fn cli_routes_exactly_one_pinned_provider_without_mutating_binding() {
 
 #[test]
 fn cli_route_refuses_unsupported_mismatched_missing_and_ambiguous_identity() {
-    for (providers, cli, program, message) in [
-        (vec!["github"], "curl", "curl", "unsupported CLI"),
-        (vec!["github"], "gh", "/bin/sh", "must match"),
-        (vec!["vercel"], "gh", "gh", "not pinned"),
-        (vec!["github", "GITHUB"], "gh", "gh", "ambiguous CLI route"),
+    for (providers, cli, program, message, fix) in [
+        (
+            vec!["github"],
+            "curl",
+            "curl",
+            "unsupported CLI",
+            "`locus exec --for gh -- gh <args>`",
+        ),
+        (
+            vec!["github"],
+            "gh",
+            "/bin/sh",
+            "must match",
+            "`locus exec --for gh -- gh <args>`",
+        ),
+        (
+            vec!["vercel"],
+            "gh",
+            "gh",
+            "not pinned",
+            "`locus binding show boundary`",
+        ),
+        (
+            vec!["github", "GITHUB"],
+            "gh",
+            "gh",
+            "ambiguous CLI route",
+            "`locus binding show boundary`",
+        ),
     ] {
         let Err(error) = CliRoute::resolve(&binding(&providers), cli, program) else {
             panic!("invalid route accepted");
         };
-        assert!(error.to_string().contains(message));
+        let text = error.to_string();
+        assert!(text.contains(message), "{text}");
+        assert!(text.contains(fix), "{text}");
     }
 }
 

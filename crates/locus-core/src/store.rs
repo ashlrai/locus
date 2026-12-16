@@ -696,8 +696,8 @@ impl Store {
         if metadata.file_type().is_symlink() {
             return Ok(false);
         }
-        let raw = fs::read_to_string(&path)
-            .map_err(|_| LocusError::msg(format!("binding '{}' is unreadable", binding.alias)))?;
+        let raw =
+            fs::read_to_string(&path).map_err(|_| binding_unreadable_error(&binding.alias))?;
         let existing = parse_binding_safely(&raw, &binding.alias)?;
         Ok(existing.to_toml()? == binding.to_toml()?)
     }
@@ -734,9 +734,8 @@ impl Store {
                 )));
             }
             Ok(_) if !replace => {
-                let existing = fs::read_to_string(&path).map_err(|_| {
-                    LocusError::msg(format!("binding '{}' is unreadable", binding.alias))
-                })?;
+                let existing = fs::read_to_string(&path)
+                    .map_err(|_| binding_unreadable_error(&binding.alias))?;
                 let existing = parse_binding_safely(&existing, &binding.alias)?;
                 if existing.to_toml()? == binding.to_toml()? {
                     return Ok((path, false));
@@ -769,8 +768,8 @@ impl Store {
         let by_alias = self.bindings_dir().join(format!("{alias_or_id}.toml"));
         if by_alias.exists() {
             ensure_under_dir(&self.bindings_dir(), &by_alias)?;
-            let raw = fs::read_to_string(&by_alias)
-                .map_err(|_| LocusError::msg(format!("binding '{alias_or_id}' is unreadable")))?;
+            let raw =
+                fs::read_to_string(&by_alias).map_err(|_| binding_unreadable_error(alias_or_id))?;
             let binding = parse_binding_safely(&raw, alias_or_id)?;
             validate_loaded_binding(&binding, alias_or_id)?;
             return Ok(binding);
@@ -804,8 +803,7 @@ impl Store {
                 .and_then(|s| s.to_str())
                 .filter(|s| validate_name_component("alias", s).is_ok())
                 .unwrap_or("unknown");
-            let raw = fs::read_to_string(&path)
-                .map_err(|_| LocusError::msg(format!("binding '{label}' is unreadable")))?;
+            let raw = fs::read_to_string(&path).map_err(|_| binding_unreadable_error(label))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
             out.push(BindingSummary::from(&binding));
@@ -3148,7 +3146,10 @@ impl Store {
     pub fn load_approval(&self, id: &str) -> Result<ApprovalRecord> {
         let path = self.approval_path(id)?;
         if !path.exists() {
-            return Err(LocusError::msg(format!("approval not found: {id}")));
+            return Err(LocusError::msg(format!(
+                "approval not found: {id} — no approval record with that id exists under $LOCUS_HOME/approvals; \
+                 run `locus approve list` to see active approval ids"
+            )));
         }
         let raw = fs::read_to_string(&path)?;
         Ok(serde_json::from_str(&raw)?)
@@ -3668,16 +3669,44 @@ pub struct CredentialRefMigration {
     pub recovered: bool,
 }
 
+fn binding_unreadable_error(label: &str) -> LocusError {
+    let safe = if crate::recovery::is_plain_alias(label) {
+        label
+    } else {
+        "<alias>"
+    };
+    LocusError::msg(format!(
+        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` (fail closed) — \
+         check file permissions or diagnose with `locus doctor`"
+    ))
+}
+
 fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
-    Binding::parse_toml(raw).map_err(|_| LocusError::msg(format!("binding '{label}' is malformed")))
+    let safe = if crate::recovery::is_plain_alias(label) {
+        label
+    } else {
+        "<alias>"
+    };
+    Binding::parse_toml(raw).map_err(|_| {
+        LocusError::msg(format!(
+            "binding '{label}' is malformed: TOML failed to parse and Locus fails closed rather than dropping scope rules — \
+             run `locus doctor` to diagnose, fix `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with `locus binding add {safe} --force`"
+        ))
+    })
 }
 
 fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
+    let safe = if crate::recovery::is_plain_alias(label) {
+        label
+    } else {
+        "<alias>"
+    };
     // Checked before `validate` below so the failure names the policy field
     // instead of the catch-all credential message.
     if binding.policy.normalized_default().is_none() {
         return Err(LocusError::msg(format!(
-            "binding '{label}' has invalid policy.default '{}': use \"allow\" or \"deny\"",
+            "binding '{label}' has invalid policy.default '{}': must be \"allow\" or \"deny\" (fail closed) — \
+             edit `$LOCUS_HOME/bindings/{safe}.toml` and verify with `locus doctor`",
             binding.policy.default
         )));
     }
@@ -3687,12 +3716,13 @@ fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
         .any(|p| crate::credential::migrate_legacy_phantom_ref(&p.credential_ref).is_some())
     {
         return Err(LocusError::msg(format!(
-            "binding '{label}' uses legacy bare Phantom names; run `locus binding migrate-credential-refs {label} --write`"
+            "binding '{label}' uses legacy bare Phantom names; run `locus binding migrate-credential-refs {safe} --write`"
         )));
     }
     binding.validate().map_err(|_| {
         LocusError::msg(format!(
-            "binding '{label}' has invalid credential configuration; use explicit phm:NAME or env:VAR"
+            "binding '{label}' has invalid credential configuration: bindings require explicit `env:VAR` or `phm:NAME` pointers — \
+             edit `$LOCUS_HOME/bindings/{safe}.toml` or run `locus binding migrate-credential-refs {safe} --write` (verify with `locus doctor`)"
         ))
     })
 }

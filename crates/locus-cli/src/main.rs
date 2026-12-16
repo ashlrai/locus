@@ -92,6 +92,10 @@ struct Cli {
     /// (read-only commands accept it and change nothing; see `locus topic agent-contract`)
     #[arg(long, global = true)]
     dry_run: bool,
+
+    /// Include the full error chain and stack backtrace on failure
+    #[arg(long, global = true)]
+    debug: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1211,22 +1215,32 @@ fn main() {
     if handshake::answer_if_requested(&argv, env!("CARGO_PKG_VERSION")) {
         return;
     }
-    JSON_ERRORS.store(
-        argv_requests_json(argv),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    let json_errors = argv_has_flag(&argv, "--json");
+    let debug_errors = argv_has_flag(&argv, "--debug");
+    JSON_ERRORS.store(json_errors, std::sync::atomic::Ordering::Relaxed);
+    DEBUG_ERRORS.store(debug_errors, std::sync::atomic::Ordering::Relaxed);
+    if debug_errors {
+        // Capture backtraces on anyhow errors only when --debug is explicitly requested.
+        env::set_var("RUST_LIB_BACKTRACE", "1");
+    }
     // A closed stdout (`locus doctor | head -1`) exits 141 instead of panicking.
     match stdout::catch_stdout_closed(run) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             let e = stale_pin_recovery_fallback(e);
+            let debug = DEBUG_ERRORS.load(std::sync::atomic::Ordering::Relaxed);
             if JSON_ERRORS.load(std::sync::atomic::Ordering::Relaxed) {
-                if stdout::catch_stdout_closed(|| emit_json_error(&e, error_exit_code(&e))).is_err()
+                if stdout::catch_stdout_closed(|| emit_json_error(&e, error_exit_code(&e), debug))
+                    .is_err()
                 {
                     exit::ExitCode::StdoutClosed.exit();
                 }
             } else {
-                eprintln!("{} {e:#}", "error:".red().bold());
+                eprintln!(
+                    "{} {}",
+                    "error:".red().bold(),
+                    format_human_error(&e, debug)
+                );
             }
             error_exit_code(&e).exit();
         }
@@ -1348,11 +1362,30 @@ fn child_exit_code(status: &std::process::ExitStatus) -> i32 {
 
 /// Set from CLI-owned arguments so early failures also report errors as JSON.
 static JSON_ERRORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when `--debug` is passed so error formatting includes cause chains and backtraces.
+static DEBUG_ERRORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Format a CLI error for human stderr: concise actionable text by default
+/// (never a stack trace even if `RUST_BACKTRACE=1` is set), full `{e:?}` chain
+/// plus stack backtrace only when `--debug` is requested.
+fn format_human_error(e: &anyhow::Error, debug: bool) -> String {
+    if debug {
+        format!("{e:?}")
+    } else {
+        format!("{e:#}")
+    }
+}
 
 /// Machine-readable form of a top-level CLI error, matching the `ok` field the
 /// success payloads carry. Same text as the human `error:` line (never secrets).
-fn json_error_payload(e: &anyhow::Error, code: exit::ExitCode) -> serde_json::Value {
-    error_envelope(format!("{e:#}"), code)
+fn json_error_payload(e: &anyhow::Error, code: exit::ExitCode, debug: bool) -> serde_json::Value {
+    let mut envelope = error_envelope(format!("{e:#}"), code);
+    if debug {
+        if let Some(obj) = envelope.as_object_mut() {
+            obj.insert("debug".into(), json!(format!("{e:?}")));
+        }
+    }
+    envelope
 }
 
 /// `locus.error.v1`: the one error shape every `--json` failure prints on stderr.
@@ -1368,19 +1401,19 @@ fn error_envelope(error: String, code: exit::ExitCode) -> serde_json::Value {
 
 /// Keep diagnostics on stderr and supply a stdout document when the command
 /// failed before emitting its report. Never append a second stdout document.
-fn emit_json_error(e: &anyhow::Error, code: exit::ExitCode) {
-    let payload = json_error_payload(e, code);
+fn emit_json_error(e: &anyhow::Error, code: exit::ExitCode, debug: bool) {
+    let payload = json_error_payload(e, code, debug);
     if !stdout::has_written() {
         println!("{payload}");
     }
     eprintln!("{payload}");
 }
 
-/// `--json` given before any `--` (after it, the flag belongs to the child).
-fn argv_requests_json<I: IntoIterator<Item = String>>(args: I) -> bool {
+/// True when `flag` appears before any `--` (after it, arguments belong to the child).
+fn argv_has_flag<S: AsRef<str>, I: IntoIterator<Item = S>>(args: I, flag: &str) -> bool {
     args.into_iter()
-        .take_while(|a| a != "--")
-        .any(|a| a == "--json")
+        .take_while(|a| a.as_ref() != "--")
+        .any(|a| a.as_ref() == flag)
 }
 
 /// A usage error (unknown flag, missing argument, unknown subcommand) as the
@@ -1414,7 +1447,7 @@ fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
 /// Exit for a failed parse with clap's own exit code (2 for usage errors),
 /// printing JSON instead of clap's prose when the argv asked for `--json`.
 fn exit_on_parse_error<I: IntoIterator<Item = String>>(e: clap::Error, args: I) -> ! {
-    if argv_requests_json(args) {
+    if argv_has_flag(args, "--json") {
         if let Some(payload) = json_parse_error_payload(&e) {
             println!("{payload}");
             eprintln!("{payload}");
@@ -1513,6 +1546,7 @@ fn run() -> Result<()> {
     };
     let json = cli.json;
     let dry_run = cli.dry_run;
+    DEBUG_ERRORS.store(cli.debug, std::sync::atomic::Ordering::Relaxed);
     if dry_run && dry_run_support(&cli.command) == DryRunSupport::Unsupported {
         return Err(UsageError(format!(
             "--dry-run is not supported by `locus {}`: it runs a child or a server rather than planning changes",
@@ -2117,7 +2151,11 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
             } else {
                 let mut names: Vec<&str> = topics.iter().map(|(k, _)| *k).collect();
                 names.push("agent-contract");
-                bail!("unknown topic '{n}'. Available: {}", names.join(", "));
+                bail!(
+                    "unknown topic '{n}': no help topic matches that name (available: {}) — \
+                     run `locus topic` to list all topics or `locus topic <name>`",
+                    names.join(", ")
+                );
             }
         }
     }
@@ -2250,10 +2288,7 @@ fn cmd_capability(sub: CapabilityCmd, json: bool, dry_run: bool) -> Result<()> {
         });
         if matches!(sub, CapabilityCmd::Persist) {
             if env::var_os(locus_core::CONTROL_CAPABILITY_ENV).is_none() {
-                bail!(
-                    "{} is not set in this shell — nothing to persist",
-                    locus_core::CONTROL_CAPABILITY_ENV
-                );
+                return Err(missing_control_capability_persist_error());
             }
             plan.write_file(&file, Some("this shell's control capability, 0600".into()));
         } else if file.exists() {
@@ -2346,12 +2381,8 @@ fn cmd_capability(sub: CapabilityCmd, json: bool, dry_run: bool) -> Result<()> {
         }
         CapabilityCmd::Persist => {
             require_local_control_boundary("locus capability persist")?;
-            let value = env::var(locus_core::CONTROL_CAPABILITY_ENV).map_err(|_| {
-                anyhow::anyhow!(
-                    "{} is not set in this shell — nothing to persist",
-                    locus_core::CONTROL_CAPABILITY_ENV
-                )
-            })?;
+            let value = env::var(locus_core::CONTROL_CAPABILITY_ENV)
+                .map_err(|_| missing_control_capability_persist_error())?;
             locus_core::persist_control_capability(home, &value)?;
             let file = locus_core::control_capability_file(home);
             if json {
@@ -2452,25 +2483,52 @@ fn cwd() -> PathBuf {
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn missing_control_capability_persist_error() -> anyhow::Error {
+    anyhow!(
+        "cannot persist control capability: {} is not set in this shell, so there is nothing to write — \
+         run `locus init` (or `export {}=\"$(openssl rand -hex 32)\" && locus capability persist`); \
+         inspect with `locus capability status`",
+        locus_core::CONTROL_CAPABILITY_ENV,
+        locus_core::CONTROL_CAPABILITY_ENV,
+    )
+}
+
+/// Safe alias token for copy-pasteable commands (falls back to `<alias>`).
+fn safe_alias_hint(alias: &str) -> &str {
+    if locus_core::recovery::is_plain_alias(alias) {
+        alias
+    } else {
+        "<alias>"
+    }
+}
+
 /// Alias ergonomics for enter/pin: a bare BindingNotFound becomes a message
 /// listing known aliases plus a nearest-match suggestion. Never alters the
 /// fail-closed outcome — only the operator-facing text.
 fn with_alias_suggestions(s: &Store, err: locus_core::LocusError) -> anyhow::Error {
     if let locus_core::LocusError::BindingNotFound(missing) = &err {
+        let add_alias = safe_alias_hint(missing);
         if let Ok(list) = s.list_bindings() {
             let aliases: Vec<String> = list.into_iter().map(|b| b.alias).collect();
             if aliases.is_empty() {
                 return anyhow::anyhow!(
-                    "binding not found: {missing} — no bindings exist yet \
-                     (run `locus init --with-samples` or `locus binding add`)"
+                    "binding not found: {missing} — no bindings exist yet in this store \
+                     (run `locus init --with-samples` or `locus binding add {add_alias}`)"
                 );
             }
             let mut msg = format!(
-                "binding not found: {missing} (known aliases: {})",
+                "binding not found: {missing} — no binding with that alias or id exists \
+                 (known aliases: {})",
                 aliases.join(", ")
             );
             if let Some(best) = locus_core::nearest_alias(missing, &aliases) {
-                msg.push_str(&format!(" — did you mean `{best}`?"));
+                msg.push_str(&format!(
+                    " — did you mean `{best}`? Run `locus binding list` or create it with `locus binding add {add_alias}`"
+                ));
+            } else {
+                msg.push_str(&format!(
+                    "; list bindings with `locus binding list` or create it with `locus binding add {add_alias}`"
+                ));
             }
             return anyhow::anyhow!(msg);
         }
@@ -3369,7 +3427,11 @@ fn namespaced_pin_aliases(alias: Option<&str>, ns_raw: &str) -> Result<Vec<Strin
         }
     }
     if aliases.len() < 2 {
-        bail!("--ns requires at least two distinct bindings (e.g. --ns personal,acme)");
+        bail!(
+            "namespaced pin refused: --ns requires at least two distinct bindings — \
+             run `locus pin --ns personal,acme` (or `locus enter <alias>` for a single binding; \
+             `locus binding list` shows aliases)"
+        );
     }
     Ok(aliases)
 }
@@ -3728,7 +3790,9 @@ fn graph_passphrase(json: bool) -> Result<impl std::ops::Deref<Target = String>>
     let in_env = env::var_os(locus_core::GRAPH_PASSPHRASE_ENV).is_some_and(|v| !v.is_empty());
     if !in_env && !dry_run::interactive(json) {
         bail!(
-            "{} is required for non-interactive graph export/import",
+            "cannot encrypt or decrypt binding graph: {} is not set and prompting is disabled (non-interactive) — \
+             run interactively in a terminal, or set it before running: `{}=\"<passphrase>\" locus graph export --out <file>`",
+            locus_core::GRAPH_PASSPHRASE_ENV,
             locus_core::GRAPH_PASSPHRASE_ENV
         );
     }
@@ -4160,12 +4224,7 @@ fn reject_option_as_command(command: &str, args: &[String]) -> Result<()> {
 
 /// Alias as shown in an `--expect` refusal: binding-alias characters only.
 fn expect_label(alias: &str) -> String {
-    if !alias.is_empty()
-        && alias.len() <= 64
-        && alias
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
+    if locus_core::recovery::is_plain_alias(alias) {
         alias.to_string()
     } else {
         "<invalid alias>".to_string()
@@ -4274,12 +4333,35 @@ fn pin_check_failed_message(issues: &[String]) -> String {
     )
 }
 
-fn refuse_exec_drift(drift: &locus_core::RuntimeDrift) -> Result<()> {
+fn session_frozen_message(alias: &str, issues: &[String]) -> String {
+    let safe = safe_alias_hint(alias);
+    format!(
+        "session_frozen: binding drifted under the active pin ({}); nothing was run — \
+         review the binding with `locus binding show {safe}`, then re-pin with `locus enter {safe}`",
+        issues.join(", ")
+    )
+}
+
+fn delegated_resolve_refused(command: &str) -> anyhow::Error {
+    anyhow!(
+        "locus {command} cannot resolve credentials inside a delegated session: child or explicit `LOCUS_SESSION_ID` sessions cannot widen credential access — \
+         re-run with `--no-resolve`, or run from an operator shell after `unset LOCUS_SESSION_ID`"
+    )
+}
+
+fn strict_creds_refused(alias: &str, cred_lines: &[String]) -> anyhow::Error {
+    let safe = safe_alias_hint(alias);
+    anyhow!(
+        "credential resolve failed (--strict-creds): {} — child did not start; \
+         export the referenced `env:VAR` credential(s) (inspect with `locus binding show {safe}` and `locus doctor`), \
+         or re-run with `--no-resolve` when credentials are not needed",
+        cred_lines.join("; ")
+    )
+}
+
+fn refuse_exec_drift(drift: &locus_core::RuntimeDrift, alias: &str) -> Result<()> {
     if drift.frozen {
-        bail!(
-            "session_frozen: re-pin — binding drifted under active pin ({})",
-            drift.issues.join(", ")
-        );
+        bail!("{}", session_frozen_message(alias, &drift.issues));
     }
     if !drift.ok {
         bail!("{}", pin_check_failed_message(&drift.issues));
@@ -4312,7 +4394,7 @@ mod exec_drift_gate {
 
     #[test]
     fn broker_recheck_failure_is_refused_before_exec() {
-        let err = refuse_exec_drift(&unfrozen_broker_refusal()).unwrap_err();
+        let err = refuse_exec_drift(&unfrozen_broker_refusal(), "personal").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("pin check failed before exec"));
         assert!(msg.contains("providers_drift"));
@@ -4333,7 +4415,7 @@ fn exec_delegated(
         check_expected_alias(s, Some(&session.binding_alias), want)?;
     }
     if resolve_secrets {
-        bail!("locus exec cannot resolve credentials inside a delegated session; use --no-resolve");
+        return Err(delegated_resolve_refused("exec"));
     }
     let binding = s.load_binding(&session.binding_alias)?;
     run_exact_session_child(
@@ -4420,7 +4502,7 @@ fn cmd_exec(
     // Frozen is the drift write. A broker re-check that refuses to freeze
     // leaves `ok` false and `frozen` false; stop here instead of continuing
     // to secret resolution and hoping the executor grant rejects the lease.
-    refuse_exec_drift(&drift)?;
+    refuse_exec_drift(&drift, &resolved.session.binding_alias)?;
     trace.mark("drift");
     let session = &resolved.session;
     // Per-launch config roots prevent a previous CLI login or config file in
@@ -4451,10 +4533,7 @@ fn cmd_exec(
     let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
     let cred_lines = cred_diag::describe_unresolved(child_binding, &cred_issues, cred_phantom);
     if strict_creds && !iso.secrets_failed.is_empty() {
-        bail!(
-            "credential resolve failed (--strict-creds): {}",
-            cred_lines.join("; ")
-        );
+        return Err(strict_creds_refused(&child_binding.alias, &cred_lines));
     }
     trace.mark("scrub_resolve");
     let executor_capability = s.grant_executor_capability(session)?;
@@ -4577,6 +4656,7 @@ fn cmd_ci_mint(
     let ttl_dur = parse_mint_ttl(&ttl)?;
     let (session, path) = s
         .create_ci_session(&binding_alias, &cwd(), force, Some(ttl_dur))
+        .map_err(|e| with_alias_suggestions(&s, e))
         .with_context(|| format!("mint CI session for `{binding_alias}`"))?;
     let binding = s.load_binding(&session.binding_alias)?;
 
@@ -4619,6 +4699,7 @@ fn cmd_ci_env(binding_alias: String, ttl: String, force: bool, resolve: bool) ->
     let ttl_dur = parse_mint_ttl(&ttl)?;
     let (session, _path) = s
         .create_ci_session(&binding_alias, &cwd(), force, Some(ttl_dur))
+        .map_err(|e| with_alias_suggestions(&s, e))
         .with_context(|| format!("mint CI session for `{binding_alias}`"))?;
     let binding = s.load_binding(&session.binding_alias)?;
 
@@ -4677,9 +4758,7 @@ fn cmd_ci_run(
             bail!("locus ci run --force is unavailable inside a delegated session");
         }
         if resolve_secrets {
-            bail!(
-                "locus ci run cannot resolve credentials inside a delegated session; use --no-resolve"
-            );
+            return Err(delegated_resolve_refused("ci run"));
         }
         let binding = s.load_binding(&session.binding_alias)?;
         return run_exact_session_child(
@@ -4721,10 +4800,7 @@ fn cmd_ci_run(
     let cred_lines = cred_diag::describe_unresolved(&binding, &cred_issues, cred_phantom);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_ci_session(&ci_path, &session);
-        bail!(
-            "credential resolve failed (--strict-creds): {}",
-            cred_lines.join("; ")
-        );
+        return Err(strict_creds_refused(&binding.alias, &cred_lines));
     }
     let executor_capability = s.grant_executor_capability(&session)?;
 
@@ -4821,9 +4897,7 @@ fn cmd_run(
             bail!("locus run --share-pin is unavailable inside a delegated session");
         }
         if resolve_secrets {
-            bail!(
-                "locus run cannot resolve credentials inside a delegated session; use --no-resolve"
-            );
+            return Err(delegated_resolve_refused("run"));
         }
         let binding = s.load_binding(&session.binding_alias)?;
         return run_exact_session_child(
@@ -4861,7 +4935,6 @@ fn cmd_run(
         match (&parent_before, &parent_after) {
             (None, None) => {}
             (Some(a), Some(b)) if a.session_id == b.session_id => {}
-            _ if parent_before.is_none() && parent_after.is_none() => {}
             _ => {
                 // Should not happen — fail closed and cleanup
                 let _ = s.cleanup_run_session(&run_path, &session);
@@ -4875,10 +4948,7 @@ fn cmd_run(
     let cred_lines = cred_diag::describe_unresolved(&binding, &cred_issues, cred_phantom);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_run_session(&run_path, &session);
-        bail!(
-            "credential resolve failed (--strict-creds): {}",
-            cred_lines.join("; ")
-        );
+        return Err(strict_creds_refused(&binding.alias, &cred_lines));
     }
     let executor_capability = s.grant_executor_capability(&session)?;
 
@@ -5108,7 +5178,10 @@ struct SupervisedMcpLaunch {
 /// workers, and their credentials resolve inside it per tools/call.
 fn prepare_supervised_mcp(s: &Store) -> Result<SupervisedMcpLaunch> {
     if delegated_child_session(s)?.is_some() {
-        bail!("the selected session is delegated; supervised launch needs an operator pin");
+        bail!(
+            "supervised MCP launch refused: the selected session is delegated (`LOCUS_SESSION_ID` or child session), which cannot grant provider authority — \
+             in an operator shell run `unset LOCUS_SESSION_ID && locus enter <alias>` and restart the MCP client"
+        );
     }
     let session = s
         .require_active()
@@ -5120,8 +5193,8 @@ fn prepare_supervised_mcp(s: &Store) -> Result<SupervisedMcpLaunch> {
         .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))?;
     if drift.frozen {
         bail!(
-            "session_frozen: re-pin — binding drifted under active pin ({})",
-            drift.issues.join(", ")
+            "{}",
+            session_frozen_message(&session.binding_alias, &drift.issues)
         );
     }
     let iso = isolated_child_env(s, &session, &binding, false);
@@ -5158,7 +5231,9 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
         validate_explicit_mcp_bin(&bin)?;
     } else if bare && find_on_path(&bin).is_none() {
         bail!(
-            "locus-mcp not found next to locus or on PATH — install with: cargo install --path crates/locus-mcp"
+            "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
+             install both binaries with `cargo install --locked --path crates/locus-cli` \
+             (or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`"
         );
     }
 
@@ -5319,7 +5394,10 @@ fn mcp_revoke_targets(
     } else if let Some(id) = grant_id {
         vec![id]
     } else {
-        bail!("specify a <grant_id>, --binding <alias>, or --all");
+        bail!(
+            "nothing revoked: no grant target was specified — inspect active grants with `locus mcp list`, \
+             then run `locus mcp revoke <grant_id>`, `locus mcp revoke --binding <alias>`, or `locus mcp revoke --all`"
+        );
     })
 }
 
@@ -5337,6 +5415,7 @@ fn cmd_mcp_mint(
     let ttl_dur = parse_mint_ttl(&ttl)?;
     let (session, grant, token) = s
         .create_mcp_grant(&binding_alias, &cwd(), Some(ttl_dur), label, force)
+        .map_err(|e| with_alias_suggestions(&s, e))
         .with_context(|| format!("mint MCP grant for `{binding_alias}`"))?;
     // Always JSON (machine-first). Token appears here exactly once.
     println!(
@@ -6861,7 +6940,7 @@ fn split_repos(raw: Option<&str>) -> Vec<String> {
 fn validate_credential_ref_input(raw: &str) -> Result<()> {
     if let Err(e) = CredentialRef::validate(raw) {
         if let Some(suggest) = migrate_legacy_phantom_ref(raw) {
-            bail!("{e} — did you mean '{suggest}'?");
+            bail!("{e} — did you mean '{suggest}'? (or `env:{raw}` to read from an environment variable)");
         }
         bail!("{e}");
     }
@@ -6873,7 +6952,12 @@ fn validate_credential_ref_input(raw: &str) -> Result<()> {
 fn resolve_add_answers(args: &BindingAddArgs) -> Result<AddAnswers> {
     let missing = missing_add_flags(args);
     if !missing.is_empty() {
-        bail!("missing {} (non-interactive)", missing.join(" "));
+        bail!(
+            "cannot add binding: missing {} because prompting is disabled (non-interactive) — \
+             run interactively in a terminal, or pass all required flags: \
+             `locus binding add <alias> --tenant <tenant> --provider github --account <account> --credential-ref env:VAR --non-interactive`",
+            missing.join(" ")
+        );
     }
     let alias = args.alias.clone().expect("presence checked");
     validate_name_component("alias", &alias)?;
@@ -7421,18 +7505,27 @@ fn parse_bounded_ttl(
     min_label: &str,
 ) -> Result<chrono::Duration> {
     let trimmed = raw.trim();
-    let invalid = || anyhow!("invalid --ttl '{raw}': use 30m / 2h / 1d (min {min_label}, max 24h)");
+    let invalid = || {
+        anyhow!(
+            "invalid --ttl '{raw}': duration could not be parsed — \
+             use 30m / 2h / 1d (min {min_label}, max 24h), e.g. `--ttl 2h`"
+        )
+    };
     if trimmed.is_empty() {
         return Err(invalid());
     }
     let d = parse_ttl(trimmed).map_err(|_| invalid())?;
     if d < min {
-        bail!("--ttl {raw} is too short: minimum is {min_label}");
+        bail!(
+            "--ttl {raw} is too short: session TTLs must be at least {min_label} (max 24h) — \
+             re-run with e.g. `--ttl {min_label}` or `--ttl 30m`"
+        );
     }
     if d > chrono::Duration::hours(24) {
         bail!(
-            "--ttl {raw} is too long: maximum is 24h — for standing access set policy.max_ttl \
-             in the binding TOML instead"
+            "--ttl {raw} is too long: session TTLs are capped at 24h — \
+             re-run with `--ttl 24h`, or set `policy.max_ttl` in the binding TOML \
+             (and `policy.max_session_lifetime` to extend via `locus renew`)"
         );
     }
     Ok(d)
@@ -7575,8 +7668,11 @@ fn plan_workspace_file(
     // as absent through `exists()`, and writing through it created the link's
     // target outside the project.
     if locus_core::path_entry_exists(&path) && !force {
+        let safe_default = safe_alias_hint(&default);
         bail!(
-            "{} already exists (pass --force to overwrite)",
+            "refusing to overwrite existing workspace policy at {}: nothing was written — \
+             edit {} directly or re-run `locus workspace --default {safe_default} --force`",
+            path.display(),
             path.display()
         );
     }
@@ -8525,7 +8621,10 @@ fn cmd_agent_setup(
     json: bool,
 ) -> Result<()> {
     if !apply && !dry_run {
-        bail!("pass --apply or --dry-run (refusing to mutate without intent)");
+        bail!(
+            "refused to modify AI client configs: neither --apply nor --dry-run was passed (mutating setup requires explicit intent) — \
+             preview changes with `locus agent setup --dry-run` or write them with `locus agent setup --apply`"
+        );
     }
     if apply && dry_run {
         // Exit 1, as before the global `--dry-run`: callers match on it.
@@ -8546,7 +8645,11 @@ fn cmd_agent_setup(
         "all" => vec!["claude", "cursor", "codex", "grok", "gemini"],
         "claude" | "cursor" | "codex" | "grok" | "gemini" | "generic" => vec![client],
         other => {
-            bail!("unknown client '{other}' (use claude|cursor|codex|grok|gemini|generic|all)")
+            bail!(
+                "unknown client '{other}': Locus has no agent setup target for that client — \
+                 run `locus agent setup --client all --dry-run` or `locus agent setup --client claude --apply` \
+                 (use claude|cursor|codex|grok|gemini|generic|all)"
+            )
         }
     };
     // User-scope Claude registration goes through the claude CLI — Locus
@@ -9582,7 +9685,10 @@ function _locus_auto_enter --on-variable PWD
 end
 "#
         .to_string(),
-        other => bail!("unsupported shell: {other} (use zsh|bash|fish)"),
+        other => bail!(
+            "unsupported shell '{other}': Locus generates shell hooks only for zsh, bash, and fish — \
+             run `eval \"$(locus hook zsh)\"`, `eval \"$(locus hook bash)\"`, or `locus hook fish | source`"
+        ),
     };
     Ok(script)
 }
@@ -9729,7 +9835,11 @@ fn cmd_setup(
         client,
         "claude" | "cursor" | "codex" | "grok" | "gemini" | "generic"
     ) {
-        bail!("unknown client: {client} (claude|cursor|codex|grok|gemini|generic)");
+        bail!(
+            "unknown client '{client}': Locus has no MCP config format for that client — \
+             run `locus setup --client claude` or `locus setup --client generic` to print a pasteable entry \
+             (claude|cursor|codex|grok|gemini|generic)"
+        );
     }
     if !print_only && client != "generic" && !dry_run {
         require_local_control_boundary("locus setup")?;
@@ -12734,15 +12844,25 @@ mod json_parse_error_tests {
     }
 
     #[test]
-    fn json_before_the_separator_counts_and_after_it_belongs_to_the_child() {
-        assert!(super::argv_requests_json(args(&["whoami", "--json"])));
-        assert!(super::argv_requests_json(args(&[
-            "--json", "events", "--limit", "2"
-        ])));
-        assert!(!super::argv_requests_json(args(&[
-            "exec", "--", "tool", "--json"
-        ])));
-        assert!(!super::argv_requests_json(args(&["whoami", "--jsn"])));
+    fn flags_before_the_separator_count_and_after_it_belong_to_the_child() {
+        assert!(super::argv_has_flag(args(&["whoami", "--json"]), "--json"));
+        assert!(super::argv_has_flag(
+            args(&["--json", "events", "--limit", "2"]),
+            "--json"
+        ));
+        assert!(!super::argv_has_flag(
+            args(&["exec", "--", "tool", "--json"]),
+            "--json"
+        ));
+        assert!(!super::argv_has_flag(args(&["whoami", "--jsn"]), "--json"));
+        assert!(super::argv_has_flag(
+            args(&["--debug", "whoami"]),
+            "--debug"
+        ));
+        assert!(!super::argv_has_flag(
+            args(&["exec", "--", "tool", "--debug"]),
+            "--debug"
+        ));
     }
 
     #[test]

@@ -58,7 +58,10 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
                 let metadata = if link_metadata.file_type().is_symlink() {
                     fs::metadata(&candidate).map_err(|_| {
                         LocusError::msg(format!(
-                            "workspace policy link is broken or unreadable at {}",
+                            "workspace policy link is broken or unreadable at {} — \
+                             Locus fails closed on dangling `.locus.toml` symlinks; remove it (`rm {}`) \
+                             or replace it with `locus workspace --default <alias> --force`",
+                            candidate.display(),
                             candidate.display()
                         ))
                     })?
@@ -67,19 +70,26 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
                 };
                 if !metadata.is_file() {
                     return Err(LocusError::msg(format!(
-                        "workspace policy is not a regular file at {}",
+                        "workspace policy is not a regular file at {} — \
+                         `.locus.toml` must be a TOML file; remove or move it aside, then run `locus workspace --default <alias>`",
                         candidate.display()
                     )));
                 }
                 let raw = fs::read_to_string(&candidate).map_err(|e| {
                     LocusError::msg(format!(
-                        "workspace policy unreadable at {}: {e}",
+                        "workspace policy unreadable at {}: {e} — \
+                         Locus fails closed when `.locus.toml` cannot be read; check permissions (`ls -la {}`) \
+                         or regenerate it with `locus workspace --default <alias> --force`",
+                        candidate.display(),
                         candidate.display()
                     ))
                 })?;
                 let cfg = WorkspaceConfig::parse(&raw).map_err(|e| {
                     LocusError::msg(format!(
-                        "workspace policy malformed at {}: {e}",
+                        "workspace policy malformed at {}: {e} — \
+                         Locus fails closed so broken policy cannot drop allowlists; fix the TOML in {} \
+                         or regenerate it with `locus workspace --default <alias> --force`",
+                        candidate.display(),
                         candidate.display()
                     ))
                 })?;

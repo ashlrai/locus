@@ -216,7 +216,10 @@ fn valid_env_name(var: &str) -> bool {
 }
 
 fn invalid_ref() -> LocusError {
-    LocusError::msg("invalid credential_ref: use explicit phm:NAME or env:VAR")
+    LocusError::msg(
+        "invalid credential_ref: bindings store credential pointers, never raw tokens — \
+         use explicit `env:VAR` (supported for resolution) or `phm:NAME` (e.g. `--credential-ref env:GH_TOKEN`)",
+    )
 }
 
 /// Convert only a conservative legacy bare Phantom name. Unsafe input is never returned.
@@ -236,8 +239,12 @@ pub fn resolve(cred: &CredentialRef) -> Result<Zeroizing<String>> {
     match cred {
         CredentialRef::Phantom { .. } => Err(LocusError::PhantomCredentialIntegrationUnsupported),
         CredentialRef::Env { var } => {
-            let v = std::env::var(var)
-                .map_err(|_| LocusError::msg("credential unavailable (source=environment)"))?;
+            let v = std::env::var(var).map_err(|_| {
+                LocusError::msg(
+                    "credential unavailable (source=environment): the referenced env:VAR variable is not set — \
+                     export it in the environment before running `locus exec`, or inspect setup with `locus doctor`",
+                )
+            })?;
             Ok(Zeroizing::new(v))
         }
         CredentialRef::Test { value } => {
