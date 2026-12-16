@@ -108,6 +108,8 @@ jobs:
           # Keep generated agent indexes aligned with the current source docs.
           node apps/web/discoverability.mjs --check
           node --test scripts/check-support-links.test.mjs
+          # Offline link + anchor check over every tracked markdown file.
+          git ls-files '*.md' | xargs node scripts/check-readme-links.mjs
           # Exercise the dependency-free public-site contract in the required gate.
           node --test apps/web
           node --test scripts/install-extract.test.mjs
