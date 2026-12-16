@@ -1401,7 +1401,13 @@ fn legacy_agent_setup_apply_with_dry_run_exits_one() {
     }
     let out = env.run(&["--json", "agent", "setup", "--apply", "--dry-run"]);
     let e = error_doc(&out, 1, "failure");
-    assert_eq!(e["error"], "pass only one of --apply or --dry-run");
+    let error = e["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("pass only one of --apply or --dry-run: ")
+            && error.contains("`locus agent setup --dry-run`")
+            && error.contains("`locus agent setup --apply`"),
+        "{error}"
+    );
 }
 
 #[test]

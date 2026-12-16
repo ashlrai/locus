@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Seventeen more errors now say what happened, why, and the command that
+  fixes it: delegated-session refusals in `locus run` and `locus ci run`
+  (another binding, `--force`, `--share-pin`), `locus graph export` and
+  `import` (no bindings, unreadable or foreign file, wrong passphrase,
+  unsupported version), `locus approve wait` and `grant` on a denied or
+  timed-out approval, `locus pin --rewrite-configs --dry-run`,
+  `locus agent setup --apply --dry-run`, `locus binding add --scope` without
+  `--from-adapter`, `locus watch --interval`, `locus engagement init` over an
+  existing binding, and any `--dry-run` against an uninitialized home. Some
+  opening words changed (for example `approval <id> denied` is now
+  `approval <id> was denied`), so re-check scripts that match on error text.
 - macOS: `locus` and `locus-mcp` no longer link CoreFoundation, which cost
   about 2 ms of every process start (`locus --version` went from 7.1 ms to
   5.3 ms of CPU). chrono is built without its `clock` feature on Unix; the
