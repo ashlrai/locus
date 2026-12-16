@@ -2790,11 +2790,9 @@ impl Store {
         })
     }
 
-    /// Continuous identity check: re-load active session + binding and report drift.
-    ///
-    /// Never returns secrets. Returns `Ok` with a populated [`RuntimeDrift`] even
-    /// when unpinned (drift flags set). Does **not** mutate the session (see
-    /// [`check_drift_and_freeze`]).
+    /// Test shorthand: [`Self::verify_runtime_for`] on the active pin, or
+    /// [`RuntimeDrift::unpinned`] when there is none.
+    #[cfg(test)]
     pub fn verify_runtime(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.verify_runtime_for(&resolved),
@@ -2802,8 +2800,11 @@ impl Store {
         }
     }
 
-    /// [`Store::verify_runtime`] against an explicit resolved session (MCP
-    /// tenant grants) — identical checks, no `active.json` involvement.
+    /// Continuous identity check against an explicit resolved session (the
+    /// active pin, MCP tenant grants): re-load the binding and report drift.
+    ///
+    /// Never returns secrets. Does **not** mutate the session (see
+    /// [`check_drift_and_freeze`]). No `active.json` involvement.
     pub fn verify_runtime_for(&self, resolved: &ResolvedSession) -> Result<RuntimeDrift> {
         self.verify_runtime_inner(resolved, false, None, None)
     }
@@ -4083,7 +4084,7 @@ fn default_mode_exclusive() -> String {
     "exclusive".into()
 }
 
-/// Result of [`Store::verify_runtime`] — continuous identity / drift check.
+/// Result of [`Store::verify_runtime_for`] — continuous identity / drift check.
 ///
 /// Never contains secret values. Safe for agent-facing heartbeats.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

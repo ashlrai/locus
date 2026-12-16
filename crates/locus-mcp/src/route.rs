@@ -158,10 +158,9 @@ mod tests {
         assert!(routes
             .validate(&session, &[bindings[0].clone(), bindings[0].clone()])
             .is_err());
-        let namespaced = session
-            .clone()
-            .with_mode(SessionMode::Namespaced)
-            .with_namespaces(vec!["other".into()], vec![]);
+        let mut namespaced = session.clone();
+        namespaced.mode = SessionMode::Namespaced;
+        namespaced.namespaces = vec!["other".into()];
         assert!(routes.validate(&namespaced, &bindings).is_err());
         binding.providers[0].upstream = None;
         let unconfigured = [("route".into(), binding)];

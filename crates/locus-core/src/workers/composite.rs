@@ -2036,10 +2036,10 @@ for line in sys.stdin:
         other.alias = "other".into();
         other.tenant = "other-tenant".into();
         other.providers = vec![second];
-        let namespaced = session
-            .clone()
-            .with_mode(crate::session::SessionMode::Namespaced)
-            .with_namespaces(vec!["other".into()], vec!["synthetic".into()]);
+        let mut namespaced = session.clone();
+        namespaced.mode = crate::session::SessionMode::Namespaced;
+        namespaced.namespaces = vec!["other".into()];
+        namespaced.namespace_fps = vec!["synthetic".into()];
         let mut multi = CompositeWorkerManager::new();
         multi.ensure_binding(&namespaced, &binding).unwrap();
         multi.ensure_binding(&namespaced, &other).unwrap();

@@ -663,9 +663,9 @@ mod tests {
         let path = write_session(&store, "beta", "run-beta-ns.json", "w-beta-ns");
         let mut session: crate::session::Session =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        session = session
-            .with_mode(crate::session::SessionMode::Namespaced)
-            .with_namespaces(vec!["acme".into()], vec!["fp".into()]);
+        session.mode = crate::session::SessionMode::Namespaced;
+        session.namespaces = vec!["acme".into()];
+        session.namespace_fps = vec!["fp".into()];
         fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
         let before = fs::read(&path).unwrap();
 
