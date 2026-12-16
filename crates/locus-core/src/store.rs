@@ -1607,14 +1607,8 @@ impl Store {
             return Ok(None);
         };
         let backing_type = self.backing_type_for_path(&path)?;
-        let session = self.read_session_file(&path, backing_type)?;
-        Ok(
-            (session.session_id == session_id).then_some(ResolvedSession {
-                session,
-                path: self.canonical_session_path(&path)?,
-                backing_type,
-            }),
-        )
+        let resolved = self.read_session_resolved(&path, backing_type)?;
+        Ok((resolved.session.session_id == session_id).then_some(resolved))
     }
 
     fn session_path_by_id(&self, session_id: &str) -> Result<Option<PathBuf>> {
@@ -1933,11 +1927,16 @@ impl Store {
     }
 
     fn canonical_session_path(&self, path: &Path) -> Result<PathBuf> {
-        let sessions = fs::canonicalize(self.home.join("sessions"))?;
+        let sessions_dir = self.home.join("sessions");
+        let sessions = fs::canonicalize(&sessions_dir)?;
         let parent = path
             .parent()
             .ok_or_else(|| LocusError::msg("session path has no parent"))?;
-        if fs::canonicalize(parent)? != sessions {
+        // Every store-built session path sits directly in `sessions/`; its
+        // parent then canonicalizes to `sessions` by construction, so only a
+        // parent spelled differently needs its own realpath (one per pin read
+        // on the prompt hot path).
+        if parent != sessions_dir && fs::canonicalize(parent)? != sessions {
             return Err(LocusError::InvalidSeal);
         }
         let file_name = path.file_name().ok_or(LocusError::InvalidSeal)?;
@@ -1961,11 +1960,26 @@ impl Store {
     }
 
     fn read_session_file(&self, path: &Path, backing_type: SessionBackingType) -> Result<Session> {
+        Ok(self.read_session_resolved(path, backing_type)?.session)
+    }
+
+    /// Read and backing-check the session at `path`, returning it with the
+    /// canonical path it was read from (the path its backing was verified
+    /// against), so callers do not resolve that path a second time.
+    fn read_session_resolved(
+        &self,
+        path: &Path,
+        backing_type: SessionBackingType,
+    ) -> Result<ResolvedSession> {
         let canonical = self.canonical_session_path(path)?;
         let raw = fs::read_to_string(&canonical)?;
         let session: Session = serde_json::from_str(&raw)?;
         session.verify_backing(backing_type, &canonical)?;
-        Ok(session)
+        Ok(ResolvedSession {
+            session,
+            path: canonical,
+            backing_type,
+        })
     }
 
     fn save_session_at(&self, path: &Path, session: &Session) -> Result<()> {
@@ -2078,12 +2092,10 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let session = self.read_session_file(&path, SessionBackingType::Active)?;
-        Ok(Some(ResolvedSession {
-            session,
-            path: self.canonical_session_path(&path)?,
-            backing_type: SessionBackingType::Active,
-        }))
+        Ok(Some(self.read_session_resolved(
+            &path,
+            SessionBackingType::Active,
+        )?))
     }
 
     pub fn active_session(&self) -> Result<Option<Session>> {
@@ -6031,6 +6043,71 @@ credential_ref = "ghp_UNSAFE/CANARY"
         store.leave().unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         assert!(store.verify_runtime().unwrap().ok);
+    }
+
+    #[test]
+    fn resolved_pin_path_is_the_canonical_path_it_was_verified_against() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .save_binding(&sample_binding("acme", "acme-corp", "p1"))
+            .unwrap();
+        store.pin("acme", dir.path(), None, false).unwrap();
+
+        let resolved = store.resolve_active_session().unwrap().unwrap();
+        let expected = fs::canonicalize(dir.path().join("sessions"))
+            .unwrap()
+            .join("active.json");
+        assert_eq!(resolved.path, expected);
+        assert_eq!(resolved.backing_type, SessionBackingType::Active);
+        let backing = resolved.session.backing.as_ref().unwrap();
+        assert_eq!(Path::new(&backing.canonical_path), expected);
+
+        // The by-id lookup resolves to the same file and path.
+        let by_id = store
+            .load_session_by_id_resolved(&resolved.session.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(by_id.path, expected);
+        assert_eq!(by_id.session.session_id, resolved.session.session_id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_session_path_checks_parents_not_spelled_as_sessions() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let home = store.home().to_path_buf();
+        let sessions = fs::canonicalize(home.join("sessions")).unwrap();
+
+        // Store-built spelling: no second realpath, same canonical answer.
+        assert_eq!(
+            store
+                .canonical_session_path(&home.join("sessions").join("active.json"))
+                .unwrap(),
+            sessions.join("active.json")
+        );
+        // A different spelling that still resolves to sessions/ is accepted.
+        std::os::unix::fs::symlink(home.join("sessions"), home.join("alias")).unwrap();
+        assert_eq!(
+            store
+                .canonical_session_path(&home.join("alias").join("active.json"))
+                .unwrap(),
+            sessions.join("active.json")
+        );
+        // A parent outside sessions/ is refused, however it is spelled.
+        fs::create_dir_all(home.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(home.join("elsewhere"), home.join("decoy")).unwrap();
+        for parent in [
+            home.join("elsewhere"),
+            home.join("decoy"),
+            home.join("sessions").join(".."),
+        ] {
+            assert!(matches!(
+                store.canonical_session_path(&parent.join("active.json")),
+                Err(LocusError::InvalidSeal)
+            ));
+        }
     }
 
     #[cfg(unix)]
