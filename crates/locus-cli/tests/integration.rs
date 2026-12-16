@@ -132,6 +132,8 @@ mod status_doctor_output;
 mod status_pin_expiry;
 #[path = "stdout_closed.rs"]
 mod stdout_closed;
+#[path = "switch_events_forensics.rs"]
+mod switch_events_forensics;
 #[path = "verify_session_stream_contract.rs"]
 mod verify_session_stream_contract;
 #[path = "whoami_credential_present.rs"]
