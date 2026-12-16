@@ -320,7 +320,9 @@ pub fn partial_grant_notification_body(rec: &ApprovalRecord) -> String {
 /// Always suppressed when `CI=true`, `LOCUS_QUIET=1`, or `LOCUS_NOTIFY=0`.
 pub fn notifications_enabled() -> bool {
     // Explicit kill switch always wins
-    if env_truthy("LOCUS_QUIET") || env_falsy("LOCUS_NOTIFY") {
+    if crate::config::env_truthy("LOCUS_QUIET")
+        || crate::config::env_bool("LOCUS_NOTIFY") == Some(false)
+    {
         return false;
     }
     if std::env::var("CI")
@@ -330,7 +332,7 @@ pub fn notifications_enabled() -> bool {
         return false;
     }
     // Explicit enable
-    if env_truthy("LOCUS_NOTIFY") {
+    if crate::config::env_truthy("LOCUS_NOTIFY") {
         return true;
     }
     // Config opt-in (best-effort; never fail)
@@ -343,20 +345,6 @@ pub fn notifications_enabled() -> bool {
         }
     }
     false
-}
-
-fn env_truthy(key: &str) -> bool {
-    matches!(
-        std::env::var(key).as_deref(),
-        Ok("1") | Ok("true") | Ok("TRUE") | Ok("yes") | Ok("YES") | Ok("on") | Ok("ON")
-    )
-}
-
-fn env_falsy(key: &str) -> bool {
-    matches!(
-        std::env::var(key).as_deref(),
-        Ok("0") | Ok("false") | Ok("FALSE") | Ok("no") | Ok("NO") | Ok("off") | Ok("OFF")
-    )
 }
 
 /// Best-effort desktop notification when a **new** pending approval is created.
@@ -449,8 +437,8 @@ fn notify_macos(title: &str, body: &str) {
     // No sound name — silent banner only when user opted in
     let script = format!(
         "display notification \"{}\" with title \"{}\"",
-        escape_applescript(body),
-        escape_applescript(title)
+        escape_applescript(body, false),
+        escape_applescript(title, false)
     );
     spawn_and_reap_notification(osascript, &["-e".to_string(), script]);
 }
@@ -472,12 +460,13 @@ fn spawn_and_reap_notification(program: &std::path::Path, args: &[String]) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn escape_applescript(s: &str) -> String {
+/// Escape text for AppleScript double-quoted string literals, stripping control
+/// characters (preserving `\n` when `allow_newlines` is true).
+pub fn escape_applescript(s: &str, allow_newlines: bool) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| (allow_newlines && *c == '\n') || !c.is_control())
         .collect()
 }
 
@@ -1122,5 +1111,11 @@ mod tests {
         assert_eq!(format_grants_progress(0, 2), "0/2");
         assert_eq!(format_grants_progress(1, 2), "1/2");
         assert_eq!(format_grants_progress(2, 2), "2/2");
+    }
+
+    #[test]
+    fn escape_applescript_escapes_quotes_backslashes_and_controls() {
+        assert_eq!(escape_applescript("a\"b\\c\n\x07d", false), "a\\\"b\\\\cd");
+        assert_eq!(escape_applescript("a\"b\\c\n\x07d", true), "a\\\"b\\\\c\nd");
     }
 }

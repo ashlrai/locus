@@ -99,11 +99,11 @@ pub use agent_report::{
 };
 pub use approval::notifications_enabled;
 pub use approval::{
-    agent_approval_hint, args_digest, default_grant_ttl, external_approval_authority_enabled,
-    format_dual_control_progress, format_grants_progress, mint_approval_id, next_grant_command,
-    notification_body, partial_grant_notification_body, required_grant_count, validate_approval_id,
-    ApprovalAuthority, ApprovalGrant, ApprovalRecord, ApprovalStatus, ExternalApprovalEnvelope,
-    EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
+    agent_approval_hint, args_digest, default_grant_ttl, escape_applescript,
+    external_approval_authority_enabled, format_dual_control_progress, format_grants_progress,
+    mint_approval_id, next_grant_command, notification_body, partial_grant_notification_body,
+    required_grant_count, validate_approval_id, ApprovalAuthority, ApprovalGrant, ApprovalRecord,
+    ApprovalStatus, ExternalApprovalEnvelope, EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
 };
 pub use authority_anchor::{
     control_capability_file, control_capability_status, mint_ephemeral_control_capability,
@@ -118,7 +118,8 @@ pub use binding::{
     Policy, PolicyRule, ProviderBinding, Scope, UpstreamSpec,
 };
 pub use config::{
-    load_config, AutopinConfig, AutopinRemote, AutopinStatus, LocusConfig, NotifyConfig,
+    env_bool, env_truthy, load_config, parse_env_bool, AutopinConfig, AutopinRemote, AutopinStatus,
+    LocusConfig, NotifyConfig,
 };
 pub use credential::{
     collect_unresolved_phm_refs, credential_metadata, inject_keys_for_provider,
@@ -154,7 +155,8 @@ pub use graph::{
 };
 pub use isolation::{
     build_ci_env_map, build_isolated_env, build_isolated_env_for_provider_opts,
-    build_isolated_env_opts, ci_secrets_allowed, IsolatedEnv,
+    build_isolated_env_opts, ci_secrets_allowed, find_executable_on_path, find_file_in_paths,
+    find_on_path, is_executable_file, is_runtime_env_key, IsolatedEnv,
 };
 pub use marketplace::{
     fetch_index, fetch_manifest, fetch_url, install_adapter, installed_manifests,
@@ -175,7 +177,7 @@ pub use recipes::{
     all_recipes, get_recipe, recipe_toml_snippet, suggest_for_provider, RecipeReadiness,
     SandboxCompatibility, UpstreamRecipe,
 };
-pub use seal::SealKey;
+pub use seal::{constant_time_eq, SealKey};
 pub use session::{
     binding_fingerprint, namespace_tool, parse_ttl, split_namespaced_tool, PinSource, Session,
     SessionAuthority, SessionAuthorityAnchor, SessionBackingIdentity, SessionBackingType,
@@ -186,10 +188,11 @@ pub use siem_export::{
     SIEM_SCHEMA,
 };
 pub use store::{
-    audit_events_path, is_safe_mcp_grant_id, locus_home, parse_mcp_grant_token, renew_bounds,
-    renew_identity_check, ApprovalsHealth, AuditEvent, CredentialRefMigration, EngagementInitPlan,
-    EngagementInitResult, ForceLeaveOutcome, McpGrant, McpGrantAuthError, PinCheck, PinResolution,
-    ProviderView, RenewOutcome, ResolvedSession, RuntimeDrift, Store, Whoami,
+    audit_events_path, is_safe_mcp_grant_id, list_approvals_in, locus_home, parse_mcp_grant_token,
+    renew_bounds, renew_identity_check, scan_audit_events, ApprovalsHealth, AuditEvent,
+    CredentialRefMigration, EngagementInitPlan, EngagementInitResult, ForceLeaveOutcome, McpGrant,
+    McpGrantAuthError, PinCheck, PinResolution, ProviderView, RenewOutcome, ResolvedSession,
+    RuntimeDrift, Store, Whoami,
 };
 pub use swarm::{SwarmAgent, SwarmGraph};
 pub use ticket::{

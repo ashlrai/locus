@@ -28,7 +28,6 @@ use crate::workspace::find_workspace;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// A repair `apply_fixes` may perform.
@@ -315,16 +314,7 @@ fn backup_copy(src: &Path, dest: &Path) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     let bytes = fs::read(src)?;
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(dest)?;
-    f.write_all(&bytes)?;
-    f.sync_all()?;
+    crate::fs_atomic::write_private_new(dest, &bytes)?;
     Ok(())
 }
 

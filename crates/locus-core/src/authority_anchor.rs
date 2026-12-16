@@ -386,12 +386,7 @@ fn authorize_control_teardown_with(
     match read_persisted_control_capability(home)? {
         Some(persisted) => {
             let persisted_key = decode_capability(&persisted, "persisted control")?;
-            let mismatch = auth
-                .key
-                .iter()
-                .zip(persisted_key.iter())
-                .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-            if mismatch != 0 {
+            if !crate::seal::constant_time_eq(&auth.key, &persisted_key) {
                 return Err(LocusError::ExecutorAuthorityUnavailable(
                     "control capability does not match the persisted operator capability — \
                      refusing forced session teardown"
@@ -792,22 +787,13 @@ pub fn unpersist_control_capability(home: &Path) -> Result<bool> {
 fn write_control_capability_file(home: &Path, value: &str) -> Result<()> {
     fs::create_dir_all(home)?;
     let path = control_capability_file(home);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path).map_err(|error| {
+    let body = format!("{value}\n");
+    crate::fs_atomic::write_private_new(&path, body.as_bytes()).map_err(|error| {
         LocusError::msg(format!(
             "cannot create control capability at {}: {error}",
             path.display()
         ))
-    })?;
-    file.write_all(value.as_bytes())?;
-    file.write_all(b"\n")?;
-    Ok(())
+    })
 }
 
 /// Operator-facing control-capability readiness (never carries bearer values).
@@ -1813,16 +1799,7 @@ fn verify_response_mac(key: &[u8; 32], envelope: &AuthenticatedResponse) -> Resu
 }
 
 fn verify_mac(_key: &[u8; 32], expected: &[u8], actual: &[u8]) -> Result<()> {
-    if expected.len() != actual.len() {
-        return Err(LocusError::AuthorityAnchorUnavailable(
-            "authority protocol authentication failed".into(),
-        ));
-    }
-    let mut difference = 0_u8;
-    for (left, right) in expected.iter().zip(actual) {
-        difference |= left ^ right;
-    }
-    if difference != 0 {
+    if !crate::seal::constant_time_eq(expected, actual) {
         return Err(LocusError::AuthorityAnchorUnavailable(
             "authority protocol authentication failed".into(),
         ));

@@ -1,26 +1,11 @@
-use super::{freeze_string_arg, AdapterTool, ProviderAdapter, ToolCallResult};
+use super::{
+    freeze_string_arg, scope_projects_or_extra_list, AdapterTool, ProviderAdapter, ToolCallResult,
+};
 use crate::binding::{Binding, ProviderBinding};
 use crate::error::Result;
 use serde_json::{json, Value};
 
 pub struct CloudflareAdapter;
-
-fn zones_from_scope(provider: &ProviderBinding) -> Vec<String> {
-    if !provider.scope.projects.is_empty() {
-        return provider.scope.projects.clone();
-    }
-    provider
-        .scope
-        .extra
-        .get("zones")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 impl ProviderAdapter for CloudflareAdapter {
     fn name(&self) -> &'static str {
@@ -29,7 +14,7 @@ impl ProviderAdapter for CloudflareAdapter {
 
     fn tools(&self, provider: &ProviderBinding, binding: &Binding) -> Vec<AdapterTool> {
         let account = provider.scope.account_id.as_deref().unwrap_or("<unset>");
-        let zones = zones_from_scope(provider);
+        let zones = scope_projects_or_extra_list(provider, "zones");
         let zone_hint = if zones.is_empty() {
             "<any>".into()
         } else {
@@ -76,7 +61,7 @@ impl ProviderAdapter for CloudflareAdapter {
     ) -> Result<ToolCallResult> {
         let frozen = provider.scope.account_id.as_deref();
         let account_id = freeze_string_arg(args, "account_id", frozen)?;
-        let zones = zones_from_scope(provider);
+        let zones = scope_projects_or_extra_list(provider, "zones");
         let resolved = account_id
             .clone()
             .or_else(|| provider.scope.account_id.clone());

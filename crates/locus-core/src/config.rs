@@ -294,6 +294,27 @@ pub(crate) fn save_config(home: &Path, cfg: &LocusConfig) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Parse a boolean environment-variable string (`1`/`true`/`yes`/`on` vs
+/// `0`/`false`/`no`/`off`, ASCII case-insensitive, whitespace trimmed).
+/// Returns `None` for empty or unrecognized values.
+pub fn parse_env_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Read `key` from the process environment and parse it with [`parse_env_bool`].
+pub fn env_bool(key: &str) -> Option<bool> {
+    std::env::var(key).ok().as_deref().and_then(parse_env_bool)
+}
+
+/// True when `key` is set in the process environment to a truthy boolean value.
+pub fn env_truthy(key: &str) -> bool {
+    env_bool(key) == Some(true)
+}
+
 /// Autopin / auto_pin slice for doctor / status surfaces.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutopinStatus {
@@ -456,5 +477,18 @@ binding = "acme"
         let s = cfg.to_toml().unwrap();
         let parsed = LocusConfig::parse(&s).unwrap();
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn parse_env_bool_accepts_standard_truthy_and_falsy_tokens() {
+        for raw in ["1", "true", "TRUE", " yes ", "ON"] {
+            assert_eq!(parse_env_bool(raw), Some(true), "raw={raw:?}");
+        }
+        for raw in ["0", "false", "FALSE", " no ", "OFF"] {
+            assert_eq!(parse_env_bool(raw), Some(false), "raw={raw:?}");
+        }
+        for raw in ["", "   ", "maybe", "2", "cwd"] {
+            assert_eq!(parse_env_bool(raw), None, "raw={raw:?}");
+        }
     }
 }

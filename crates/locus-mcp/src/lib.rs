@@ -545,8 +545,8 @@ fn parse_run_mode(args: impl IntoIterator<Item = String>) -> Result<RunMode> {
         i += 1;
     }
 
-    let env_http = env_truthy("LOCUS_MCP_HTTP");
-    let multi_tenant = multi_tenant_flag || env_truthy("LOCUS_MCP_MULTI_TENANT");
+    let env_http = locus_core::env_truthy("LOCUS_MCP_HTTP");
+    let multi_tenant = multi_tenant_flag || locus_core::env_truthy("LOCUS_MCP_MULTI_TENANT");
     if peers.is_some() && (!multi_tenant || (!http_flag && !env_http)) {
         bail!(
             "--peers requires --http and --multi-tenant: peer relay only runs on the multi-tenant HTTP transport — \
@@ -637,15 +637,6 @@ fn print_help() {
            LOCUS_WORKER_SANDBOX=1      require supported OS isolation or fail closed\n\
            LOCUS_WORKER_SANDBOX_NO_NETWORK=1  opt-in deny network (bwrap/Seatbelt)\n"
     );
-}
-
-fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            matches!(v.as_str(), "1" | "true" | "on" | "yes")
-        })
-        .unwrap_or(false)
 }
 
 fn run_stdio() -> Result<()> {
@@ -880,7 +871,7 @@ fn run_http(addr: SocketAddr) -> Result<()> {
         peers::validate_bind(addr)?;
     }
     if !locus_core::loopback::is_exact_loopback_ip(addr.ip())
-        && !env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
+        && !locus_core::env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
     {
         bail!(
             "refusing non-loopback bind {addr} — use 127.0.0.1 or [::1], or set LOCUS_MCP_HTTP_ALLOW_REMOTE=1"
@@ -888,7 +879,7 @@ fn run_http(addr: SocketAddr) -> Result<()> {
     }
     // Prefer explicit loopback default even if caller passed IPv6 localhost only via env.
     if matches!(addr.ip(), IpAddr::V4(ip) if ip == Ipv4Addr::UNSPECIFIED)
-        && !env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
+        && !locus_core::env_truthy("LOCUS_MCP_HTTP_ALLOW_REMOTE")
     {
         bail!("refusing 0.0.0.0 bind without LOCUS_MCP_HTTP_ALLOW_REMOTE=1");
     }
@@ -1236,7 +1227,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
         // clients always carry the header).
         if session_id.is_none()
             && rpc_method == Some("tools/call")
-            && env_truthy("LOCUS_MCP_HTTP_REQUIRE_SESSION")
+            && locus_core::env_truthy("LOCUS_MCP_HTTP_REQUIRE_SESSION")
         {
             let tool = msg
                 .get("params")
@@ -1766,7 +1757,7 @@ fn http_token_ok(headers: &[(String, String)], expected: &str) -> bool {
     for (k, v) in headers {
         let k = k.to_ascii_lowercase();
         if (k == "x-locus-token" || k == "x-locus-mcp-token")
-            && constant_time_eq(v.trim(), expected)
+            && locus_core::constant_time_eq(v.trim().as_bytes(), expected.as_bytes())
         {
             return true;
         }
@@ -1776,24 +1767,13 @@ fn http_token_ok(headers: &[(String, String)], expected: &str) -> bool {
                 .strip_prefix("Bearer ")
                 .or_else(|| v.strip_prefix("bearer "))
             {
-                if constant_time_eq(rest.trim(), expected) {
+                if locus_core::constant_time_eq(rest.trim().as_bytes(), expected.as_bytes()) {
                     return true;
                 }
             }
         }
     }
     false
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn sse_multi_threshold() -> usize {
@@ -2877,14 +2857,8 @@ fn cwd() -> PathBuf {
 ///
 /// Disabled when `LOCUS_MCP_AUTO_PIN=0|false|off`.
 fn mcp_auto_pin_policy_enabled(home: &Path) -> locus_core::Result<bool> {
-    if let Ok(v) = std::env::var("LOCUS_MCP_AUTO_PIN") {
-        let v = v.trim().to_ascii_lowercase();
-        if matches!(v.as_str(), "0" | "false" | "off" | "no") {
-            return Ok(false);
-        }
-        if matches!(v.as_str(), "1" | "true" | "on" | "yes") {
-            return Ok(true);
-        }
+    if let Some(enabled) = locus_core::env_bool("LOCUS_MCP_AUTO_PIN") {
+        return Ok(enabled);
     }
 
     if env_truthy_cwd("LOCUS_AUTO_PIN") {

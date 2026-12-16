@@ -5,7 +5,7 @@
 //! Audit archives land in `$LOCUS_HOME/archives/<alias>-<date>.jsonl`.
 
 use crate::binding::{Binding, BindingBody, Policy, ProviderBinding, Scope};
-use crate::error::{LocusError, Result};
+use crate::error::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -186,7 +186,7 @@ pub fn write_meta(dir: &Path, meta: &EngagementMeta) -> Result<PathBuf> {
     crate::binding::validate_name_component("alias", &meta.alias)?;
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", meta.alias));
-    ensure_under(dir, &path)?;
+    crate::store::ensure_under_dir_labeled(dir, &path, "engagements")?;
     fs::write(&path, serde_json::to_string_pretty(meta)?)?;
     Ok(path)
 }
@@ -198,7 +198,7 @@ pub fn read_meta(dir: &Path, alias: &str) -> Result<Option<EngagementMeta>> {
     if !path.exists() {
         return Ok(None);
     }
-    ensure_under(dir, &path)?;
+    crate::store::ensure_under_dir_labeled(dir, &path, "engagements")?;
     let raw = fs::read_to_string(&path)?;
     Ok(Some(serde_json::from_str(&raw)?))
 }
@@ -217,24 +217,6 @@ pub fn close_checklist(alias: &str) -> Vec<String> {
         "Strip or rewrite client repo `.locus.toml` if custody ends".into(),
         "Do NOT expect Locus to delete vault secrets — Phantom owns those".into(),
     ]
-}
-
-fn ensure_under(base: &Path, path: &Path) -> Result<()> {
-    // Lightweight path guard (alias already validated).
-    if let (Ok(b), Ok(p)) = (
-        base.canonicalize(),
-        path.parent().unwrap_or(path).canonicalize(),
-    ) {
-        if !p.starts_with(&b) && p != b {
-            return Err(LocusError::msg(format!(
-                "refusing path outside engagements: {}",
-                path.display()
-            )));
-        }
-    }
-    let _ = base;
-    let _ = path;
-    Ok(())
 }
 
 #[cfg(test)]

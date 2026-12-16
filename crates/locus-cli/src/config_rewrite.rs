@@ -53,18 +53,8 @@ fn native_binary() -> Result<PathBuf> {
 }
 
 fn is_native(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
+    if !locus_core::is_executable_file(path) {
         return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return false;
-        }
     }
     let mut magic = [0; 4];
     if fs::File::open(path)

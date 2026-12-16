@@ -152,14 +152,8 @@ pub fn enabled(home: &Path) -> bool {
 }
 
 fn enabled_with(home: &Path, env: Option<&str>) -> bool {
-    if let Some(v) = env {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "0" | "off" | "false" | "no" => return false,
-            "1" | "on" | "true" | "yes" => return true,
-            _ => {}
-        }
-    }
-    load_config(home).history.enabled
+    env.and_then(crate::config::parse_env_bool)
+        .unwrap_or_else(|| load_config(home).history.enabled)
 }
 
 /// Where an event happened: hashed workspace root and remotes for `dir`.
