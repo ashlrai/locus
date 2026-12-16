@@ -5729,7 +5729,9 @@ fn cmd_adapter_index(sub: AdapterIndexCmd, json: bool) -> Result<()> {
                 .iter()
                 .any(|source| source.name == name || source.url == url)
             {
-                bail!("index name or URL is already registered");
+                bail!(
+                    "index name or URL is already registered; see `locus adapter registry index list`, or replace it with `locus adapter registry index remove <name>` then add it again"
+                );
             }
             sources.push(locus_core::marketplace::IndexSource { name, url });
             locus_core::marketplace::save_index_sources(s.home(), &sources)?;
@@ -5791,7 +5793,10 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
     require_local_control_boundary("locus onboard")?;
     let mut plan = locus_core::OnboardPlan::load(s.home())?;
     if plan.version != 1 {
-        bail!("unsupported onboard plan schema");
+        bail!(
+            "unsupported onboard plan schema (version {}; this locus reads version 1); discard the saved plan and start over with `locus onboard --reset`",
+            plan.version
+        );
     }
     if !yes {
         if !dry_run::interactive(json) {
@@ -5806,7 +5811,7 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
                 };
                 let answers = resolve_add_answers_interactive(&s, &args)?;
                 if !answers.credential_ref.starts_with("env:") {
-                    bail!("use supported env:VAR credentials; Phantom bridge is unavailable");
+                    bail!("`{}` is not a supported credential reference: phm: references cannot be resolved yet; supply the secret as an environment variable outside agent context and answer `env:VAR_NAME` (e.g. `env:GITHUB_TOKEN`) when asked", answers.credential_ref);
                 }
                 let draft = locus_core::PlannedBinding {
                     alias: answers.alias,
@@ -5824,14 +5829,17 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
                 };
                 println!("{}", draft.clone().into_binding()?.to_toml()?);
                 if !prompt_confirm("add this reviewed binding to the saved plan?", false)? {
-                    bail!("onboarding declined");
+                    bail!("onboarding declined; nothing was written. Start again with `locus onboard`, or add a binding directly with `locus binding add`");
                 }
                 if plan
                     .bindings
                     .iter()
                     .any(|existing| existing.alias == draft.alias)
                 {
-                    bail!("binding alias is already in the saved plan");
+                    bail!(
+                        "binding alias `{}` is already in the saved plan; choose a different alias, or discard the plan with `locus onboard --reset`",
+                        draft.alias
+                    );
                 }
                 plan.bindings.push(draft);
                 plan.save(s.home())?;
@@ -5845,17 +5853,21 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
             }
         }
         if !prompt_confirm("write all reviewed bindings?", false)? {
-            bail!("plan saved; no bindings written");
+            bail!("plan saved; no bindings written. Apply it later with `locus onboard --yes`, or discard it with `locus onboard --reset`");
         }
     }
     if plan.bindings.is_empty() {
-        bail!("saved onboard plan has no explicitly reviewed bindings");
+        bail!("the saved onboard plan has no explicitly reviewed bindings, so there is nothing to apply; build one with `locus onboard` (interactive), or add a binding directly with `locus binding add`");
     }
     for draft in &plan.bindings {
         draft.validate()?;
         validate_name_component("alias", &draft.alias)?;
         if !draft.credential_ref.starts_with("env:") {
-            bail!("saved plan contains unsupported credentials; use env:VAR");
+            bail!(
+                "saved plan binding `{}` uses credential reference `{}`, which is not supported (phm: references cannot be resolved yet); discard the plan with `locus onboard --reset` and re-enter it with an `env:VAR_NAME` reference",
+                draft.alias,
+                draft.credential_ref
+            );
         }
     }
     for draft in &plan.bindings {
@@ -5865,7 +5877,10 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
             .exists()
         {
             if s.load_binding(&binding.alias)? != binding {
-                bail!("existing binding differs from plan; refusing overwrite");
+                bail!(
+                    "binding `{}` already exists and differs from the saved plan; refusing to overwrite. Compare with `locus binding show {}`, then remove it with `locus binding rm {} --yes` or discard the plan with `locus onboard --reset`",
+                    binding.alias, binding.alias, binding.alias
+                );
             }
         } else {
             s.save_binding(&binding)?;
@@ -5957,7 +5972,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
             let hit = community_search(Some(&id))?
                 .into_iter()
                 .find(|hit| hit.id == id)
-                .ok_or_else(|| anyhow!("community adapter not found in configured indexes"))?;
+                .ok_or_else(|| anyhow!("community adapter `{id}` was not found in the configured indexes; list what is available with `locus adapter search`, or add an index with `locus adapter registry index add <HTTPS URL>`"))?;
             let keys = load_merged_trust_keys(s.home());
             if keys.is_empty() {
                 bail!("{NO_TRUST_KEYS}");
@@ -6201,7 +6216,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                 }
             }
             if !report.ok {
-                bail!("adapter registry verify failed");
+                bail!("adapter registry verify failed; fix the problems marked `×` above, then rerun `locus adapter verify`");
             }
             Ok(())
         }
@@ -6376,7 +6391,7 @@ fn cmd_adapter_verify_manifest(file: &Path, allow_unsigned: bool, json: bool) ->
         }
     }
     if !report.ok {
-        bail!("release manifest verify failed");
+        bail!("release manifest verify failed; fix the problems marked `×` above, then rerun the same `locus adapter verify-manifest` command (see `locus adapter verify-manifest --help`)");
     }
     Ok(())
 }
@@ -7009,7 +7024,7 @@ fn resolve_add_answers(args: &BindingAddArgs) -> Result<AddAnswers> {
     let credential_ref = args.credential_ref.clone().expect("presence checked");
     validate_credential_ref_input(&credential_ref)?;
     if let Some(ref v) = args.default_ttl {
-        parse_pin_ttl(v).map_err(|e| anyhow!("invalid --default-ttl: {e}"))?;
+        parse_default_ttl(v)?;
     }
     Ok(AddAnswers {
         alias,
@@ -7155,7 +7170,7 @@ fn resolve_add_answers_interactive(s: &Store, args: &BindingAddArgs) -> Result<A
 
     let default_ttl = match &args.default_ttl {
         Some(v) => {
-            parse_pin_ttl(v).map_err(|e| anyhow!("invalid --default-ttl: {e}"))?;
+            parse_default_ttl(v)?;
             Some(v.clone())
         }
         None => loop {
@@ -7292,7 +7307,12 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             .as_deref()
             .is_some_and(|provider| provider != manifest.entry.id)
         {
-            bail!("--provider differs from the installed community adapter");
+            bail!(
+                "--provider `{}` differs from the installed community adapter `{}`; drop `--provider` (it is implied by `--from-adapter`), or pass `--from-adapter {}`'s own id",
+                args.provider.as_deref().unwrap_or_default(),
+                manifest.entry.id,
+                manifest.entry.id
+            );
         }
         args.provider = Some(manifest.entry.id.clone());
         Some(manifest)
@@ -7321,7 +7341,10 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
     let mut b = binding_from_answers(&answers);
     if let Some(manifest) = community {
         if !answers.credential_ref.starts_with("env:") {
-            bail!("community onboarding requires supported env:VAR credentials; phm: bridge unavailable");
+            bail!(
+                "`--from-adapter` needs an `env:VAR_NAME` credential reference, got `{}` (phm: references cannot be resolved yet); pass `--credential-ref env:VAR_NAME` with the variable exported outside agent context",
+                answers.credential_ref
+            );
         }
         let provider = b
             .providers
@@ -7538,6 +7561,12 @@ fn unknown_provider_warning(provider: &str) -> Option<String> {
 /// input: min 1m, max 24h.
 fn parse_pin_ttl(raw: &str) -> Result<chrono::Duration> {
     parse_bounded_ttl(raw, chrono::Duration::minutes(1), "1m")
+}
+
+/// `--default-ttl` on `binding add`: the pin bounds, with the error naming the
+/// flag the user actually typed (not `--ttl`).
+fn parse_default_ttl(raw: &str) -> Result<chrono::Duration> {
+    parse_pin_ttl(raw).map_err(|e| anyhow!("{}", e.to_string().replace("--ttl", "--default-ttl")))
 }
 
 /// `--ttl` for minted CI sessions, MCP grants and approval grants
