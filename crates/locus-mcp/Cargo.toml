@@ -19,6 +19,10 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
+
+# libc is only referenced from cfg(unix) code; declaring it unconditionally trips
+# cargo's unused-dependency lint (-D warnings) on Windows.
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [dev-dependencies]
