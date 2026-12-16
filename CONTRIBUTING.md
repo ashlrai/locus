@@ -24,7 +24,7 @@ powershell -File scripts/setup.ps1
 
 When Node is already installed: `node scripts/setup.mjs`.
 
-Run the tests from the repository root. On Windows, `node scripts/fast-check.mjs` is the merge gate. On macOS and Linux, `bash scripts/fast-check.sh` is the same gate.
+Run the tests from the repository root. Before pushing, run `node scripts/fast-check.mjs` on macOS, Linux, or Windows for formatting, clippy, and affected crate tests (`bash scripts/fast-check.sh` on macOS and Linux runs formatting and clippy; set `LOCUS_FAST_CHECK_TESTS=1` to include tests).
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -140,7 +140,7 @@ cd locus
 export PATH="$HOME/.cargo/bin:$PATH"
 
 cargo build --workspace
-cargo build --release -p locus-cli -p locus-mcp
+cargo build --release -p locus-cli   # builds both ./target/release/locus and ./target/release/locus-mcp
 ```
 
 Binaries land at:
@@ -213,7 +213,7 @@ Isolation and adapter behavior live primarily in `locus-core` unit tests. Prefer
 
 ```bash
 cargo build --workspace
-export LOCUS_HOME=/tmp/locus-dev PATH="$PWD/target/debug:$PATH"
+export LOCUS_HOME="$(mktemp -d)" PATH="$PWD/target/debug:$PATH"
 locus init --with-samples
 eval "$(locus hook bash)"   # exports LOCUS_CONTROL_CAPABILITY, which pin needs
 locus pin personal
@@ -221,9 +221,12 @@ locus whoami
 ```
 
 Run it as one script in one shell: the pin's authority broker belongs to the
-shell that pinned and stops with it. In a later shell, from the repo root,
-repeat the `export` and `eval` lines, then `locus enter personal`. Only if
-enter is refused (expired pin, bad seal), run `locus leave --force` first.
+shell that pinned and stops with it. In a non-interactive `bash -c` or subshell
+script, end with a shell builtin (for example, `; :`) so the shell does not
+`exec` into the final command and replace the supervising process. In a later
+shell, from the repo root, repeat the `export` and `eval` lines with the same
+`LOCUS_HOME`, then run `locus enter personal`. Only if enter is refused
+(expired pin, bad seal), run `locus leave --force` first.
 
 Docs checks (Node 18+, no dependencies):
 
@@ -313,7 +316,7 @@ See **[docs/adapter-sdk.md](./docs/adapter-sdk.md)** (preferred) and **[docs/ada
 Short checklist:
 
 1. Add `crates/locus-core/src/adapters/<provider>.rs` implementing `ProviderAdapter` (or start from the template skeleton).
-2. Register in `adapter_for()` in `adapters/mod.rs`.
+2. Register in `adapter_for()` and `known_providers()` in `crates/locus-core/src/adapters/mod.rs` (the `known_providers_all_dispatch` and `builtin_catalog_matches_dispatchable_providers` tests catch a missed step).
 3. Use `freeze_string_arg` (or equivalent) for every account selector the model might smuggle.
 4. Never return secret values from tool results.
 5. Mark destructive tools with `destructive: true` and rely on policy `require_approval`.
@@ -332,7 +335,7 @@ Short checklist:
 
 1. Branch from `main`.
 2. Keep PRs focused (one adapter, one CLI surface, one isolation fix).
-3. Ensure `fmt`, `clippy -D warnings`, and `cargo test` pass; `node scripts/fast-check.mjs` runs the cheap gates (`bash scripts/fast-check.sh` on macOS and Linux; see [Contribute with an agent](#contribute-with-an-agent)).
+3. Ensure `fmt`, `clippy -D warnings`, and `cargo test` pass; `node scripts/fast-check.mjs` runs those gates for changed crates (`bash scripts/fast-check.sh` on macOS and Linux skips `cargo test` unless `LOCUS_FAST_CHECK_TESTS=1`; see [Contribute with an agent](#contribute-with-an-agent)).
 4. Describe **what isolation property** changes (or does not).
 5. Link related `DESIGN.md` sections when changing security-sensitive code.
 6. Conflict in a high-churn path? `CHANGELOG.md` unions itself via `.gitattributes`; `node scripts/resolve-merge-conflicts.mjs --continue` deterministically resolves `CLAUDE.md`/`README.md` and regenerates `Cargo.lock`/`bun.lock`/`package-lock.json`. Never hand-merge lockfiles. See [docs/conflict-drivers.md](./docs/conflict-drivers.md).

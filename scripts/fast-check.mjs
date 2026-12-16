@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Cross-platform local merge gate. Same checks as scripts/fast-check.sh.
+// Cross-platform local merge gate: fmt, plus clippy and cargo test for changed
+// crates relative to origin/main. scripts/fast-check.sh is the shell twin on
+// macOS/Linux (skipping cargo test unless LOCUS_FAST_CHECK_TESTS=1).
 // Git path lists use "/", including on Windows.
 //
 //   node scripts/fast-check.mjs
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,7 +21,7 @@ function finish(code) {
 }
 
 function run(command, args) {
-  return spawnSync(command, args, { cwd: root, encoding: 'utf8', env: process.env });
+  return spawnSync(command, args, { cwd: root, stdio: 'inherit', env: process.env });
 }
 
 function step(label, command, args) {
@@ -29,8 +30,7 @@ function step(label, command, args) {
     console.log(`PASS ${label}`);
     return;
   }
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) console.error(result.error.message);
   console.log(`FAIL ${label}`);
   finish(result.status || 1);
 }

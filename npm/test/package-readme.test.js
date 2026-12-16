@@ -1,6 +1,6 @@
 // Package READMEs travel in immutable npm tarballs and must not pin stale releases.
 const assert = require("node:assert/strict");
-const { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -131,3 +131,41 @@ for (const dir of ["npm", "npm-mcp"]) {
     }
   });
 }
+
+test("MIT license text and manifests stay consistent across the repository", () => {
+  const rootLicense = readFileSync(join(root, "LICENSE"), "utf8");
+  assert.match(rootLicense, /^MIT License\b/);
+  for (const rel of ["npm/LICENSE", "npm-mcp/LICENSE"]) {
+    assert.equal(readFileSync(join(root, rel), "utf8"), rootLicense, `${rel} must match root LICENSE`);
+  }
+  const cargoToml = readFileSync(join(root, "Cargo.toml"), "utf8");
+  assert.match(cargoToml, /\[workspace\.package\][\s\S]*?\nlicense = "MIT"/);
+  for (const crate of ["locus-core", "locus-cli", "locus-mcp"]) {
+    const manifest = readFileSync(join(root, `crates/${crate}/Cargo.toml`), "utf8");
+    assert.match(manifest, /\nlicense\.workspace = true/, `${crate} must inherit workspace MIT license`);
+  }
+  for (const rel of ["npm/package.json", "npm-mcp/package.json", "apps/web/package.json"]) {
+    const pkg = JSON.parse(readFileSync(join(root, rel), "utf8"));
+    assert.equal(pkg.license, "MIT", `${rel} must declare MIT license`);
+  }
+  const formula = readFileSync(join(root, "integrations/homebrew/Formula/locus.rb"), "utf8");
+  assert.match(formula, /^\s*license "MIT"/m);
+});
+
+test("contributor templates stay aligned and no stale job-evidence directories are committed", () => {
+  for (const stale of [".bridge-evidence", "handoff"]) {
+    assert.equal(existsSync(join(root, stale)), false, `${stale}/ must not be committed in the repo tree`);
+  }
+  const prTemplate = readFileSync(join(root, ".github/PULL_REQUEST_TEMPLATE.md"), "utf8");
+  assert.match(prTemplate, /node scripts\/fast-check\.mjs/);
+  assert.match(prTemplate, /LOCUS_HOME/);
+  assert.match(prTemplate, /SECURITY\.md/);
+  const issueConfig = readFileSync(join(root, ".github/ISSUE_TEMPLATE/config.yml"), "utf8");
+  assert.match(issueConfig, /CONTRIBUTING\.md#contribute-with-an-agent/);
+  assert.match(issueConfig, /scripts\/fast-check\.mjs/);
+  const bugForm = readFileSync(join(root, ".github/ISSUE_TEMPLATE/bug_report.yml"), "utf8");
+  assert.match(bugForm, /SECURITY\.md/);
+  assert.match(bugForm, /LOCUS_HOME/);
+  const featureForm = readFileSync(join(root, ".github/ISSUE_TEMPLATE/feature_request.yml"), "utf8");
+  assert.match(featureForm, /docs\/adapters\.md/);
+});

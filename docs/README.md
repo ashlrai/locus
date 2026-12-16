@@ -10,7 +10,7 @@ Agents start here. Locus is the identity plane for coding agents: a person pins 
 | [../llms.txt](../llms.txt) | Short index for agents |
 | [../llms-full.txt](../llms-full.txt) | Heading index of the README and these docs |
 | [../AGENTS.md](../AGENTS.md) | Rules when changing this repo |
-| [../CONTRIBUTING.md](../CONTRIBUTING.md#contribute-with-an-agent) | Contribute with an agent: fork, worktree, `fast-check.sh`, CI Gate |
+| [../CONTRIBUTING.md](../CONTRIBUTING.md#contribute-with-an-agent) | Contribute with an agent: fork, worktree, `fast-check.mjs`, CI Gate |
 | [architecture.md](architecture.md) | How a pin becomes the only account |
 | [credential-compatibility.md](credential-compatibility.md) | `env:` and `phm:` refs |
 | [deepwiki.md](deepwiki.md) | DeepWiki auto-docs config (`.devin/wiki.json`) |
