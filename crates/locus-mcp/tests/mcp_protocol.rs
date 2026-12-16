@@ -3728,3 +3728,69 @@ fn route_wrapper_cannot_bypass_upstream_child_recursion_guard() {
     let response = client.request("tools/call", json!({"name":"locus_whoami","arguments":{}}));
     assert!(response.get("result").is_some());
 }
+
+/// Tool errors an agent can hit mid-session carry a `hint` naming the next
+/// step, not just a bare error code.
+#[test]
+fn tool_errors_carry_a_recovery_hint() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    pin_routed_binding(
+        &store,
+        dir.path(),
+        &routed_binding(dir.path(), Policy::default()),
+    );
+    let mut client = McpClient::spawn_args(
+        dir.path(),
+        Framing::Ndjson,
+        None,
+        &[],
+        &["--route", "github"],
+    );
+    handshake(&mut client);
+    let call = |client: &mut McpClient, name: &str, args: Value| {
+        let response = client.request("tools/call", json!({"name": name, "arguments": args}));
+        let (text, error) = McpClient::tool_text(&response);
+        assert!(error, "{response}");
+        serde_json::from_str::<Value>(&text).unwrap_or_else(|_| panic!("not JSON: {text}"))
+    };
+
+    let routed_out = call(&mut client, "supabase.scope", json!({}));
+    assert_eq!(routed_out["error"], "route_not_enabled");
+    let hint = routed_out["hint"].as_str().unwrap();
+    assert!(hint.contains("--route <provider>"), "{hint}");
+
+    let claim = call(&mut client, "locus_verify_claim", json!({}));
+    assert!(claim["error"].as_str().unwrap().contains("required"));
+    assert!(
+        claim["hint"].as_str().unwrap().contains("\"text\""),
+        "{claim}"
+    );
+}
+
+/// A worker that cannot start tells the human which command diagnoses it.
+#[cfg(unix)]
+#[test]
+fn worker_failure_names_the_diagnostic_command() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut binding = routed_binding(dir.path(), Policy::default());
+    binding.providers[0].upstream = Some(UpstreamSpec::new(mcp_bin().display().to_string()));
+    pin_routed_binding(&store, dir.path(), &binding);
+    let mut client = McpClient::spawn_args(
+        dir.path(),
+        Framing::Ndjson,
+        None,
+        &[],
+        &["--route", "github"],
+    );
+    handshake(&mut client);
+    let response = client.request("tools/call", json!({"name":"github.ping","arguments":{}}));
+    let (text, error) = McpClient::tool_text(&response);
+    assert!(error, "{response}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"], "worker_ensure_failed");
+    let hint = body["hint"].as_str().unwrap();
+    assert!(hint.contains("`locus doctor`"), "{hint}");
+    assert!(hint.contains("`locus upstream list`"), "{hint}");
+}

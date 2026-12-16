@@ -1640,3 +1640,49 @@ fn child_spawn_not_found_does_not_duplicate_os_error_text() {
         "raw OS cause should not be duplicated after actionable message: {err}"
     );
 }
+
+#[test]
+fn graph_passphrase_and_mistyped_command_errors_name_the_command_to_type() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // No passphrase: each verb names its own fix, never the other one's.
+    let import = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["graph", "import", "team.locusgraph"],
+    ));
+    assert!(
+        import.contains("locus graph import <file>`") && !import.contains("graph export"),
+        "{import}"
+    );
+    let export = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["graph", "export"],
+    ));
+    assert!(
+        export.contains("locus graph export --out <file>`"),
+        "{export}"
+    );
+
+    // Mistyped commands end with the exact command to type instead.
+    for (args, fix) in [
+        (&["setup", "claude"][..], "locus setup --client claude"),
+        (&["approve", "nope"], "locus approve list"),
+        (&["binding", "ls"], "locus binding list"),
+        (&["upstream", "show"], "locus upstream list"),
+        (&["offboard"], "locus offboard <alias>"),
+    ] {
+        let err = stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), &[], args));
+        assert!(
+            err.contains("  hint: try `") && err.contains(fix),
+            "{args:?}: {err}"
+        );
+    }
+}

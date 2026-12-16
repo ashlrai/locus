@@ -3479,6 +3479,9 @@ fn build_locus_context_prompt(scope: &RequestScope) -> String {
 
 // ─── Tools list / call ──────────────────────────────────────────────────────
 
+/// What to do when a provider worker cannot start or a call into it fails.
+const WORKER_FAILED_HINT: &str = "The provider worker is not usable. Human: run `locus doctor` for the cause, check the binding's upstream with `locus upstream list`, and retry; the pin itself is unaffected.";
+
 /// Error body for `locus_whoami`. A server launched without an executor
 /// capability (the plain client entry) cannot observe the pin at all; it must
 /// not claim `pinned: false` or tell the human to re-pin, which never helps.
@@ -4057,6 +4060,11 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                             "error": "namespace_not_in_session",
                             "alias": alias,
                             "tool": name,
+                            "namespaces": session.all_aliases(),
+                            "hint": format!(
+                                "`{alias}` is not pinned in this session. Call a tool under one of the pinned aliases, or ask the human to run `locus enter {alias}` (pinned: {}).",
+                                session.all_aliases().join(", ")
+                            ),
                         }),
                         true,
                     ));
@@ -4085,14 +4093,15 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
     // approval records, credentials, adapters, or workers can have effects.
     if let Err(error) = routes().validate(&session, &bindings) {
         return Ok(tool_text(
-            json!({"error": "invalid_route", "detail": error.to_string()}),
+            json!({"error": "invalid_route", "detail": error.to_string(),
+                "hint": "The --route selection does not match the pinned binding. Relaunch locus-mcp with a provider the binding lists (`locus binding show <alias>`), or run `locus mcp --supervised` without --route."}),
             true,
         ));
     }
     if !routes().allows_tool(tool_name) {
         return Ok(tool_text(
             json!({"error": "route_not_enabled", "tool": name,
-                "hint": "This provider is not selected by the server's launch configuration."}),
+                "hint": "This provider is not selected by the server's launch configuration. Human: relaunch locus-mcp with `--route <provider>` (see `locus topic mcp`), or call a tool of a routed provider."}),
             true,
         ));
     }
@@ -4169,7 +4178,8 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                 };
                 if let Err(error) = route::check_upstream(binding, provider) {
                     return Ok(tool_text(
-                        json!({"error": "worker_ensure_failed", "detail": error.to_string(), "tool": name}),
+                        json!({"error": "worker_ensure_failed", "detail": error.to_string(), "tool": name,
+                            "hint": WORKER_FAILED_HINT}),
                         true,
                     ));
                 }
@@ -4182,6 +4192,7 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                             "error": "worker_ensure_failed",
                             "detail": e.to_string(),
                             "tool": name,
+                            "hint": WORKER_FAILED_HINT,
                         }),
                         true,
                     ));
@@ -4204,7 +4215,7 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
                         Ok(tool_text(r.content, !r.ok))
                     }
                     Err(e) => Ok(tool_text(
-                        json!({ "error": e.to_string(), "tool": name }),
+                        json!({ "error": e.to_string(), "tool": name, "hint": WORKER_FAILED_HINT }),
                         true,
                     )),
                 }
@@ -4709,7 +4720,10 @@ fn call_control(
                 .filter(|t| !t.is_empty());
             let Some(text) = text else {
                 return Ok(tool_text(
-                    json!({ "error": "text (or claim) required — free-text assertion to score" }),
+                    json!({
+                        "error": "text (or claim) required — free-text assertion to score",
+                        "hint": "pass {\"text\": \"<the claim to score>\"}",
+                    }),
                     true,
                 ));
             };
@@ -4813,7 +4827,10 @@ fn call_control(
             Ok(tool_text(body, false))
         }
         other => Ok(tool_text(
-            json!({ "error": format!("unknown control tool: {other}") }),
+            json!({
+                "error": format!("unknown control tool: {other}"),
+                "hint": "Call tools/list for the available tools; provider tools need a pin (`locus enter <alias>`, then `locus mcp --supervised`).",
+            }),
             true,
         )),
     }

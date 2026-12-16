@@ -603,6 +603,7 @@ impl WorkerBackend for McpStdioBackend {
                     "tool": tool,
                     "upstream_tool": upstream_name,
                     "provider": slot.key.provider,
+                    "hint": "The upstream MCP server failed this call (it may have exited). Retry once; if it persists, a human should run `locus doctor` and check the binding's upstream with `locus upstream list`.",
                 }),
                 provider: slot.key.provider.clone(),
             }),
