@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `config.toml` no longer models the `[daemon]`, `[credential]` and `[audit]`
+  tables. Nothing ever read them. Old files still load, and a rewrite such as
+  `locus notify on` drops them.
 - More errors now say what happened and give the exact command that fixes it.
   An unusable `LOCUS_HOME` names the path, `ls -ld` and `export LOCUS_HOME`.
   A binding with a mistyped `policy.max_ttl`, `default_ttl` or
