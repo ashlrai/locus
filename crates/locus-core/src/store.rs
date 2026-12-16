@@ -3288,6 +3288,50 @@ impl Store {
         Ok(out)
     }
 
+    /// The last `last` audit events matching the `locus events` filters (`op`
+    /// exact-or-substring, `binding` exact), oldest first — same result as
+    /// [`crate::filter_audit_events`] over [`Store::read_audit_events`], but
+    /// streamed: only `ts`/`op`/`binding` are read per line, and only the
+    /// `last` surviving lines are parsed in full, so a 200k-line log costs one
+    /// light pass instead of a JSON tree per event.
+    pub fn tail_audit_events(
+        &self,
+        last: usize,
+        op_substr: Option<&str>,
+        binding: Option<&str>,
+    ) -> Result<Vec<AuditEvent>> {
+        #[derive(serde::Deserialize)]
+        struct Light<'a> {
+            #[serde(borrow)]
+            #[allow(dead_code)]
+            ts: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            op: std::borrow::Cow<'a, str>,
+            #[serde(borrow)]
+            binding: std::borrow::Cow<'a, str>,
+            #[serde(default)]
+            #[allow(dead_code)]
+            detail: Option<serde::de::IgnoredAny>,
+        }
+        let mut keep: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        for_each_audit_line(&self.audit_path(), |_, line| {
+            let light = serde_json::from_str::<Light>(line).ok()?;
+            let matches = op_substr.is_none_or(|o| light.op.contains(o))
+                && binding.is_none_or(|b| light.binding == b);
+            if matches && last > 0 {
+                if keep.len() == last {
+                    keep.pop_front();
+                }
+                keep.push_back(line.to_owned());
+            }
+            Some(std::ops::ControlFlow::Continue(()))
+        })?;
+        Ok(keep
+            .iter()
+            .filter_map(|l| serde_json::from_str::<AuditEvent>(l).ok())
+            .collect())
+    }
+
     // ── Approvals ─────────────────────────────────────────────────────────
 
     fn approval_path(&self, id: &str) -> Result<PathBuf> {
@@ -5346,6 +5390,41 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let split = full.len() - 2;
         assert!(light[..split].iter().all(|e| e.detail.is_none()));
         assert_eq!(full[split..], light[split..]);
+    }
+
+    #[test]
+    fn tail_audit_events_matches_filter_over_full_read() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..12 {
+            let op = if i % 3 == 0 { "scope_freeze" } else { "pin" };
+            let binding = if i % 2 == 0 { "a" } else { "b" };
+            store
+                .audit(op, binding, Some(serde_json::json!({"n": i})))
+                .unwrap();
+        }
+        let mut raw = fs::read_to_string(store.audit_path()).unwrap();
+        raw.push_str("not json\n\n{\"ts\":\"t\",\"op\":\"x\"}\n");
+        fs::write(store.audit_path(), raw).unwrap();
+
+        let all = store.read_audit_events().unwrap();
+        for (last, op, binding) in [
+            (5, None, None),
+            (50, None, None),
+            (0, None, None),
+            (3, Some("freeze"), None),
+            (10, Some("pin"), Some("b")),
+            (4, None, Some("a")),
+            (4, Some("nomatch"), None),
+        ] {
+            assert_eq!(
+                store.tail_audit_events(last, op, binding).unwrap(),
+                crate::filter_audit_events(&all, last, op, binding),
+                "last={last} op={op:?} binding={binding:?}"
+            );
+        }
+        let empty = Store::open(tempdir().unwrap().path()).unwrap();
+        assert!(empty.tail_audit_events(5, None, None).unwrap().is_empty());
     }
 
     #[test]
