@@ -22,9 +22,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 // Re-export near-miss helpers for forensics consumers.
-pub use crate::doctor::{
-    is_near_miss_op, is_require_approval_near_miss, is_scope_freeze_near_miss,
-};
+pub use crate::doctor::{is_require_approval_near_miss, is_scope_freeze_near_miss};
 
 /// Default number of audit events in a pack.
 pub const DEFAULT_AUDIT_LAST: usize = 200;
