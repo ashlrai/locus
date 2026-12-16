@@ -91,24 +91,26 @@ class Locus < Formula
   depends_on "rust" => :build
 
   def install
+    # `locus-cli` packages both the `locus` and `locus-mcp` binaries.
     system "cargo", "install", "--locked", *std_cargo_args(path: "crates/locus-cli")
-    system "cargo", "install", "--locked", *std_cargo_args(path: "crates/locus-mcp")
     # `locus completion <shell>` prints the script; it reads no config or HOME.
     generate_completions_from_executable(bin/"locus", "completion", shells: [:bash, :zsh, :fish])
   end
 
   def caveats
     <<~EOS
-      Pin a binding, then prove isolation:
+      Pin a binding, then prove isolation (keep this shell alive while pinned):
 
         locus init --with-samples
+        eval "$(locus hook zsh)"   # or: eval "$(locus hook bash)"
         locus pin personal
         locus whoami
 
       MCP (Claude Code / Cursor):
 
         locus pin acme
-        locus setup --client claude
+        locus setup --client claude          # control tools only
+        # For provider tools, register: locus mcp --supervised
 
       Firm workflow:
 

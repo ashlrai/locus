@@ -310,6 +310,25 @@ fn agent_docs_commands_and_flags_exist() {
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+/// `locus-cli` packages both `locus` and `locus-mcp`, so `cargo run -p locus-cli`
+/// without `--bin` fails. Verify documented `cargo run` snippets select `--bin`.
+#[test]
+fn documented_cargo_run_invocations_select_binary() {
+    let mut failures = Vec::new();
+    for rel in [
+        "CLAUDE.md",
+        "apps/dashboard/README.md",
+        "docs/registry-manifest-provenance.md",
+    ] {
+        for (line, span) in code_spans(&read_doc(rel)) {
+            if span.contains("cargo run") && span.contains("locus-cli") && !span.contains("--bin ")
+            {
+                failures.push(format!("{rel}:{line}: missing `--bin locus`: {span}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
 #[test]
 fn rejects_stale_commands_flags_and_compact_alternatives() {
     for sample in [

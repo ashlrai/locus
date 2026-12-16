@@ -12,7 +12,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 
-cargo run -p locus-cli -- --help
+cargo run -p locus-cli --bin locus -- --help
 cargo run -p locus-mcp --   # stdio MCP; do not print logs on stdout
 ```
 
