@@ -1,6 +1,6 @@
 //! Issue #181: exercise the production writer without exposing a public or
 //! unauthenticated Store mutation API. CLI coverage checks the control gate.
-use locus_core::{binding, error, workspace, Binding, BindingBody, Policy, Store};
+use locus_core::{binding, error, fs_atomic, workspace, Binding, BindingBody, Policy, Store};
 use std::{fs, path::Path, process::Command};
 
 #[path = "../src/autopin_write.rs"]

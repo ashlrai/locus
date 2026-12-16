@@ -192,15 +192,7 @@ pub struct IndexSource {
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(path)
+    let file = crate::fs_atomic::open_read_nofollow(path)
         .map_err(|_| LocusError::msg("community metadata read failed"))?;
     let metadata = file
         .metadata()

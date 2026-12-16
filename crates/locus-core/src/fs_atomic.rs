@@ -21,6 +21,27 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
+/// Open `path` read-only without following a final symlink (`O_NOFOLLOW` on
+/// Unix; ELOOP surfaces as an error). Callers still `fstat` the handle when
+/// they need to know it is a regular file.
+pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// A fresh 8-byte random hex nonce for sibling temp-file names.
+pub fn temp_nonce() -> String {
+    let mut nonce = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    hex::encode(nonce)
+}
+
 /// Atomically replace `target` with `bytes` through an owner-only temp file in
 /// the same directory. The directory entry is not fsynced; callers that need
 /// the rename itself durable follow with [`sync_dir`].
@@ -35,13 +56,7 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
             "atomic write target has no file name",
         )
     })?;
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        hex::encode(nonce)
-    ));
+    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), temp_nonce()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -107,6 +122,30 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_read_nofollow_reads_files_and_refuses_symlinks() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::write(&real, b"data").unwrap();
+        let mut text = String::new();
+        open_read_nofollow(&real)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "data");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_read_nofollow(&link).is_err());
+        assert_eq!(
+            open_read_nofollow(&dir.path().join("missing"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
