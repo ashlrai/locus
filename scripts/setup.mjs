@@ -24,8 +24,8 @@ function locusBinName() {
   return platform() === 'win32' ? 'locus.exe' : 'locus';
 }
 
-function cargoHomeBin(home = homedir(), paths = path) {
-  return paths.join(home, '.cargo', 'bin');
+function cargoHomeBin(home = homedir(), paths = path, cargoHome = process.env.CARGO_HOME) {
+  return cargoHome ? paths.join(cargoHome, 'bin') : paths.join(home, '.cargo', 'bin');
 }
 
 function prependPath(dir) {
