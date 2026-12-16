@@ -46,6 +46,21 @@ pub fn temp_nonce() -> String {
 /// the same directory. The directory entry is not fsynced; callers that need
 /// the rename itself durable follow with [`sync_dir`].
 pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_replacing(target, bytes, None, 0o600)
+}
+
+/// [`write_private`] for files that must keep an existing mode (a committed
+/// `.locus.toml`, a user's client config). The temp is created `O_EXCL` +
+/// `O_NOFOLLOW` with `permissions` masked to `0o777` (or `default_mode` when
+/// there is no prior file), then `fchmod`ed on the same fd to `permissions`
+/// so bits removed by the umask are restored without chmod-ing through a path.
+/// Non-Unix targets ignore both modes.
+pub fn write_replacing(
+    target: &Path,
+    bytes: &[u8],
+    permissions: Option<&fs::Permissions>,
+    default_mode: u32,
+) -> io::Result<()> {
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -61,12 +76,18 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = permissions.map_or(default_mode, |p| p.mode() & 0o777);
+        options.mode(mode).custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(not(unix))]
+    let _ = default_mode;
     let result = (|| {
         let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions.clone())?;
+        }
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, target)
@@ -168,6 +189,21 @@ mod tests {
         write_private(&target, b"x").unwrap();
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_replacing_restores_existing_mode_past_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cfg");
+        fs::write(&target, b"a").unwrap();
+        let perms = fs::Permissions::from_mode(0o664);
+        write_replacing(&target, b"b", Some(&perms), 0o600).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"b");
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o664);
+        assert_eq!(entries(dir.path()), vec!["cfg".to_string()]);
     }
 
     #[cfg(unix)]

@@ -314,14 +314,13 @@ impl Rewrite {
                 .with_context(|| format!("create backup {}", backup.display()))?;
             file.write_all(change.original.as_bytes())?;
             file.sync_all()?;
-            let mut temp = tempfile::NamedTempFile::new_in(
-                change.path.parent().context("config has no parent")?,
-            )?;
-            temp.as_file().set_permissions(metadata.permissions())?;
-            temp.write_all(change.updated.as_bytes())?;
-            temp.as_file().sync_all()?;
-            temp.persist(&change.path)
-                .with_context(|| format!("replace {}", change.path.display()))?;
+            locus_core::fs_atomic::write_replacing(
+                &change.path,
+                change.updated.as_bytes(),
+                Some(&metadata.permissions()),
+                0o600,
+            )
+            .with_context(|| format!("replace {}", change.path.display()))?;
             eprintln!(
                 "Updated {} (backup {})",
                 change.path.display(),
