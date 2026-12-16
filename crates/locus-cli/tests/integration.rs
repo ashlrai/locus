@@ -72,6 +72,8 @@ mod json_errors;
 mod json_failure_q8;
 #[path = "json_tty.rs"]
 mod json_tty;
+#[path = "mcp_grant_lifecycle.rs"]
+mod mcp_grant_lifecycle;
 #[path = "mcp_supervised.rs"]
 mod mcp_supervised;
 #[path = "offboard_cmd.rs"]
@@ -138,6 +140,8 @@ mod stdout_closed;
 mod switch_events_forensics;
 #[path = "verify_session_stream_contract.rs"]
 mod verify_session_stream_contract;
+#[path = "watch_heartbeat.rs"]
+mod watch_heartbeat;
 #[path = "whoami_credential_present.rs"]
 mod whoami_credential_present;
 
