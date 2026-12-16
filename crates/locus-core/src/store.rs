@@ -191,6 +191,11 @@ pub struct Store {
     existing_only: bool,
 }
 
+/// A pinned session with each of its bindings, keyed by alias in
+/// [`Session::all_aliases`] order (primary first): see
+/// [`Store::check_drift_and_freeze_checked`].
+pub type PinnedBindings = (Session, Vec<(String, Binding)>);
+
 /// One read of the active pin for `status` / `whoami`: see [`Store::check_pin`].
 #[derive(Debug)]
 pub struct PinCheck {
@@ -2658,7 +2663,8 @@ impl Store {
 
         if seal_usable && authority.is_ok() {
             // Drift-check errors were always ignored here (`let _ =`).
-            let drift = self.check_drift_and_freeze_inner(&resolved, true, binding.as_ref().ok());
+            let drift =
+                self.check_drift_and_freeze_inner(&resolved, true, binding.as_ref().ok(), None);
             if drift.is_ok_and(|d| d.frozen) && !resolved.session.frozen {
                 return Ok(self.resolve_active_session()?.map(|fresh| PinCheck {
                     seal_ok: fresh.session.verify_seal(&key).is_ok(),
@@ -2731,7 +2737,7 @@ impl Store {
     /// [`Store::verify_runtime`] against an explicit resolved session (MCP
     /// tenant grants) — identical checks, no `active.json` involvement.
     pub fn verify_runtime_for(&self, resolved: &ResolvedSession) -> Result<RuntimeDrift> {
-        self.verify_runtime_inner(resolved, false, None)
+        self.verify_runtime_inner(resolved, false, None, None)
     }
 
     /// Seal and broker checks, optionally reusing a validation and binding the
@@ -2741,11 +2747,16 @@ impl Store {
     /// skip the seal HMAC. `known_binding` is used only when its alias is the
     /// session's binding alias; otherwise the file is loaded again. A shared
     /// id with a different alias is not reused.
+    ///
+    /// `checked`, when given, receives every binding the check compared
+    /// against the pin, keyed by alias in [`Session::all_aliases`] order. It is
+    /// only meaningful when the returned drift is `ok`.
     fn verify_runtime_inner(
         &self,
         resolved: &ResolvedSession,
         authority_already_validated: bool,
         known_binding: Option<&Binding>,
+        mut checked: Option<&mut Vec<(String, Binding)>>,
     ) -> Result<RuntimeDrift> {
         let key = self.seal_key()?;
         let mut drift = empty_runtime_drift();
@@ -2853,6 +2864,12 @@ impl Store {
 
             drift.providers = binding.providers.iter().map(ProviderView::from).collect();
         }
+        if let Some(out) = checked.as_deref_mut() {
+            let primary = loaded_binding.or_else(|| known_binding.filter(|_| use_known).cloned());
+            if let Some(binding) = primary {
+                out.push((session.binding_alias.clone(), binding));
+            }
+        }
 
         // Namespaced secondary bindings
         for (i, alias) in session.namespaces.iter().enumerate() {
@@ -2867,6 +2884,11 @@ impl Store {
                         }
                         if !drift.issues.iter().any(|i| i == "namespace_drift") {
                             drift.issues.push("namespace_drift".into());
+                        }
+                    }
+                    if let Some(out) = checked.as_deref_mut() {
+                        if !out.iter().any(|(a, _)| a == alias) {
+                            out.push((alias.clone(), b));
                         }
                     }
                 }
@@ -2918,7 +2940,37 @@ impl Store {
     /// (MCP tenant grants). A freeze writes ONLY the resolved session's file
     /// (`save_session_at`) — `active.json` and other grants stay untouched.
     pub fn check_drift_and_freeze_for(&self, resolved: &ResolvedSession) -> Result<RuntimeDrift> {
-        self.check_drift_and_freeze_inner(resolved, false, None)
+        self.check_drift_and_freeze_inner(resolved, false, None, None)
+    }
+
+    /// [`Store::check_drift_and_freeze_for`] that also returns, when the pin
+    /// is healthy (`drift.ok`), the session and every binding the check just
+    /// compared against it, keyed by alias in [`Session::all_aliases`] order.
+    ///
+    /// For callers that would otherwise follow a healthy drift check with
+    /// [`Store::require_active`] (or [`Store::require_session_by_id`]) and a
+    /// load of each binding: MCP `tools/list` and `tools/call`. A healthy
+    /// drift already proved what those prove (seal, expiry, not frozen,
+    /// broker authority, every binding present and matching its pinned
+    /// fingerprint), so the second pin read, broker round trip and binding
+    /// parses were the same verdict paid for twice per request.
+    ///
+    /// `None` whenever the drift is not `ok` (including a freeze this call
+    /// wrote), so a caller can never get a session the check refused.
+    pub fn check_drift_and_freeze_checked(
+        &self,
+        resolved: &ResolvedSession,
+    ) -> Result<(RuntimeDrift, Option<PinnedBindings>)> {
+        let mut bindings = Vec::new();
+        let drift =
+            self.check_drift_and_freeze_inner(resolved, false, None, Some(&mut bindings))?;
+        let complete = bindings.iter().map(|(alias, _)| alias.as_str()).eq(resolved
+            .session
+            .all_aliases()
+            .iter()
+            .map(String::as_str));
+        let checked = (drift.ok && complete).then(|| (resolved.session.clone(), bindings));
+        Ok((drift, checked))
     }
 
     /// Drift check for a session [`Store::require_active_resolved`] just
@@ -2933,7 +2985,7 @@ impl Store {
         resolved: &ResolvedSession,
         binding: &Binding,
     ) -> Result<RuntimeDrift> {
-        self.check_drift_and_freeze_inner(resolved, true, Some(binding))
+        self.check_drift_and_freeze_inner(resolved, true, Some(binding), None)
     }
 
     fn check_drift_and_freeze_inner(
@@ -2941,9 +2993,14 @@ impl Store {
         resolved: &ResolvedSession,
         authority_already_validated: bool,
         known_binding: Option<&Binding>,
+        checked: Option<&mut Vec<(String, Binding)>>,
     ) -> Result<RuntimeDrift> {
-        let mut drift =
-            self.verify_runtime_inner(resolved, authority_already_validated, known_binding)?;
+        let mut drift = self.verify_runtime_inner(
+            resolved,
+            authority_already_validated,
+            known_binding,
+            checked,
+        )?;
         if !drift.pinned {
             return Ok(drift);
         }
@@ -7565,6 +7622,80 @@ allowed_bindings = ["acme"]
             .issues
             .iter()
             .any(|i| i == "namespace_drift" || i == "providers_drift"));
+    }
+
+    /// `check_drift_and_freeze_checked` hands back exactly what a healthy
+    /// drift check followed by `require_active` + per-alias `load_binding`
+    /// returned (MCP's old two-pass path), and nothing for an unhealthy pin.
+    #[test]
+    fn checked_drift_returns_require_active_bindings_only_when_healthy() {
+        let _env_guard = lock_session_env();
+        std::env::remove_var("LOCUS_SESSION_ID");
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .save_binding(&sample_binding("acme", "acme-corp", "p1"))
+            .unwrap();
+        store
+            .save_binding(&sample_binding("personal", "personal", "p2"))
+            .unwrap();
+        let checked = |store: &Store| {
+            let resolved = store.resolve_active_session().unwrap().unwrap();
+            store.check_drift_and_freeze_checked(&resolved).unwrap()
+        };
+        let two_pass = |store: &Store| {
+            let session = store.require_active().unwrap();
+            let bindings: Vec<(String, Binding)> = session
+                .all_aliases()
+                .into_iter()
+                .map(|alias| {
+                    let b = store.load_binding(&alias).unwrap();
+                    (alias, b)
+                })
+                .collect();
+            (session, bindings)
+        };
+
+        // Exclusive pin.
+        store.pin("acme", dir.path(), None, false).unwrap();
+        let (drift, got) = checked(&store);
+        assert!(drift.ok);
+        assert_eq!(got.unwrap(), two_pass(&store));
+
+        // Namespaced pin, primary first then namespaces.
+        store
+            .pin_namespaced(&["acme".into(), "personal".into()], dir.path(), None, false)
+            .unwrap();
+        let (drift, got) = checked(&store);
+        assert!(drift.ok);
+        let got = got.unwrap();
+        assert_eq!(
+            got.1.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(),
+            ["acme", "personal"]
+        );
+        assert_eq!(got, two_pass(&store));
+
+        // Secondary drift: the check freezes and returns no session.
+        let mut personal = store.load_binding("personal").unwrap();
+        personal.providers[0].account = "mutated".into();
+        store.save_binding(&personal).unwrap();
+        let (drift, got) = checked(&store);
+        assert!(drift.frozen && !drift.ok);
+        assert!(got.is_none());
+        // Already frozen: still nothing.
+        assert!(checked(&store).1.is_none());
+
+        // Tampered seal: nothing, and nothing rewritten.
+        store.pin("acme", dir.path(), None, false).unwrap();
+        let path = store.active_session_path();
+        let mut s: Session = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        s.seal = "deadbeef".into();
+        let tampered = serde_json::to_string(&s).unwrap();
+        fs::write(&path, &tampered).unwrap();
+        let (drift, got) = checked(&store);
+        assert!(!drift.ok && !drift.seal_ok);
+        assert!(got.is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), tampered);
     }
 
     #[test]

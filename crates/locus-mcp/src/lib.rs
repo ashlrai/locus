@@ -2701,7 +2701,7 @@ fn tenant_agent_instructions(t: &TenantCtx) -> String {
 }
 
 /// Active pin plus resolved bindings (alias, Binding) for exclusive or namespaced mode.
-type ActiveBindings = (Session, Vec<(String, Binding)>);
+type ActiveBindings = locus_core::PinnedBindings;
 
 /// Re-verify a tenant's grant + backing session on EVERY identity read so a
 /// `locus mcp revoke` propagates within one in-flight call. Fail closed with
@@ -2787,6 +2787,29 @@ fn scope_drift(s: &Store, scope: &RequestScope) -> locus_core::Result<locus_core
             Ok(resolved) => s.check_drift_and_freeze_for(&resolved),
             Err(issue) => Ok(tenant_dead_drift(&issue)),
         },
+    }
+}
+
+/// [`scope_drift`] plus, when the scope is healthy (`drift.ok`), the session
+/// and bindings that drift check just accepted: exactly what
+/// [`resolve_scope_session`] would load next, without a second pin read,
+/// broker round trip and binding parse in the same request. `None` for any
+/// unhealthy scope; callers fall back to [`resolve_scope_session`] then.
+fn scope_drift_checked(
+    s: &Store,
+    scope: &RequestScope,
+) -> locus_core::Result<(locus_core::RuntimeDrift, Option<ActiveBindings>)> {
+    let resolved = match &scope.tenant {
+        None => s.resolve_active_session()?,
+        Some(t) => match tenant_grant_recheck(s, t) {
+            Ok(resolved) => Some(resolved),
+            Err(issue) => return Ok((tenant_dead_drift(&issue), None)),
+        },
+    };
+    match resolved {
+        Some(resolved) => s.check_drift_and_freeze_checked(&resolved),
+        // Unpinned: the same report `check_drift_and_freeze` gives.
+        None => Ok((s.verify_runtime()?, None)),
     }
 }
 
@@ -3559,7 +3582,8 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
 
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;
     // Heartbeat on every tools/list: freeze session if binding material drifted.
-    let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    let (drift, checked) =
+        scope_drift_checked(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
 
     // Control tools always. `locus_providers` when a pin exists (even frozen).
     let mut tools: Vec<AdapterTool> = control_tools(drift.pinned);
@@ -3587,7 +3611,10 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
         return Ok(tools_list_payload(tools, pin_alias.as_deref()));
     }
 
-    let pinned = resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    let pinned = match checked {
+        Some(checked) => Some(checked),
+        None => resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?,
+    };
     if let Some((ref session, ref bindings)) = pinned {
         // Belt + suspenders: frozen session never lists provider tools.
         if session.is_frozen() {
@@ -3768,8 +3795,10 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
     // Provider tools require a healthy pin
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;
 
-    // Continuous drift check — freezes session if binding file mutated.
-    let drift = scope_drift(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    // Continuous drift check — freezes session if binding file mutated. A
+    // healthy check also yields the session and bindings it accepted.
+    let (drift, checked) =
+        scope_drift_checked(&s, scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
 
     // Tenant grant death (revoked / expired / swept) outranks every other
     // refusal — never a silent identity fallback.
@@ -3879,7 +3908,10 @@ fn handle_tools_call(params: &Value, scope: &RequestScope) -> std::result::Resul
         ));
     }
 
-    let pinned = resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    let pinned = match checked {
+        Some(checked) => Some(checked),
+        None => resolve_scope_session(scope).map_err(|e| rpc_error(-32000, e.to_string()))?,
+    };
     let Some((session, bindings)) = pinned else {
         let mut body = json!({
             "error": "not_pinned",
