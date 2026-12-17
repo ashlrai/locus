@@ -201,7 +201,14 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| LocusError::msg(format!("could not write in {}: {e}", dir.display())))?;
+        .map_err(|e| {
+            LocusError::msg(format!(
+                "could not write in {}: {e}; nothing was changed — check the directory is \
+                 writable (`ls -ld {}`) and re-run",
+                dir.display(),
+                dir.display()
+            ))
+        })?;
     let staged = StagedFile {
         tmp,
         target: target.to_path_buf(),
@@ -413,6 +420,24 @@ require_pin = true
             .to_string();
         assert!(err.contains("not a regular file"), "{err}");
         assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
+    }
+
+    #[test]
+    fn stage_file_replace_in_a_missing_directory_names_the_check() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let err = stage_file_replace(&gone.join(".locus.toml"), b"version = 1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with(&format!("could not write in {}: ", gone.display())),
+            "{err}"
+        );
+        assert!(err.contains("nothing was changed"), "{err}");
+        assert!(
+            err.contains(&format!("`ls -ld {}`", gone.display())),
+            "{err}"
+        );
     }
 }
 

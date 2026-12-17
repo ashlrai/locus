@@ -10951,9 +10951,11 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                     ApprovalStatus::Approved => {
                         if !rec.is_valid_grant() {
                             bail!(
-                                "approval {} is not authoritative: {}",
-                                rec.id,
-                                locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER
+                                "approval {id} is marked approved but is not a usable grant ({}): this release \
+                                 records local advisory grants only and cannot verify an approval it did not record — \
+                                 inspect it with `locus approve status {id}`, or re-run the tool call to open a new request",
+                                locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
+                                id = rec.id
                             );
                         }
                         if json {

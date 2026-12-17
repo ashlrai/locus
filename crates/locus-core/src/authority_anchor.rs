@@ -697,18 +697,26 @@ pub fn control_capability_file(home: &Path) -> PathBuf {
     home.join("control_capability")
 }
 
+/// An I/O failure on the persisted control capability file. Names the file and
+/// the check; the bearer value is never part of the text.
+fn capability_io_error(action: &str, path: &Path, error: &std::io::Error) -> LocusError {
+    let p = path.display();
+    LocusError::msg(format!(
+        "cannot {action} control capability at {p}: {error} — the file and its directory must \
+         be owned by you and writable; check them with `ls -ld {p} {dir}`, then see \
+         `locus capability status`",
+        dir = path.parent().unwrap_or(path).display()
+    ))
+}
+
 /// Read + validate the persisted operator control capability, if present.
 pub fn read_persisted_control_capability(home: &Path) -> Result<Option<String>> {
     let path = control_capability_file(home);
     if !path.exists() {
         return Ok(None);
     }
-    let raw = fs::read_to_string(&path).map_err(|error| {
-        LocusError::msg(format!(
-            "cannot read control capability at {}: {error}",
-            path.display()
-        ))
-    })?;
+    let raw =
+        fs::read_to_string(&path).map_err(|error| capability_io_error("read", &path, &error))?;
     let value = raw.trim().to_string();
     decode_capability(&value, "persisted control").map_err(|_| {
         LocusError::msg(format!(
@@ -786,12 +794,7 @@ pub fn unpersist_control_capability(home: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
-    fs::remove_file(&path).map_err(|error| {
-        LocusError::msg(format!(
-            "cannot remove control capability at {}: {error}",
-            path.display()
-        ))
-    })?;
+    fs::remove_file(&path).map_err(|error| capability_io_error("remove", &path, &error))?;
     Ok(true)
 }
 
@@ -799,12 +802,8 @@ fn write_control_capability_file(home: &Path, value: &str) -> Result<()> {
     fs::create_dir_all(home)?;
     let path = control_capability_file(home);
     let body = format!("{value}\n");
-    crate::fs_atomic::write_private_new(&path, body.as_bytes()).map_err(|error| {
-        LocusError::msg(format!(
-            "cannot create control capability at {}: {error}",
-            path.display()
-        ))
-    })
+    crate::fs_atomic::write_private_new(&path, body.as_bytes())
+        .map_err(|error| capability_io_error("create", &path, &error))
 }
 
 /// Operator-facing control-capability readiness (never carries bearer values).
@@ -2501,6 +2500,41 @@ mod tests {
         fs::write(control_capability_file(dir.path()), "not-hex\n").unwrap();
         let err = read_persisted_control_capability(dir.path()).unwrap_err();
         assert!(err.to_string().contains("invalid"));
+    }
+
+    #[test]
+    fn capability_io_errors_name_the_file_the_check_and_never_the_value() {
+        // A directory where the file belongs fails both the read and the remove.
+        let dir = tempdir().unwrap();
+        let path = control_capability_file(dir.path());
+        fs::create_dir(&path).unwrap();
+        for (action, err) in [
+            (
+                "read",
+                read_persisted_control_capability(dir.path()).unwrap_err(),
+            ),
+            (
+                "remove",
+                unpersist_control_capability(dir.path()).unwrap_err(),
+            ),
+            (
+                "create",
+                write_control_capability_file(dir.path(), &"ab".repeat(32)).unwrap_err(),
+            ),
+        ] {
+            let err = err.to_string();
+            let p = path.display();
+            assert!(
+                err.starts_with(&format!("cannot {action} control capability at {p}: ")),
+                "{err}"
+            );
+            assert!(
+                err.contains(&format!("`ls -ld {p} {}`", dir.path().display())),
+                "{err}"
+            );
+            assert!(err.contains("`locus capability status`"), "{err}");
+            assert!(!err.contains(&"ab".repeat(32)), "{err}");
+        }
     }
 
     #[test]
