@@ -65,8 +65,8 @@ impl ProviderAdapter for ResendAdapter {
         let domain = freeze_string_arg(args, "domain", None)?;
         if let Some(ref d) = domain {
             if !allowlist.is_empty() && !allowlist.iter().any(|a| a == d || a == "*") {
-                return Err(crate::error::LocusError::msg(format!(
-                    "scope freeze: refusing domain={d:?}; binding allows {:?}",
+                return Err(super::scope_freeze_error(format_args!(
+                    "refusing domain={d:?}; binding allows {:?}",
                     allowlist
                 )));
             }

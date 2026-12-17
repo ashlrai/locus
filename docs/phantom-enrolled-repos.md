@@ -54,7 +54,9 @@ A malformed or unreadable `.locus.toml` fails closed.
 - One-shot commands: `locus run -b ashlr -- gh pr list` (global pin unchanged).
 - Interactive agent sessions: `locus pin` in the repo, then start the agent.
 - MCP clients: `locus setup --client claude|cursor|codex|grok|gemini` wires
-  `locus-mcp` with control tools only. Register `locus mcp --supervised`
+  `locus-mcp` with control tools only. For any other stdio MCP client,
+  `locus setup --client generic` prints a paste-ready entry and writes nothing.
+  Register `locus mcp --supervised`
   to expose provider tools, and launch the client from the shell that entered
   the pin. Restart the client after re-pinning. MCP results never return secret
   values. Agents can request a pin (`locus_request_pin`) but cannot pin.

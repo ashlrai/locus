@@ -75,20 +75,6 @@ impl SiemEvent {
     }
 }
 
-/// Options for [`export_siem_ndjson`].
-#[derive(Debug, Clone, Default)]
-pub struct SiemExportOptions {
-    /// Lower bound on `ts` — RFC3339 or `YYYY-MM-DD` (parsed by
-    /// [`parse_since`], inclusive).
-    pub since: Option<String>,
-    /// Max events from the end of the filtered log (default 200).
-    pub last: Option<usize>,
-    /// Filter by op (exact or substring).
-    pub op: Option<String>,
-    /// Filter by binding alias.
-    pub binding: Option<String>,
-}
-
 /// Parse a `--since` bound: RFC3339 (`2026-08-09T12:00:00Z`, any offset) or a
 /// bare date (`2026-08-09`, meaning start of day UTC). Anything else is an
 /// error — a silently mis-parsed bound would ship the wrong slice to a SIEM.
@@ -121,24 +107,6 @@ pub fn events_since(events: &[AuditEvent], since: &DateTime<Utc>) -> Vec<AuditEv
         })
         .cloned()
         .collect()
-}
-
-/// Filter + redact audit events into SIEM NDJSON (one [`SiemEvent`] per line).
-pub fn export_siem_ndjson(
-    events: &[AuditEvent],
-    opts: &SiemExportOptions,
-) -> crate::Result<String> {
-    crate::events::export_events(
-        events,
-        &crate::events::EventsExportOptions {
-            since: opts.since.clone(),
-            last: opts.last,
-            op: opts.op.clone(),
-            binding: opts.binding.clone(),
-            format: crate::events::EventsExportFormat::Siem,
-            ..Default::default()
-        },
-    )
 }
 
 /// Serialize already-filtered events as SIEM NDJSON lines. The finished body
@@ -228,6 +196,19 @@ mod tests {
         }
     }
 
+    fn export(
+        events: &[AuditEvent],
+        opts: &crate::events::EventsExportOptions,
+    ) -> crate::Result<String> {
+        crate::events::export_events(
+            events,
+            &crate::events::EventsExportOptions {
+                format: crate::events::EventsExportFormat::Siem,
+                ..opts.clone()
+            },
+        )
+    }
+
     fn sample() -> Vec<AuditEvent> {
         vec![
             ev(
@@ -276,7 +257,7 @@ mod tests {
 
     #[test]
     fn export_lines_parse_with_stable_fields() {
-        let body = export_siem_ndjson(&sample(), &SiemExportOptions::default()).unwrap();
+        let body = export(&sample(), &crate::events::EventsExportOptions::default()).unwrap();
         let lines: Vec<&str> = body.lines().filter(|l| !l.is_empty()).collect();
         assert_eq!(lines.len(), 3);
         for line in &lines {
@@ -308,9 +289,9 @@ mod tests {
 
     #[test]
     fn export_since_last_op_and_binding_filters() {
-        let all = export_siem_ndjson(
+        let all = export(
             &sample(),
-            &SiemExportOptions {
+            &crate::events::EventsExportOptions {
                 since: Some("2026-08-09T13:00:00Z".into()),
                 ..Default::default()
             },
@@ -318,9 +299,9 @@ mod tests {
         .unwrap();
         assert_eq!(all.lines().filter(|l| !l.is_empty()).count(), 2);
 
-        let one = export_siem_ndjson(
+        let one = export(
             &sample(),
-            &SiemExportOptions {
+            &crate::events::EventsExportOptions {
                 since: Some("2026-08-09".into()),
                 last: Some(1),
                 ..Default::default()
@@ -330,9 +311,9 @@ mod tests {
         let v: Value = serde_json::from_str(one.lines().next().unwrap()).unwrap();
         assert_eq!(v["op"], "binding.save");
 
-        let scoped = export_siem_ndjson(
+        let scoped = export(
             &sample(),
-            &SiemExportOptions {
+            &crate::events::EventsExportOptions {
                 op: Some("scope_freeze".into()),
                 binding: Some("acme".into()),
                 ..Default::default()
@@ -341,9 +322,9 @@ mod tests {
         .unwrap();
         assert_eq!(scoped.lines().filter(|l| !l.is_empty()).count(), 1);
 
-        assert!(export_siem_ndjson(
+        assert!(export(
             &sample(),
-            &SiemExportOptions {
+            &crate::events::EventsExportOptions {
                 since: Some("garbage".into()),
                 ..Default::default()
             },
@@ -388,7 +369,7 @@ mod tests {
                 "safe": {"session_id": "ses_1", "args_digest": "sha256:abc"},
             })),
         )];
-        let body = export_siem_ndjson(&events, &SiemExportOptions::default()).unwrap();
+        let body = export(&events, &crate::events::EventsExportOptions::default()).unwrap();
         assert!(!body.contains(CANARY), "seeded credential leaked: {body}");
         let v: Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
         // Safe fields survive; credential-shaped fields leave a named marker.
@@ -423,7 +404,7 @@ mod tests {
             &format!("{marker}bindingalias"),
             None,
         )];
-        assert!(export_siem_ndjson(&events, &SiemExportOptions::default()).is_err());
+        assert!(export(&events, &crate::events::EventsExportOptions::default()).is_err());
     }
 
     #[test]

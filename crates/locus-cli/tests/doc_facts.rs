@@ -9,8 +9,12 @@
 //! - Setup clients: the `unknown client` refusal of `locus setup` and
 //!   `locus agent setup` (the match arms that accept a client).
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
+use common::repo_root;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// Docs an agent reads to learn the CLI and MCP surface.
@@ -30,10 +34,6 @@ pub(super) const DOCS: &[&str] = &[
     "docs/adapters.md",
     "docs/copy-paste.md",
 ];
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 pub(super) fn read_doc(rel: &str) -> String {
     read_doc_from(&repo_root(), rel)
@@ -472,6 +472,58 @@ fn docs_mcp_setup_clients_match_the_cli() {
                 );
             }
         }
+    }
+}
+
+/// Regression guard for the generic setup client: the fallback must be visible
+/// beside the named clients without implying that default `all` writes an
+/// unknown client's config.
+#[test]
+fn setup_docs_name_generic_without_adding_it_to_default_all() {
+    let accepted = accepted_clients(&["setup", "--client", "not-a-client"]);
+    assert!(accepted.contains("generic"), "parsed {accepted:?}");
+
+    let copy_paste = read_doc("docs/copy-paste.md");
+    assert!(
+        copy_paste.contains("`generic`"),
+        "docs/copy-paste.md must name the generic client"
+    );
+    assert!(
+        copy_paste.contains("sets up all five known clients, not `generic`"),
+        "docs/copy-paste.md must keep default `all` to the five known clients"
+    );
+
+    for rel in [
+        "docs/dogfood-multi-account.md",
+        "docs/phantom-enrolled-repos.md",
+        "docs/firm-mode.md",
+    ] {
+        let doc = read_doc(rel);
+        assert!(
+            doc.contains("generic"),
+            "{rel} must mention the generic client beside the named setup clients"
+        );
+        assert!(
+            doc.contains("print") && (doc.contains("writes nothing") || doc.contains("print-only")),
+            "{rel} must explain that generic prints a paste-ready entry instead of writing a client config"
+        );
+    }
+
+    for topic in ["agent", "mcp"] {
+        let help = locus_output(&["topic", topic]);
+        assert!(
+            help.contains("gemini|generic"),
+            "locus topic {topic} must include generic in the setup client list"
+        );
+    }
+    for help in [
+        locus_output(&["setup", "--help"]),
+        locus_output(&["agent", "setup", "--help"]),
+    ] {
+        assert!(
+            help.contains("generic"),
+            "setup help must include generic in the client list: {help}"
+        );
     }
 }
 

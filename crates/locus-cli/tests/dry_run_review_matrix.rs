@@ -223,4 +223,20 @@ fn review_matrix_cites_the_inspected_help() {
             "doc omits canonical form {canonical} of alias {alias}"
         );
     }
+
+    // The quoted `locus exec --help` Options block matches the built binary.
+    let exec_help = locus_output(&["exec", "--help"]);
+    let actual_options = exec_help
+        .split("Options:\n")
+        .nth(1)
+        .expect("exec --help has Options:")
+        .split("\n\n")
+        .next()
+        .unwrap()
+        .trim_end();
+    let expected_block = format!("```text\nOptions:\n{actual_options}\n```");
+    assert!(
+        DOC.contains(&expected_block),
+        "docs/dry-run-review-matrix.md `locus exec --help` Options block drifted; expected:\n{expected_block}"
+    );
 }

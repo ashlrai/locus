@@ -13,7 +13,7 @@ const SERVER_TOKEN_ENV: &str = "LOCUS_MCP_HTTP_TOKEN";
 
 pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> {
     if port == 0 {
-        bail!("port must be non-zero");
+        bail!("{}", crate::serve::port_zero_msg(true));
     }
     let graph = SwarmGraph::load(graph_path)?;
     let graph_path = graph_path
@@ -25,13 +25,10 @@ pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> 
     let parent: BTreeMap<_, _> = std::env::vars_os().collect();
     let child_env = broker_environment(&parent, store.home(), &credential_names)?;
 
-    let explicit = mcp_bin.is_some();
-    let (bin, bare) = super::resolve_mcp_bin_with_fallback(mcp_bin);
-    if explicit {
-        super::validate_explicit_mcp_bin(&bin)?;
-    } else if bare && locus_core::find_on_path(&bin).is_none() {
-        bail!("locus-mcp not found; install the matching locus-mcp binary");
-    }
+    let bin = super::resolve_launchable_mcp_bin(
+        mcp_bin,
+        "locus-mcp not found; install the matching locus-mcp binary",
+    )?;
     let mut child = Command::new(&bin);
     child
         .arg("--http")

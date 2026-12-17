@@ -55,7 +55,7 @@ scope = { project_ref = "YOUR_PROJECT_REF", read_only = true }
 # [[binding.providers]]
 # provider = "mock"
 # account = "local"
-# Production accepts only explicit phm:NAME or env:VAR references.
+# Production accepts only explicit env:VAR or phm:NAME references; only env: resolves.
 # [binding.providers.upstream]
 # command = "python3"
 # args = ["-u", "path/to/mock_mcp_server.py"]

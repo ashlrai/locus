@@ -143,3 +143,29 @@ fn a_partial_cursor_page_does_not_claim_later_bytes_are_valid() {
     );
     assert!(!home.path().join("daemon.key").exists());
 }
+
+#[test]
+fn unreadable_log_and_stale_cursor_name_the_command_to_run() {
+    let home = tempfile::Builder::new()
+        .prefix("secret-home-")
+        .tempdir()
+        .unwrap();
+    let stale = run(home.path(), &["--cursor", "9999"]);
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    let stderr = String::from_utf8(stale.stderr).unwrap();
+    assert!(stderr.contains("denial cursor out of range"), "{stderr}");
+    assert!(
+        stderr.contains("`locus fleet-denials` (no --cursor)"),
+        "{stderr}"
+    );
+
+    fs::create_dir_all(home.path().join("audit/events.jsonl")).unwrap();
+    let out = run(home.path(), &[]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("denial feed unavailable"), "{stderr}");
+    assert!(stderr.contains("`locus doctor`"), "{stderr}");
+    assert!(stderr.contains("`locus fleet-denials`"), "{stderr}");
+    assert!(!stderr.contains("secret"), "{stderr}");
+}

@@ -156,6 +156,37 @@ fn binding_rm_without_yes_names_the_exact_command() {
 }
 
 #[test]
+fn serve_port_zero_and_corrupt_onboard_plan_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    for (args, want) in [
+        (&["serve", "--port", "0"][..], "`locus serve --port 8750`"),
+        (
+            &["serve", "--swarm", "g.json", "--port", "0"][..],
+            "`locus serve --swarm <graph.json> --port 8750`",
+        ),
+    ] {
+        let err = stderr_str(&run_locus(home.path(), cwd.path(), None, &[], args));
+        assert!(err.contains("--port 0 is not allowed"), "{args:?}: {err}");
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+
+    let cap = init_samples(home.path(), cwd.path());
+    let plan = home.path().join("onboard-plan.json");
+    std::fs::write(&plan, "{ truncated").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["onboard", "--yes"],
+    ));
+    assert!(err.contains("is not valid JSON"), "{err}");
+    assert!(err.contains(&plan.display().to_string()), "{err}");
+    assert!(err.contains("`locus onboard --reset`"), "{err}");
+}
+
+#[test]
 fn not_pinned_names_what_why_and_fix_commands() {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
@@ -165,6 +196,18 @@ fn not_pinned_names_what_why_and_fix_commands() {
     assert!(err.contains("`locus enter <alias>`"), "{err}");
     assert!(err.contains("`locus binding list`"), "{err}");
     assert!(err.contains("`locus quickstart`"), "{err}");
+
+    // exec says the same once, not "need active pin for exec: no active pin: ...".
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        None,
+        &[],
+        &["exec", "--", "true"],
+    ));
+    assert!(err.starts_with("error: no active pin"), "{err}");
+    assert!(!err.contains("need active pin"), "{err}");
+    assert!(err.contains("`locus enter <alias>`"), "{err}");
 }
 
 #[test]
@@ -1221,4 +1264,768 @@ fn onboard_plan_errors_and_default_ttl_name_exact_fix_commands() {
     assert!(ttl.contains("--default-ttl 2h"), "{ttl}");
     assert!(!ttl.contains("--ttl 'abc'"), "{ttl}");
     assert_eq!(ttl.matches("invalid").count(), 1, "{ttl}");
+}
+
+#[test]
+fn unusable_locus_home_names_the_path_and_fix_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    // A regular file as the parent: creating the home fails even as root.
+    let file = tmp.path().join("not-a-dir");
+    std::fs::write(&file, "").unwrap();
+    let home = file.join("lh");
+    let err = stderr_str(&run_locus(&home, cwd.path(), None, &[], &["init"]));
+    assert!(err.contains("cannot use Locus home"), "{err}");
+    assert!(err.contains(&home.display().to_string()), "{err}");
+    assert!(err.contains("`ls -ld "), "{err}");
+    assert!(err.contains("`export LOCUS_HOME="), "{err}");
+    assert!(err.contains("`locus init`"), "{err}");
+    // The OS reason appears once, not repeated by the error chain.
+    let reason = err
+        .split("cannot use Locus home ")
+        .nth(1)
+        .and_then(|rest| rest.split(" — ").next())
+        .and_then(|head| head.split(": ").nth(1))
+        .unwrap_or_else(|| panic!("no OS reason in {err}"))
+        .to_string();
+    assert_eq!(err.matches(reason.as_str()).count(), 1, "{err}");
+}
+
+#[test]
+fn binding_policy_typos_name_the_field_not_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let _cap = init_samples(home.path(), cwd.path());
+    let path = home.path().join("bindings/acme.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    assert!(original.contains("max_ttl = \"8h\""), "{original}");
+    let show = |home: &Path| {
+        stderr_str(&run_locus(
+            home,
+            cwd.path(),
+            None,
+            &[],
+            &["binding", "show", "acme"],
+        ))
+    };
+
+    // policy.max_ttl used to surface only at `enter`, as a bare "invalid ttl: 8x".
+    std::fs::write(
+        &path,
+        original.replace("max_ttl = \"8h\"", "max_ttl = \"8x\""),
+    )
+    .unwrap();
+    let err = show(home.path());
+    assert!(
+        err.contains("binding 'acme' has invalid policy.max_ttl '8x': use 30m / 8h / 1d"),
+        "{err}"
+    );
+    assert!(err.contains("`$LOCUS_HOME/bindings/acme.toml`"), "{err}");
+    assert!(err.contains("`locus doctor`"), "{err}");
+
+    // A policy typo used to be reported as "invalid credential configuration".
+    std::fs::write(
+        &path,
+        original.replace(
+            "max_ttl = \"8h\"",
+            "max_ttl = \"8h\"\ndefault_ttl = \"soon\"",
+        ),
+    )
+    .unwrap();
+    let err = show(home.path());
+    assert!(err.contains("invalid policy.default_ttl 'soon'"), "{err}");
+    assert!(!err.contains("credential"), "{err}");
+
+    // No providers at all is named as such, with the recreate command.
+    let no_providers = original
+        .split("[[binding.providers]]")
+        .next()
+        .unwrap()
+        .to_string();
+    std::fs::write(&path, no_providers).unwrap();
+    let err = show(home.path());
+    assert!(
+        err.contains("binding 'acme' declares no providers"),
+        "{err}"
+    );
+    assert!(err.contains("`locus binding add acme --force`"), "{err}");
+    assert!(!err.contains("credential"), "{err}");
+}
+
+#[test]
+fn capability_mismatch_and_dead_anchor_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let _cap = init_samples(home.path(), cwd.path());
+    let other = "a".repeat(64);
+
+    // The dry-run plan and the real refusal share one message.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&other),
+        &[],
+        &["capability", "persist", "--dry-run"],
+    ));
+    assert!(
+        err.contains("refusing to overwrite the persisted control capability at"),
+        "{err}"
+    );
+    assert!(
+        err.contains("control_capability with a different value"),
+        "{err}"
+    );
+    assert!(err.contains("`eval \"$(locus hook zsh)\"`"), "{err}");
+    assert!(err.contains("`locus capability unpersist`"), "{err}");
+    assert!(!err.contains(&other), "capability value leaked: {err}");
+
+    // A capability that matches no live broker used to end at a bare
+    // "human re-pin required".
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&other),
+        &[],
+        &["capability", "persist"],
+    ));
+    assert!(
+        err.contains("human re-pin required: run `locus enter <alias>` from an operator shell"),
+        "{err}"
+    );
+    assert!(!err.contains(&other), "capability value leaked: {err}");
+}
+
+#[test]
+fn usage_errors_end_with_a_hint_naming_the_command_to_type() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    for (args, needle) in [
+        (
+            &["run", "--", "true"][..],
+            "locus run --binding <alias> -- <cmd>",
+        ),
+        (&["exec"], "locus exec -- <cmd>"),
+        (&["hook"], "locus hook zsh"),
+        (&["workspace", "init"], "locus workspace --default <alias>"),
+        (&["binding", "show"], "locus binding show <alias>"),
+        (&["bogus"], "locus --help"),
+        (&["renew", "--ttl", "2h"], "locus enter <alias> --ttl 2h"),
+        (
+            &["adapter", "trust", "add", "zz"],
+            "locus adapter trust add --id <id> --ed25519-pub",
+        ),
+        (
+            &["approve", "nope"],
+            "`locus approve list` (then `locus approve grant <id>",
+        ),
+    ] {
+        let out = run_locus(home.path(), cwd.path(), None, &[], args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = stderr_str(&out);
+        let hint_line = err.lines().find(|l| l.trim_start().starts_with("hint:"));
+        assert!(
+            hint_line.is_some_and(|l| l.contains(needle)),
+            "{args:?}: want hint containing {needle:?}:\n{err}"
+        );
+    }
+
+    // --json carries the same hint in the one-line envelope.
+    let out = run_locus(home.path(), cwd.path(), None, &[], &["--json", "hook"]);
+    assert_eq!(out.status.code(), Some(2));
+    let doc: Value = serde_json::from_slice(&out.stderr).expect("valid JSON");
+    assert!(
+        doc["error"].as_str().unwrap().contains("hint: try `eval"),
+        "{doc}"
+    );
+
+    // Help is not an error and gets no hint.
+    let out = run_locus(home.path(), cwd.path(), None, &[], &["hook", "--help"]);
+    assert!(out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("hint:"));
+}
+
+#[test]
+fn serve_port_busy_watch_unhealthy_and_webhook_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // Occupied port on `locus serve --port <busy>`.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("RUST_BACKTRACE", "1")],
+        &["serve", "--port", &port],
+    ));
+    assert!(err.contains("already in use"), "{err}");
+    assert!(err.contains("`locus serve --port <port>`"), "{err}");
+    drop(occupied);
+
+    // Unpinned `locus watch --once --require-ok` names what happened and the next command.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("RUST_BACKTRACE", "1")],
+        &["watch", "--once", "--require-ok"],
+    ));
+    assert!(err.contains("watch session_ok=false"), "{err}");
+    assert!(
+        err.contains("`locus ") && err.contains("`locus doctor`"),
+        "{err}"
+    );
+
+    // Non-http(s) webhook scheme refuses without leaking query tokens.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &[
+            "events",
+            "export",
+            "--sink",
+            "webhook",
+            "--url",
+            "ftp://hooks.example.com/in?token=secret123",
+        ],
+    ));
+    assert!(
+        err.contains("`locus events export --sink webhook --url https://<host>/...`"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("secret123"),
+        "webhook query token leaked: {err}"
+    );
+
+    // `locus adapter registry export --sign` without a key names the exact flag example.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["adapter", "registry", "export", "--sign"],
+    ));
+    assert!(
+        err.contains("`locus adapter registry export --sign --key <ed25519-key-file>`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn approval_id_timeout_touchid_setup_and_rewrite_errors_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // Invalid approval id points to `locus approve list`.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["approve", "status", "../escape"],
+    ));
+    assert!(err.contains("`locus approve list`"), "{err}");
+
+    // Overflowing `--timeout` on `locus approve wait` gives a runnable duration example.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &[
+            "approve",
+            "wait",
+            "appr_deadbeef",
+            "--timeout",
+            "9999999999999999999",
+        ],
+    ));
+    assert!(
+        err.contains("`locus approve wait appr_deadbeef --timeout 5m`"),
+        "{err}"
+    );
+
+    // Invalid LOCUS_TOUCHID_MOCK and cancelled Touch ID give actionable commands.
+    let approval_path = home.path().join("approvals/appr_deadbeef.json");
+    std::fs::create_dir_all(approval_path.parent().unwrap()).unwrap();
+    let rec = serde_json::json!({
+        "id": "appr_deadbeef",
+        "binding": "personal",
+        "tool": "github.merge_pr",
+        "args_digest": "0".repeat(64),
+        "created_at": "2026-01-01T00:00:00Z",
+        "status": "pending",
+        "session_id": "ses_fixture",
+        "grants": []
+    });
+    std::fs::write(&approval_path, serde_json::to_string(&rec).unwrap()).unwrap();
+
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("LOCUS_TOUCHID_MOCK", "bogus")],
+        &["approve", "grant", "appr_deadbeef", "--touchid"],
+    ));
+    assert!(err.contains("`unset LOCUS_TOUCHID_MOCK`"), "{err}");
+
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("LOCUS_TOUCHID_MOCK", "cancel")],
+        &["approve", "grant", "appr_deadbeef", "--touchid"],
+    ));
+    assert!(
+        err.contains("`locus approve grant appr_deadbeef --touchid`"),
+        "{err}"
+    );
+
+    // Malformed Codex TOML and Cursor JSON configs name the exact setup re-run + --print.
+    let codex_cfg = home.path().join(".codex/config.toml");
+    std::fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+    std::fs::write(&codex_cfg, "not valid = [toml\n").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["setup", "--client", "codex"],
+    ));
+    assert!(err.contains("`locus setup --client codex`"), "{err}");
+    assert!(
+        err.contains("`locus setup --client codex --print`"),
+        "{err}"
+    );
+
+    let cursor_cfg = cwd.path().join(".cursor/mcp.json");
+    std::fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+    std::fs::write(&cursor_cfg, "{not json").unwrap();
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["setup", "--client", "cursor"],
+    ));
+    assert!(err.contains("`locus setup --client <client>`"), "{err}");
+    assert!(err.contains("`--print`"), "{err}");
+
+    // `locus pin --rewrite-configs` on malformed ~/.codex/config.toml names why and how to retry.
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["pin", "personal", "--rewrite-configs"],
+    ));
+    assert!(
+        err.contains("`locus pin <alias> --rewrite-configs`")
+            || err.contains("cargo install --locked --path crates/locus-cli"),
+        "{err}"
+    );
+}
+
+#[test]
+fn child_spawn_not_found_does_not_duplicate_os_error_text() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    let out = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("RUST_BACKTRACE", "1")],
+        &[
+            "run",
+            "--binding",
+            "personal",
+            "--no-resolve",
+            "--",
+            "/nonexistent-locus-errmsg-cmd",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(127));
+    let err = stderr_str(&out);
+    assert!(err.contains("command not found (exit 127)"), "{err}");
+    assert!(err.contains("`locus exec -- sh -c '<cmd>'`"), "{err}");
+    assert!(
+        !err.contains("os error 2"),
+        "raw OS cause should not be duplicated after actionable message: {err}"
+    );
+}
+
+#[test]
+fn graph_passphrase_and_mistyped_command_errors_name_the_command_to_type() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // No passphrase: each verb names its own fix, never the other one's.
+    let import = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["graph", "import", "team.locusgraph"],
+    ));
+    assert!(
+        import.contains("locus graph import <file>`") && !import.contains("graph export"),
+        "{import}"
+    );
+    let export = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["graph", "export"],
+    ));
+    assert!(
+        export.contains("locus graph export --out <file>`"),
+        "{export}"
+    );
+
+    // Mistyped commands end with the exact command to type instead.
+    for (args, fix) in [
+        (&["setup", "claude"][..], "locus setup --client claude"),
+        (&["approve", "nope"], "locus approve list"),
+        (&["binding", "ls"], "locus binding list"),
+        (&["upstream", "show"], "locus upstream list"),
+        (&["offboard"], "locus offboard <alias>"),
+    ] {
+        let err = stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), &[], args));
+        assert!(
+            err.contains("  hint: try `") && err.contains(fix),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn dry_run_plan_refusals_name_the_exact_fix_command() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let _cap = init_samples(home.path(), cwd.path());
+
+    let trust = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        None,
+        &[],
+        &[
+            "--dry-run",
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "a:b",
+            "--ed25519-pub",
+            "x",
+        ],
+    ));
+    assert!(trust.contains("invalid trust key id"), "{trust}");
+    assert!(
+        trust.contains("`locus adapter trust add --id acme-publisher --ed25519-pub"),
+        "{trust}"
+    );
+
+    let renew = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        None,
+        &[("LOCUS_SESSION_ID", "abc")],
+        &["--dry-run", "renew"],
+    ));
+    assert!(renew.contains("delegated session"), "{renew}");
+    assert!(renew.contains("`unset LOCUS_SESSION_ID`"), "{renew}");
+}
+
+#[test]
+fn approved_record_damaged_graph_and_empty_plan_field_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), env, args))
+    };
+
+    // An approval record that already says "approved" (hand-edited, or from an
+    // older release) is not a grant: say so and how to get a real one.
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    let rec = serde_json::json!({
+        "id": "appr_stale",
+        "tool": "github.delete_repo",
+        "binding": "personal",
+        "args_digest": "00".repeat(32),
+        "created_at": "2024-01-01T00:00:00Z",
+        "status": "approved",
+        "session_id": "ses_fixture",
+    });
+    std::fs::write(approvals.join("appr_stale.json"), rec.to_string()).unwrap();
+    let grant = run(&[], &["approve", "grant", "appr_stale", "--as", "reviewer"]);
+    assert!(
+        grant.contains("approval appr_stale is already marked approved"),
+        "{grant}"
+    );
+    let wait = run(&[], &["approve", "wait", "appr_stale", "--timeout", "1"]);
+    assert!(
+        wait.contains("approval appr_stale is marked approved but is not a usable grant"),
+        "{wait}"
+    );
+    for err in [&grant, &wait] {
+        assert!(err.contains("local advisory grants only"), "{err}");
+        assert!(err.contains("`locus approve status appr_stale`"), "{err}");
+        assert!(err.contains("re-run the tool call"), "{err}");
+    }
+
+    // A graph file cut off after its header.
+    std::fs::write(cwd.path().join("cut.locusgraph"), "LOCUSGRAPH1\nAAAA").unwrap();
+    let damaged = run(
+        &[("LOCUS_GRAPH_PASSPHRASE", "pw-one")],
+        &["graph", "import", "cut.locusgraph"],
+    );
+    assert!(
+        damaged.contains("graph file is damaged (its payload is too short)"),
+        "{damaged}"
+    );
+    assert!(
+        damaged.contains("`locus graph export --out <file>`"),
+        "{damaged}"
+    );
+    assert!(!damaged.contains("pw-one"), "{damaged}");
+
+    // A saved onboard plan with a blank provider.
+    std::fs::write(
+        home.path().join("onboard-plan.json"),
+        r#"{"version":1,"bindings":[{"alias":"acme","tenant":"acme","provider":" ","account":"acct","credential_ref":"env:ACME_TOKEN"}]}"#,
+    )
+    .unwrap();
+    let blank = run(&[], &["onboard", "--yes"]);
+    assert!(
+        blank.contains("onboard binding has an empty provider"),
+        "{blank}"
+    );
+    assert!(blank.contains("nothing was written"), "{blank}");
+    assert!(blank.contains("`locus onboard --reset`"), "{blank}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unsafe_and_corrupt_seal_keys_name_the_file_and_the_recovery_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |args: &[&str]| run_locus(home.path(), cwd.path(), Some(&cap), &[], args);
+    // Locus reports the key where it reads it: under the canonical home.
+    let key = std::fs::canonicalize(home.path())
+        .unwrap()
+        .join("daemon.key");
+    let p = key.display().to_string();
+
+    // Group/other readable: a plan refuses to trust it and gives the chmod.
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let loose = stderr_str(&run(&["enter", "personal", "--dry-run"]));
+    assert!(
+        loose.contains(&format!("seal key {p} is readable by group or others")),
+        "{loose}"
+    );
+    assert!(loose.contains(&format!("`chmod 600 {p}`")), "{loose}");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let ok = run(&["enter", "personal", "--dry-run"]);
+    assert!(ok.status.success(), "{ok:?}");
+
+    // Corrupt: with and without --dry-run the error names the file and the
+    // three commands that recover, and never quotes the file's content.
+    let original = std::fs::read_to_string(&key).unwrap();
+    std::fs::write(&key, "Q".repeat(64)).unwrap();
+    for args in [
+        &["enter", "personal"][..],
+        &["enter", "personal", "--dry-run"][..],
+    ] {
+        let corrupt = stderr_str(&run(args));
+        assert!(
+            corrupt.contains(&format!("seal key {p} is corrupt")),
+            "{corrupt}"
+        );
+        assert!(corrupt.contains(&format!("`mv {p} {p}.bad`")), "{corrupt}");
+        assert!(corrupt.contains("`locus init`"), "{corrupt}");
+        assert!(corrupt.contains("`locus enter <alias>`"), "{corrupt}");
+        assert!(
+            !corrupt.contains("QQ") && !corrupt.contains("'Q'"),
+            "{corrupt}"
+        );
+    }
+
+    // The printed recovery works as written.
+    std::fs::rename(&key, format!("{p}.bad")).unwrap();
+    let init = run(&["init"]);
+    assert!(init.status.success(), "{init:?}");
+    let minted = std::fs::read_to_string(&key).unwrap();
+    assert_eq!(minted.trim().len(), 64);
+    assert_ne!(minted.trim(), original.trim());
+    let enter = run(&["enter", "personal"]);
+    assert!(enter.status.success(), "{enter:?}");
+}
+
+#[test]
+fn damaged_state_files_stale_session_env_and_bad_inputs_name_the_fix() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), env, args))
+    };
+
+    // A corrupt approval record names the file and never quotes its content.
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    std::fs::write(approvals.join("appr_bad.json"), r#"{"tok-leak": nope}"#).unwrap();
+    for args in [
+        &["approve", "status", "appr_bad"][..],
+        &["approve", "grant", "appr_bad", "--as", "me"][..],
+    ] {
+        let err = run(&[], args);
+        assert!(err.contains("approval record "), "{err}");
+        assert!(
+            err.contains("appr_bad.json is not valid JSON (line 1, column"),
+            "{err}"
+        );
+        assert!(err.contains("`rm "), "{err}");
+        assert!(err.contains("`locus approve list`"), "{err}");
+        assert!(!err.contains("tok-leak") && !err.contains("json:"), "{err}");
+    }
+
+    // A corrupt engagement record.
+    let eng = home.path().join("engagements");
+    std::fs::create_dir_all(&eng).unwrap();
+    std::fs::write(eng.join("personal.json"), "{\"a\":").unwrap();
+    let err = run(&[], &["engagement", "close", "personal"]);
+    assert!(err.contains("engagement record "), "{err}");
+    assert!(err.contains("is cut off"), "{err}");
+    assert!(
+        err.contains("`locus engagement init personal --tenant <tenant> --force`"),
+        "{err}"
+    );
+
+    // A binding with a TOML syntax error names the line, not the content.
+    std::fs::write(
+        home.path().join("bindings").join("broken.toml"),
+        "alias = \"broken\"\ncredential_ref = [oops-secret\n",
+    )
+    .unwrap();
+    let err = run(&[], &["binding", "show", "broken"]);
+    assert!(err.contains("TOML syntax error on line 2"), "{err}");
+    assert!(!err.contains("oops-secret"), "{err}");
+    // Valid TOML that is not a binding says so instead of "failed to parse".
+    std::fs::write(home.path().join("bindings").join("broken.toml"), "x = 1\n").unwrap();
+    let err = run(&[], &["binding", "show", "broken"]);
+    assert!(
+        err.contains("valid but its tables or fields are not a binding"),
+        "{err}"
+    );
+    std::fs::remove_file(home.path().join("bindings").join("broken.toml")).unwrap();
+
+    // A bad registry trust key says what a good one looks like.
+    let err = run(
+        &[],
+        &[
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "r",
+            "--ed25519-pub",
+            "zz",
+        ],
+    );
+    assert!(
+        err.contains("registry trust key `r` is not valid base64"),
+        "{err}"
+    );
+    assert!(
+        err.contains("32-byte ed25519 public key as standard base64"),
+        "{err}"
+    );
+    let short = "AAAA"; // valid base64, 3 bytes
+    let err = run(
+        &[],
+        &[
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "r",
+            "--ed25519-pub",
+            short,
+        ],
+    );
+    assert!(
+        err.contains("decodes to 3 bytes but an ed25519 public key is 32"),
+        "{err}"
+    );
+
+    // Unknown grant points at the list; workspace warning gives a command that works.
+    let ok = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["mcp", "revoke", "grant_nope"],
+    );
+    assert!(
+        String::from_utf8_lossy(&ok.stdout).contains("`locus mcp list`"),
+        "{ok:?}"
+    );
+    let ws = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["workspace", "--default", "ghost"],
+    );
+    let ws_err = String::from_utf8_lossy(&ws.stderr);
+    assert!(
+        ws_err.contains(
+            "--tenant <tenant> --provider github --account <account> --credential-ref env:VAR"
+        ),
+        "{ws_err}"
+    );
+    assert!(!ws_err.contains("phm:"), "{ws_err}");
+    std::fs::remove_file(cwd.path().join(".locus.toml")).unwrap();
+
+    // A corrupt pin file names the file; a stale LOCUS_SESSION_ID says unset it.
+    let pinned = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["enter", "personal"],
+    );
+    assert!(pinned.status.success(), "{pinned:?}");
+    let stale = run(&[("LOCUS_SESSION_ID", "ses_gone")], &["whoami"]);
+    assert!(stale.contains("no active pin"), "{stale}");
+    assert!(
+        stale.contains("LOCUS_SESSION_ID=ses_gone is set"),
+        "{stale}"
+    );
+    assert!(stale.contains("`unset LOCUS_SESSION_ID`"), "{stale}");
+    let active = home.path().join("sessions").join("active.json");
+    std::fs::write(&active, "{bad").unwrap();
+    let err = run(&[], &["whoami"]);
+    assert!(err.contains("session file "), "{err}");
+    assert!(err.contains("active.json is not valid JSON"), "{err}");
+    assert!(
+        err.contains("`locus leave --force`, then `locus enter <alias>`"),
+        "{err}"
+    );
+    assert!(!err.contains("json:"), "{err}");
 }

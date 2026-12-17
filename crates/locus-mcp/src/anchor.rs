@@ -13,6 +13,7 @@
 //! never freezes the store session, and never carries secrets — aliases,
 //! tenants, binding ids and session ids only.
 
+use crate::http_session::system_time_to_unix;
 use locus_core::{Binding, RuntimeDrift, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -95,10 +96,6 @@ impl SessionAnchor {
     }
 }
 
-fn now_unix() -> u64 {
-    crate::http_session::system_time_to_unix(SystemTime::now())
-}
-
 /// Build a full identity observation from a loaded healthy `(session, bindings)`
 /// pair (the same pair handed to the provider gate — no extra store I/O).
 pub fn observation(session: &Session, bindings: &[(String, Binding)]) -> SessionAnchor {
@@ -137,7 +134,7 @@ pub fn observation(session: &Session, bindings: &[(String, Binding)]) -> Session
             .backing
             .as_ref()
             .map(|b| b.backing_type.as_str().to_string()),
-        anchored_at_unix: now_unix(),
+        anchored_at_unix: system_time_to_unix(SystemTime::now()),
     }
 }
 
@@ -159,7 +156,7 @@ pub fn drift_observation(d: &RuntimeDrift) -> Option<SessionAnchor> {
         namespaces: Vec::new(),
         session_id: d.session_id.clone().unwrap_or_default(),
         backing: d.backing_type.map(|b| b.as_str().to_string()),
-        anchored_at_unix: now_unix(),
+        anchored_at_unix: system_time_to_unix(SystemTime::now()),
     })
 }
 

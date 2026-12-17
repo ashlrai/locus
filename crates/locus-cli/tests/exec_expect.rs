@@ -4,6 +4,9 @@
 
 #![cfg(unix)]
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::text;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -63,14 +66,6 @@ impl Fixture {
         let out = self.locus(&["status", "--oneline"]);
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
-}
-
-fn text(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
 }
 
 fn no_refs(t: &str) {

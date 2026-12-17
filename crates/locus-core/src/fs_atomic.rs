@@ -10,21 +10,80 @@
 //! - the temp sits next to the target, so the rename stays on one filesystem
 //!   and is atomic; rename replaces a symlink planted at the target instead
 //!   of writing through it;
-//! - the file is fsynced before the rename, and the temp is removed on any
-//!   failure.
+//! - the file is fsynced before the rename (except [`write_private_unsynced`],
+//!   for advisory logs), and the temp is removed on any failure.
 //!
 //! Non-private files that keep the user's umask (workspace `.locus.toml`,
 //! README) use [`crate::stage_file_replace`] instead.
 
-use rand::RngCore;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
+
+/// Open `path` read-only without following a final symlink (`O_NOFOLLOW` on
+/// Unix, where ELOOP surfaces as an error; `FILE_FLAG_OPEN_REPARSE_POINT` on
+/// Windows). Callers still `fstat` the handle when
+/// they need to know it is a regular file.
+pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
+    }
+    options.open(path)
+}
+
+/// A fresh 8-byte random hex nonce for sibling temp-file names.
+pub fn temp_nonce() -> String {
+    crate::seal::random_hex(8)
+}
 
 /// Atomically replace `target` with `bytes` through an owner-only temp file in
 /// the same directory. The directory entry is not fsynced; callers that need
 /// the rename itself durable follow with [`sync_dir`].
 pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_replacing(target, bytes, None, 0o600)
+}
+
+/// [`write_private`] for files that must keep an existing mode (a committed
+/// `.locus.toml`, a user's client config). The temp is created `O_EXCL` +
+/// `O_NOFOLLOW` with `permissions` masked to `0o777` (or `default_mode` when
+/// there is no prior file), then `fchmod`ed on the same fd to `permissions`
+/// so bits removed by the umask are restored without chmod-ing through a path.
+/// Non-Unix targets ignore both modes.
+pub fn write_replacing(
+    target: &Path,
+    bytes: &[u8],
+    permissions: Option<&fs::Permissions>,
+    default_mode: u32,
+) -> io::Result<()> {
+    write_replacing_inner(target, bytes, permissions, default_mode, true)
+}
+
+/// [`write_private`] without the pre-rename fsync, for advisory logs whose
+/// loss on a crash is harmless (pin history). Every other property holds: the
+/// temp is `O_EXCL` + `O_NOFOLLOW` + `0600` and the rename is atomic, so a
+/// reader sees the old file or the new one, never a partial write. On macOS
+/// `sync_all` is a full-disk flush costing about 4 ms, so state that is not
+/// load-bearing for authority must not pay it on every pin or switch.
+pub fn write_private_unsynced(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_replacing_inner(target, bytes, None, 0o600, false)
+}
+
+fn write_replacing_inner(
+    target: &Path,
+    bytes: &[u8],
+    permissions: Option<&fs::Permissions>,
+    default_mode: u32,
+    sync: bool,
+) -> io::Result<()> {
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -35,24 +94,26 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
             "atomic write target has no file name",
         )
     })?;
-    let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        hex::encode(nonce)
-    ));
+    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), temp_nonce()));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = permissions.map_or(default_mode, |p| p.mode() & 0o777);
+        options.mode(mode).custom_flags(libc::O_NOFOLLOW);
     }
+    #[cfg(not(unix))]
+    let _ = default_mode;
+    let mut file = options.open(&tmp)?;
     let result = (|| {
-        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions.clone())?;
+        }
+        if sync {
+            file.sync_all()?;
+        }
         drop(file);
         fs::rename(&tmp, target)
     })();
@@ -109,6 +170,50 @@ mod tests {
         names
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn write_private_unsynced_keeps_private_atomic_replace_semantics() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"keep").unwrap();
+        let target = dir.path().join("log");
+        std::os::unix::fs::symlink(&outside, &target).unwrap();
+        write_private_unsynced(&target, b"new").unwrap();
+        // The symlink is replaced, not written through; no temp is left behind.
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(entries(dir.path()), ["log", "outside"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_read_nofollow_reads_files_and_refuses_symlinks() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::write(&real, b"data").unwrap();
+        let mut text = String::new();
+        open_read_nofollow(&real)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "data");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_read_nofollow(&link).is_err());
+        assert_eq!(
+            open_read_nofollow(&dir.path().join("missing"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
     #[test]
     fn replaces_target_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
@@ -129,6 +234,21 @@ mod tests {
         write_private(&target, b"x").unwrap();
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_replacing_restores_existing_mode_past_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("cfg");
+        fs::write(&target, b"a").unwrap();
+        let perms = fs::Permissions::from_mode(0o664);
+        write_replacing(&target, b"b", Some(&perms), 0o600).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"b");
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o664);
+        assert_eq!(entries(dir.path()), vec!["cfg".to_string()]);
     }
 
     #[cfg(unix)]

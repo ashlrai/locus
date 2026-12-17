@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -43,7 +43,7 @@ for (const [name, locus, filePath] of [
       pin: { alias: "acme", tenant: "acme-corp", seal_ok: true, expired: false, frozen: false },
       mcp_registered: { claude: true, cursor: false, codex: false, grok: true, gemini: false, claude_scope: "project" },
       doctor: { verdict: "SAFE", findings: [] },
-      commands: { enter: "locus enter acme", whoami: "locus whoami", ignored: null },
+      commands: { enter: "locus enter acme", whoami: "locus whoami", ["__proto__"]: "custom command", ignored: null },
       required_servers: ["locus", "phantom"],
       mcp_command: "locus-mcp",
       exit_code: 0,
@@ -54,7 +54,7 @@ for (const [name, locus, filePath] of [
     assert.equal(valid.schema, "locus.agent.report.v1");
     assert.equal(valid.mcp_registered.grok, true);
     assert.equal(valid.mcp_registered.claude_scope, "project");
-    assert.deepEqual(valid.commands, { enter: "locus enter acme", whoami: "locus whoami" });
+    assert.deepEqual(valid.commands, { enter: "locus enter acme", whoami: "locus whoami", ["__proto__"]: "custom command" });
     assert.equal(locus.evaluateFleetGate(valid).allowDispatch, true);
     assert.deepEqual(locus.missingAgentReportKeys(valid), []);
 
@@ -169,122 +169,77 @@ for (const [name, locus, filePath] of [
     const locusHome = join(dir, "locus-home");
     mkdirSync(locusHome, { recursive: true });
     const fakeBin = join(dir, "fake-locus");
-    writeFileSync(
-      fakeBin,
-      "#!/bin/sh\nprintf '%s' \"$FAKE_LOCUS_OUT\"\n",
-      "utf8",
-    );
-    chmodSync(fakeBin, 0o755);
+    function fakeCli(script) {
+      writeFileSync(fakeBin, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    }
+    // The CLI environment is scrubbed. Deliver the fixture through the
+    // explicitly supplied test home so the child returns the intended bytes.
+    fakeCli('cat "$LOCUS_HOME/fixture-output"');
 
-    const execHex = "a".repeat(64);
     const sessionId = "ses_deadbeef";
-
-    for (const badMint of [
-      "null",
-      "[]",
-      JSON.stringify({ session_id: sessionId, env: {} }),
-      JSON.stringify({
-        session_id: sessionId,
-        binding: "acme",
-        binding_id: "bnd_1",
-        tenant: "acme",
-        expires_at: "2099-01-01T00:00:00Z",
-        seal: "s",
-        path: "/tmp/p",
-        worker_home: "/tmp/w",
-        secrets_resolved: "false",
-        env: { LOCUS_EXECUTOR_CAPABILITY: execHex },
-      }),
-      JSON.stringify({
-        session_id: sessionId,
-        binding: 123,
-        binding_id: "bnd_1",
-        tenant: "acme",
-        expires_at: "2099-01-01T00:00:00Z",
-        seal: "s",
-        path: "/tmp/p",
-        worker_home: "/tmp/w",
-        secrets_resolved: false,
-        env: { LOCUS_EXECUTOR_CAPABILITY: execHex },
-      }),
-    ]) {
-      const res = spawnSync(
-        process.execPath,
-        [
-          "--experimental-strip-types",
-          "--input-type=module",
-          "-e",
-          `const m = await import(${JSON.stringify(moduleUrl)});
-           try { m.locusCiMint("acme", { home: ${JSON.stringify(locusHome)} }); process.exit(2); }
-           catch (e) { if (!(e instanceof m.LocusMintError)) { console.error(e); process.exit(3); } }`,
-        ],
-        {
-          encoding: "utf8",
-          env: { PATH: process.env.PATH, HOME: dir, LOCUS_BIN: fakeBin, FAKE_LOCUS_OUT: badMint },
-        },
-      );
-      assert.equal(res.status, 0, `expected LocusMintError for mint=${badMint}, got stderr=${res.stderr}`);
+    const source = {
+      LOCUS_HOME: locusHome,
+      LOCUS_SESSION_ID: sessionId,
+      LOCUS_EXECUTOR_CAPABILITY: "a".repeat(64),
+    };
+    const mint = 'm.locusCiMint("acme", { home: source.LOCUS_HOME })';
+    const whoami = "m.validateExistingLocusSession(source)";
+    function expectRefusal(call, output, message, errorClass = "LocusMintError") {
+      writeFileSync(join(locusHome, "fixture-output"), output);
+      const res = spawnSync(process.execPath, [
+        "--experimental-strip-types", "--input-type=module", "-e",
+        `import assert from "node:assert/strict";
+         const m = await import(${JSON.stringify(moduleUrl)});
+         const source = ${JSON.stringify(source)};
+         assert.throws(() => ${call}, (err) => {
+           assert.ok(err instanceof m[${JSON.stringify(errorClass)}]);
+           assert.equal(err.message, ${JSON.stringify(message)});
+           return true;
+         });`,
+      ], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME: dir, LOCUS_BIN: fakeBin },
+      });
+      assert.equal(res.status, 0, res.stderr);
     }
 
-    for (const badWhoami of [
-      "null",
-      "[]",
-      JSON.stringify({ session_id: sessionId }),
-      JSON.stringify({
-        session_id: sessionId,
-        binding_alias: "acme",
-        binding_id: "bnd_1",
-        tenant: "acme",
-        expires_at: "2099-01-01T00:00:00Z",
-        worker_home: join(locusHome, "workers", sessionId),
-        seal_ok: true,
-        seal: "hmac-sha256:abc",
-        authority: "delegated",
-        authority_anchor_ok: true,
-        backing_type: "ci",
-        backing_path: 42,
-      }),
-      JSON.stringify({
-        session_id: sessionId,
-        binding_alias: "acme",
-        binding_id: "bnd_1",
-        tenant: "acme",
-        expires_at: "2099-01-01T00:00:00Z",
-        worker_home: join(locusHome, "workers", sessionId),
-        seal_ok: true,
-        seal: "hmac-sha256:abc",
-        authority: "delegated",
-        authority_anchor_ok: true,
-        backing_type: "ci",
-        backing_path: join(locusHome, "sessions", "ci-deadbeef.json"),
-        providers: [{ provider: "github", account: "acct", orgs: [123] }],
-      }),
-    ]) {
-      const res = spawnSync(
-        process.execPath,
-        [
-          "--experimental-strip-types",
-          "--input-type=module",
-          "-e",
-          `const m = await import(${JSON.stringify(moduleUrl)});
-           try {
-             m.validateExistingLocusSession({
-               LOCUS_HOME: ${JSON.stringify(locusHome)},
-               LOCUS_SESSION_ID: ${JSON.stringify(sessionId)},
-               LOCUS_EXECUTOR_CAPABILITY: ${JSON.stringify(execHex)},
-             });
-             process.exit(2);
-           } catch (e) {
-             if (!(e instanceof m.LocusMintError)) { console.error(e); process.exit(3); }
-           }`,
-        ],
-        {
-          encoding: "utf8",
-          env: { PATH: process.env.PATH, HOME: dir, LOCUS_BIN: fakeBin, FAKE_LOCUS_OUT: badWhoami },
-        },
-      );
-      assert.equal(res.status, 0, `expected LocusMintError for whoami=${badWhoami}, got stderr=${res.stderr}`);
+    const mintRecord = {
+      session_id: sessionId, binding: "acme", binding_id: "bnd_1", tenant: "acme",
+      expires_at: "2099-01-01T00:00:00Z", seal: "s", path: "/tmp/p", worker_home: "/tmp/w",
+      secrets_resolved: false, env: { LOCUS_EXECUTOR_CAPABILITY: source.LOCUS_EXECUTOR_CAPABILITY },
+    };
+    for (const raw of ["null", "[]"]) {
+      expectRefusal(mint, raw, "ci mint JSON root is not an object");
+      expectRefusal(whoami, raw, "existing session verification returned non-object JSON");
     }
+    expectRefusal(mint, "invalid-private-fixture", "ci mint output is not valid JSON");
+    for (const [record, message] of [
+      [{ session_id: sessionId }, "ci mint JSON missing session_id or env"],
+      [{ session_id: sessionId, env: {} }, "ci mint JSON has malformed identity metadata"],
+      [{ ...mintRecord, secrets_resolved: "false" }, "ci mint JSON has invalid secrets_resolved flag"],
+      [{ ...mintRecord, binding: 123 }, "ci mint JSON has malformed identity metadata"],
+    ]) {
+      expectRefusal(mint, JSON.stringify(record), message);
+    }
+
+    const whoamiRecord = {
+      session_id: sessionId, binding_alias: "acme", binding_id: "bnd_1", tenant: "acme",
+      expires_at: mintRecord.expires_at, worker_home: join(locusHome, "workers", sessionId),
+      seal_ok: true, seal: "hmac-sha256:abc", authority: "delegated", authority_anchor_ok: true,
+      backing_type: "ci", backing_path: join(locusHome, "sessions", "ci-deadbeef.json"),
+    };
+    for (const [record, issue] of [
+      [{ session_id: sessionId }, "malformed whoami payload"],
+      [{ ...whoamiRecord, backing_path: 42 }, "malformed whoami payload"],
+      [{ ...whoamiRecord, providers: [{ provider: "github", account: "acct", orgs: [123] }] }, "invalid provider.orgs"],
+    ]) {
+      expectRefusal(whoami, JSON.stringify(record), `existing session verification returned ${issue}`);
+    }
+
+    fakeCli('cat "$LOCUS_HOME/fixture-output" >&2; exit 7');
+    expectRefusal(mint, "private diagnostic", "ci mint failed (exit 7)");
+    expectRefusal('m.locusMcpMint("acme", { home: source.LOCUS_HOME })', "private diagnostic",
+      "mcp mint failed (exit 7)", "LocusMcpGrantError");
   });
 
   test(`${name}: locusMtPreflight falls back cleanly when global fetch is unavailable`, async () => {

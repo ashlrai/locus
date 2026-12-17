@@ -163,10 +163,16 @@ configuration instead of a plan.
   --rewrite-configs --dry-run` is also rejected.
 - `exec`, `run`, `ci run`, the `mcp` server (without a subcommand), `serve`,
   and `dashboard` cannot be previewed: they run a child or server rather than
-  produce a plan. `locus exec --dry-run -- <command>` fails its argument check
-  (exit 1); other placements and the other listed commands reject the flag as
-  a usage error (exit 2). An argument after `--` belongs to the child, so it
-  does not preview the Locus command.
+  produce a plan. On `exec`, `run` and `ci run` a `--dry-run` that lands
+  where the child command begins — `locus exec --dry-run -- <command>`,
+  `locus run -b <alias> --dry-run -- <command>` — is captured into the
+  trailing command and fails the shared "a command cannot start with `-`"
+  check (exit 1). Other placements and the other listed commands are usage
+  errors (exit 2): before the subcommand name, and on `serve`, `dashboard`
+  and the `mcp` server, the message is `unexpected argument '--dry-run'
+  found`; on `run` / `ci run` a `--dry-run` placed before the required
+  `--binding` instead reports the missing `--binding`. An argument after
+  `--` belongs to the child, so it does not preview the Locus command.
 - Read-only commands accept and ignore `--dry-run`; it does not suppress their
   normal behavior. Opening a store can create the Locus home, and session
   inspection can freeze a drifted pin as a fail-closed security measure. See the

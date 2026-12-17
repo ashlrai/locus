@@ -302,7 +302,7 @@ mt_grant_probe() {
       printf '  mt probe: mint returned no grant_id/lmt_ token\n' >&2
       exit 1
     }
-    if printf '%s' "$mint" | grep -Eq '"credential_ref"|phm:|env:|test:'; then
+    if grep -Eq '"credential_ref"|phm:|env:|test:' <<< "$mint"; then
       printf '  mt probe: mint leaked a credential locator\n' >&2
       exit 1
     fi
@@ -513,7 +513,7 @@ if ! printf '%s' "$REPORT" | jq -e . >/dev/null 2>&1; then
 fi
 
 # Secret and credential-locator hygiene
-if printf '%s' "$REPORT" | grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|"credential_ref"|phm:|env:|test:'; then
+if grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|"credential_ref"|phm:|env:|test:' <<< "$REPORT"; then
   die "possible secret or credential locator material in agent report JSON"
 fi
 
@@ -558,7 +558,7 @@ set -e
 if ! printf '%s' "$VS_JSON" | jq -e . >/dev/null 2>&1; then
   die "verify session did not emit JSON (exit=${VS_RC})"
 fi
-if printf '%s' "$VS_JSON" | grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|github_pat_|AKIA|secret_value'; then
+if grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|github_pat_|AKIA|secret_value' <<< "$VS_JSON"; then
   die "possible secret material in verify session JSON"
 fi
 KIND="$(printf '%s' "$VS_JSON" | jq -r '.kind // empty')"
@@ -642,7 +642,7 @@ fi
 if [[ "${RUN_MT}" == "1" ]]; then
   log "8b. multi-tenant grant probe (DOGFOOD_MT=1: mint → verify → revoke)"
   command -v curl >/dev/null 2>&1 || die "curl is required for the multi-tenant probe"
-  "$MCP_BIN" --help 2>&1 | grep -qE -- '--multi-tenant' \
+  grep -qE -- '--multi-tenant' <<<"$("$MCP_BIN" --help 2>&1 || true)" \
     || die "locus-mcp --multi-tenant not available"
   locus mcp mint --help >/dev/null 2>&1 || die "locus mcp mint not available"
   mt_grant_probe || die "multi-tenant probe failed (mint → verify → revoke must be green)"

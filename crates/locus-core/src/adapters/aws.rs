@@ -14,11 +14,18 @@ pub(crate) const CREDENTIAL_ENV_KEYS: &[&str] = &[
     "AWS_SESSION_TOKEN",
 ];
 
+/// Refusal for a malformed JSON bundle. Names the expected keys only.
+pub(crate) const INVALID_BUNDLE_MSG: &str = "invalid AWS credential bundle: the referenced value \
+must be a JSON object with exactly the non-empty string keys AWS_ACCESS_KEY_ID and \
+AWS_SECRET_ACCESS_KEY (optional AWS_SESSION_TOKEN), and no other keys; fix the value behind the \
+binding's `credential_ref`, then check it with `locus doctor`";
+
 /// Decode one pinned credential reference, never combining it with ambient
 /// AWS identity. Scalars retain the legacy secret-key-only mapping; the CLI
 /// route requires the complete pair and refuses that incomplete legacy form.
 pub(crate) fn credential_env(value: &str) -> Result<BTreeMap<String, Zeroizing<String>>> {
-    let invalid = || LocusError::msg("invalid AWS credential bundle");
+    // Never echo the value: it is a credential. Name the shape and the fix.
+    let invalid = || LocusError::msg(INVALID_BUNDLE_MSG);
     if !value.trim_start().starts_with('{') {
         return Ok(BTreeMap::from([(
             "AWS_SECRET_ACCESS_KEY".into(),
@@ -262,7 +269,10 @@ mod credential_tests {
         ] {
             let result = credential_env(value);
             assert!(result.is_err());
-            assert!(result.err().unwrap().to_string() == "invalid AWS credential bundle");
+            let err = result.err().unwrap().to_string();
+            assert_eq!(err, super::INVALID_BUNDLE_MSG);
+            assert!(err.contains("`locus doctor`"), "{err}");
+            assert!(!err.contains("fake"), "credential bytes leaked: {err}");
         }
     }
 

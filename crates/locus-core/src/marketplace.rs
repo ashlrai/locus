@@ -192,15 +192,7 @@ pub struct IndexSource {
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(path)
+    let file = crate::fs_atomic::open_read_nofollow(path)
         .map_err(|_| LocusError::msg("community metadata read failed"))?;
     let metadata = file
         .metadata()
@@ -438,18 +430,13 @@ pub fn validate_index_entry(entry: &CommunityIndexEntry) -> Result<()> {
     Ok(())
 }
 
-/// One search hit: which index it came from + the entry.
-#[derive(Debug, Clone)]
-pub struct SearchHit {
-    pub index_name: String,
-    pub index_url: String,
-    pub entry: CommunityIndexEntry,
-}
-
 /// Search all registered indexes for `query` (case-insensitive substring over
 /// id, name, description, publisher). Indexes that fail to fetch are skipped
 /// with a warning carried in `warnings`, never fatal.
-pub fn search_indexes(sources: &[IndexSource], query: &str) -> (Vec<SearchHit>, Vec<String>) {
+pub fn search_indexes(
+    sources: &[IndexSource],
+    query: &str,
+) -> (Vec<CommunityIndexEntry>, Vec<String>) {
     let q = query.to_ascii_lowercase();
     let mut hits = Vec::new();
     let mut warnings = Vec::new();
@@ -468,11 +455,7 @@ pub fn search_indexes(sources: &[IndexSource], query: &str) -> (Vec<SearchHit>, 
             )
             .to_ascii_lowercase();
             if q.is_empty() || haystack.contains(&q) {
-                hits.push(SearchHit {
-                    index_name: src.name.clone(),
-                    index_url: src.url.clone(),
-                    entry,
-                });
+                hits.push(entry);
             }
         }
     }
@@ -595,8 +578,6 @@ pub fn installed_manifests(home: &Path) -> Vec<(InstalledAdapter, CommunityAdapt
 pub struct InstallReport {
     pub id: String,
     pub version: String,
-    pub publisher: String,
-    pub signed_by: Option<String>,
     /// True when this replaced a previous install.
     pub updated: bool,
     /// Tools added by this install/update vs the previous one.
@@ -616,16 +597,6 @@ pub fn install_adapter(
     manifest: &CommunityAdapterManifest,
     trust_keys: &[RegistryTrustKey],
     approve_widen: bool,
-) -> Result<InstallReport> {
-    install_adapter_inner(home, manifest, trust_keys, approve_widen, None)
-}
-
-fn install_adapter_inner(
-    home: &Path,
-    manifest: &CommunityAdapterManifest,
-    trust_keys: &[RegistryTrustKey],
-    approve_widen: bool,
-    now: Option<String>,
 ) -> Result<InstallReport> {
     let id = manifest.entry.id.trim();
     if id.is_empty() {
@@ -691,7 +662,7 @@ fn install_adapter_inner(
         signed_by,
         digest: community_manifest_digest(manifest),
         tools: new_tools,
-        installed_at: now.unwrap_or_else(current_timestamp),
+        installed_at: current_timestamp(),
     };
     let updated = previous.is_some();
     if let Some(slot) = installed.iter_mut().find(|a| a.id == id) {
@@ -704,8 +675,6 @@ fn install_adapter_inner(
     Ok(InstallReport {
         id: id.to_string(),
         version: manifest.version.clone(),
-        publisher: manifest.publisher.clone(),
-        signed_by: manifest.entry.signed_by.clone(),
         updated,
         added_tools: added,
         removed_tools: removed,
@@ -773,10 +742,7 @@ mod tests {
     use std::io::Write;
 
     fn tmp_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("locus-marketplace-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::test_support::tmp_home("marketplace", name)
     }
 
     fn test_keypair() -> (SigningKey, RegistryTrustKey) {

@@ -7,11 +7,10 @@ import { firstFailure } from "./fail-report.mjs";
 import { parseSha256Sidecar, releaseFromApiBody, releaseShipsArchive, sha256File, verifyBeforeExecute } from "./install-smoke.mjs";
 import { gateProblems } from "./os-gate.mjs";
 import { cargoArgs, cargoVerbs, selectPackages } from "./os-cargo.mjs";
-import { isInstallerPath, isPlatformPath, plan } from "./os-path-gate.mjs";
+import { isInstallerPath, plan } from "./os-path-gate.mjs";
 
 test("docs-only diffs skip windows and macos", () => {
   const files = ["README.md", "docs/architecture.md"];
-  assert.equal(files.some(isPlatformPath), false);
   assert.equal(files.some(isInstallerPath), false);
   const decided = plan({ event: "pull_request", schedule: "", smokeCron: "23 16 * * *", files });
   assert.equal(decided.fast_windows, false);

@@ -413,14 +413,18 @@ pub struct PlannedBinding {
 impl PlannedBinding {
     /// Validate refs-only invariants before anything is written.
     pub fn validate(&self) -> Result<()> {
-        if self.alias.trim().is_empty() {
-            return Err(LocusError::msg("binding alias is empty"));
-        }
-        if self.provider.trim().is_empty() {
-            return Err(LocusError::msg("provider is empty"));
-        }
-        if self.account.trim().is_empty() {
-            return Err(LocusError::msg("account is empty"));
+        for (field, value) in [
+            ("alias", &self.alias),
+            ("provider", &self.provider),
+            ("account", &self.account),
+        ] {
+            if value.trim().is_empty() {
+                return Err(LocusError::msg(format!(
+                    "onboard binding has an empty {field}: every binding needs an alias, a provider \
+                     and an account, and nothing was written — answer all three in `locus onboard`, \
+                     or discard a saved plan with `locus onboard --reset`"
+                )));
+            }
         }
         // Rejects bare names, raw tokens, empty refs — same gate as bindings.
         CredentialRef::validate(&self.credential_ref).map_err(|e| {
@@ -473,9 +477,6 @@ pub mod steps {
     pub const CREDENTIALS: &str = "credentials";
     pub const SCOPES: &str = "scopes";
     pub const WORKSPACES: &str = "workspaces";
-    pub const VERIFY: &str = "verify";
-
-    pub const ALL: &[&str] = &[DETECT, TENANTS, CREDENTIALS, SCOPES, WORKSPACES, VERIFY];
 }
 
 /// Resumable wizard state. Stored at `$LOCUS_HOME/onboard-plan.json` (mode 0600).
@@ -507,25 +508,46 @@ impl OnboardPlan {
                 ..Default::default()
             });
         }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| LocusError::msg(format!("read onboard plan {}: {e}", path.display())))?;
-        serde_json::from_str(&text).map_err(|e| LocusError::msg(format!("parse onboard plan: {e}")))
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read onboard plan {} ({e}); check its permissions, or discard it with \
+                 `locus onboard --reset`",
+                path.display()
+            ))
+        })?;
+        serde_json::from_str(&text).map_err(|e| {
+            LocusError::msg(format!(
+                "onboard plan {} is not valid JSON ({e}); it was edited or truncated: discard \
+                 it with `locus onboard --reset` and run `locus onboard` again",
+                path.display()
+            ))
+        })
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| LocusError::msg(format!("serialize onboard plan: {e}")))?;
-        crate::fs_atomic::write_private(&path, text.as_bytes())
-            .map_err(|e| LocusError::msg(format!("write onboard plan: {e}")))?;
+        crate::fs_atomic::write_private(&path, text.as_bytes()).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot write onboard plan {} ({e}); check that `$LOCUS_HOME` is writable \
+                     (`locus doctor`), then retry",
+                path.display()
+            ))
+        })?;
         Ok(())
     }
 
     pub fn reset(home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| LocusError::msg(format!("remove onboard plan: {e}")))?;
+            std::fs::remove_file(&path).map_err(|e| {
+                LocusError::msg(format!(
+                    "cannot remove onboard plan {} ({e}); delete that file by hand, then \
+                         run `locus onboard`",
+                    path.display()
+                ))
+            })?;
         }
         Ok(())
     }
@@ -547,10 +569,17 @@ mod tests {
     use std::io::Write;
 
     fn tmp_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("locus-onboard-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::test_support::tmp_home("onboard", name)
+    }
+
+    #[test]
+    fn corrupt_plan_names_the_file_and_the_reset_command() {
+        let home = tmp_home("corrupt-plan");
+        let path = OnboardPlan::plan_path(&home);
+        std::fs::write(&path, "{").unwrap();
+        let err = OnboardPlan::load(&home).unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("`locus onboard --reset`"), "{err}");
     }
 
     #[test]
@@ -660,6 +689,24 @@ mod tests {
             ..base
         };
         assert!(env_ok.validate().is_ok());
+
+        // An empty required field names the field and both ways forward.
+        for field in ["alias", "provider", "account"] {
+            let mut p = ok.clone();
+            match field {
+                "alias" => p.alias = " ".into(),
+                "provider" => p.provider = String::new(),
+                _ => p.account = "\t".into(),
+            }
+            let err = p.validate().unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!("onboard binding has an empty {field}")),
+                "{err}"
+            );
+            assert!(err.contains("nothing was written"), "{err}");
+            assert!(err.contains("`locus onboard`"), "{err}");
+            assert!(err.contains("`locus onboard --reset`"), "{err}");
+        }
     }
 
     #[test]

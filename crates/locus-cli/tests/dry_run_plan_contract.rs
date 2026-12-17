@@ -578,7 +578,12 @@ fn capability_persist_plans_the_file_or_mirrors_refusals() {
 
     let out = locus(root, &["capability", "persist"], Some(&"b".repeat(64)));
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("refuses"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("refusing to overwrite the persisted control capability"),
+        "{err}"
+    );
+    assert!(err.contains("`locus capability unpersist`"), "{err}");
 }
 
 #[test]
