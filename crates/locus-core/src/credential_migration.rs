@@ -306,7 +306,7 @@ pub(crate) fn migrate_with_hooks(
     write_journal(&paths.journal, &journal, paths.journal.exists())?;
     hooks
         .hit(MigrationStage::AfterIntent, &paths.binding)
-        .map_err(|_| safe_error(alias, "migration interrupted; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration interrupted"))?;
 
     reconcile(store, journal, &paths, hooks, false)
 }
@@ -373,7 +373,7 @@ fn reconcile(
             (true, true, false, false) => {
                 hooks
                     .hit(MigrationStage::BeforeBackupRename, &paths.binding)
-                    .map_err(|_| safe_error(alias, "migration rename failed; retry safely"))?;
+                    .map_err(|_| safe_error(alias, "migration rename failed"))?;
                 authenticate_exact(
                     &paths.binding,
                     &journal.original_hash,
@@ -381,7 +381,7 @@ fn reconcile(
                     alias,
                 )?;
                 atomic_rename_noreplace(&paths.binding, &paths.backup)
-                    .map_err(|_| safe_error(alias, "migration rename failed; retry safely"))?;
+                    .map_err(|_| safe_error(alias, "migration rename failed"))?;
                 authenticate_exact(
                     &paths.backup,
                     &journal.original_hash,
@@ -390,7 +390,7 @@ fn reconcile(
                 )?;
                 hooks
                     .hit(MigrationStage::AfterBackupRename, &paths.binding)
-                    .map_err(|_| safe_error(alias, "migration interrupted; retry safely"))?;
+                    .map_err(|_| safe_error(alias, "migration interrupted"))?;
             }
             (false, false, true, true) => {}
             _ => return Err(concurrent_error(alias)),
@@ -402,10 +402,10 @@ fn reconcile(
             journal.installed_identity,
             alias,
         )
-        .map_err(|_| safe_error(alias, "migration staging is incomplete; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration staging is incomplete"))?;
         hooks
             .hit(MigrationStage::BeforeInstall, &paths.binding)
-            .map_err(|_| safe_error(alias, "migration install failed; retry safely"))?;
+            .map_err(|_| safe_error(alias, "migration install failed"))?;
         authenticate_exact(
             &paths.staged,
             &journal.target_hash,
@@ -422,22 +422,22 @@ fn reconcile(
         )?;
         hooks
             .hit(MigrationStage::AfterInstall, &paths.binding)
-            .map_err(|_| safe_error(alias, "migration interrupted; retry safely"))?;
+            .map_err(|_| safe_error(alias, "migration interrupted"))?;
     }
 
     authenticate_transaction(&journal, paths)?;
     hooks
         .hit(MigrationStage::BeforeParentSync, &paths.binding)
-        .map_err(|_| safe_error(alias, "migration durability pending; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration durability pending"))?;
     let installed = authenticate_transaction(&journal, paths)?;
     installed.file.sync_all()?;
     crate::fs_atomic::sync_dir(&paths.parent)
-        .map_err(|_| safe_error(alias, "migration durability pending; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration durability pending"))?;
 
     if journal.phase == JournalPhase::Intent {
         hooks
             .hit(MigrationStage::BeforeCommitted, &paths.binding)
-            .map_err(|_| safe_error(alias, "migration commit pending; retry safely"))?;
+            .map_err(|_| safe_error(alias, "migration commit pending"))?;
         authenticate_transaction(&journal, paths)?;
         journal.phase = JournalPhase::Committed;
         write_journal(&paths.journal, &journal, true)?;
@@ -459,7 +459,7 @@ fn reconcile(
 
     hooks
         .hit(MigrationStage::BeforeCompleted, &paths.binding)
-        .map_err(|_| safe_error(alias, "migration completion pending; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration completion pending"))?;
     authenticate_transaction(&journal, paths)?;
     journal.phase = JournalPhase::Completed;
     if write_journal(&paths.journal, &journal, true).is_err() {
@@ -620,8 +620,11 @@ fn open_lock(path: &Path, create: bool) -> std::io::Result<File> {
 }
 
 fn acquire_lock(file: File) -> Result<File> {
-    require_regular_single_link(&file)
-        .map_err(|_| LocusError::msg("credential migration lock is unsafe"))?;
+    require_regular_single_link(&file).map_err(|_| {
+        LocusError::msg(format!(
+            "credential migration lock is unsafe; {MIGRATION_FILE_FIX}"
+        ))
+    })?;
     file.lock()?;
     Ok(file)
 }
@@ -770,7 +773,9 @@ fn read_file_text(file: &File, alias: &str, message: &str) -> Result<String> {
 fn open_authenticated(path: &Path) -> Result<AuthenticatedFile> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_file() {
-        return Err(LocusError::msg("credential migration file is unsafe"));
+        return Err(LocusError::msg(format!(
+            "credential migration file is unsafe; {MIGRATION_FILE_FIX}"
+        )));
     }
     authenticate_handle(crate::fs_atomic::open_read_nofollow(path)?)
 }
@@ -804,7 +809,9 @@ fn authenticate_exact(
 fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() || metadata.nlink() != 1 {
-        return Err(LocusError::msg("credential migration file is unsafe"));
+        return Err(LocusError::msg(format!(
+            "credential migration file is unsafe; {MIGRATION_FILE_FIX}"
+        )));
     }
     Ok(FileIdentity {
         device: metadata.dev(),
@@ -891,14 +898,30 @@ fn atomic_rename_noreplace(_source: &Path, _target: &Path) -> std::io::Result<()
 
 fn ensure_direct_child(parent: &Path, path: &Path) -> Result<()> {
     if path.parent() != Some(parent) {
-        return Err(LocusError::msg("migration path escaped bindings directory"));
+        return Err(LocusError::msg(format!(
+            "migration path escaped the bindings directory; {MIGRATION_FILE_FIX}"
+        )));
     }
     Ok(())
 }
 
+/// `binding '<alias>' <what happened>` plus the exact next command. Never
+/// echoes credential locators or paths of secrets.
 fn safe_error(alias: &str, message: &str) -> LocusError {
-    LocusError::msg(format!("binding '{alias}' {message}"))
+    let fix = if message.contains("concurrent") {
+        format!("review it with `locus binding show {alias}`, then re-run `locus binding migrate-credential-refs {alias} --write` if it still needs migrating")
+    } else if ["malformed", "invalid", "unreadable"]
+        .iter()
+        .any(|w| message.contains(w))
+    {
+        format!("inspect it with `locus binding show {alias}` and fix or recreate it (`locus binding add {alias} --force`), then run `locus doctor`")
+    } else {
+        format!("nothing was lost: re-run `locus binding migrate-credential-refs {alias} --write` (repeating is safe); if it keeps failing, run `locus doctor`")
+    };
+    LocusError::msg(format!("binding '{alias}' {message}; {fix}"))
 }
+
+const MIGRATION_FILE_FIX: &str = "check that $LOCUS_HOME (default ~/.locus) is owned by you and holds no symlinks or hard links under bindings/, then run `locus doctor`";
 
 fn concurrent_error(alias: &str) -> LocusError {
     safe_error(
@@ -1285,5 +1308,38 @@ credential_ref = "env:{CONCURRENT_LOCATOR}"
             .to_string();
         assert!(error.contains("concurrent replacement was not overwritten"));
         assert!(!error.contains("exact target"));
+    }
+}
+
+#[cfg(test)]
+mod error_text_tests {
+    use super::*;
+
+    #[test]
+    fn migration_errors_name_the_exact_fix_command() {
+        let retry = safe_error("acme", "migration interrupted").to_string();
+        assert!(
+            retry.starts_with("binding 'acme' migration interrupted; "),
+            "{retry}"
+        );
+        assert!(
+            retry.contains("`locus binding migrate-credential-refs acme --write`"),
+            "{retry}"
+        );
+        assert!(!retry.contains("retry safely"), "{retry}");
+
+        let bad = safe_error("acme", "binding is malformed").to_string();
+        assert!(
+            bad.contains("`locus binding show acme`")
+                && bad.contains("`locus binding add acme --force`"),
+            "{bad}"
+        );
+
+        let race = concurrent_error("acme").to_string();
+        assert!(
+            race.contains("concurrent replacement was not overwritten"),
+            "{race}"
+        );
+        assert!(race.contains("`locus binding show acme`"), "{race}");
     }
 }
