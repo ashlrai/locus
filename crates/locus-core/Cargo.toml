@@ -40,6 +40,19 @@ url = "2.5"
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+# Native Windows authority transport (named pipes, token SIDs, process identity).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 proptest = { workspace = true }
