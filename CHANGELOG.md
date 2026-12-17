@@ -136,6 +136,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stray generated files at the repo root (`results.json`, `RESULT.md`,
   `eco-prune-20261124.md`). `/results.json`, the output of
   `eval/env-reachability/redteam.py`, is now git-ignored.
+- The `integrations/ashlr-hub/` compatibility copy, kept since the 0.5.1
+  ashlr-hub to Phantom rename. Its five files differed from
+  `integrations/phantom/` only in the hub's name and their own paths, and no
+  doc linked to them. Copy the drop-in from `integrations/phantom/` instead.
 
 ## [0.7.2] - 2026-12-14
 
