@@ -1198,7 +1198,26 @@ struct BindingAddArgs {
     force: bool,
 }
 
+/// Stack for the thread that runs the CLI. clap's derive builds every
+/// `Commands` variant inside one `augment_subcommands` frame (about 850 KB
+/// in debug builds), which overflows the 1 MB main-thread stack Windows gives
+/// a process (`STATUS_STACK_OVERFLOW`, 0xc00000fd, on `locus --help`).
+/// Running on a thread with an explicit stack makes the limit the same on
+/// every platform instead of depending on the OS default.
+const MAIN_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 fn main() {
+    let cli = std::thread::Builder::new()
+        .name("locus-main".into())
+        .stack_size(MAIN_THREAD_STACK_BYTES)
+        .spawn(cli_main)
+        .expect("failed to start the locus main thread");
+    if let Err(panic) = cli.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn cli_main() {
     if std::env::var_os("LOCUS_EXEC_TRACE").is_some() {
         let _ = EXEC_TRACE_ORIGIN.set(std::time::Instant::now());
     }
