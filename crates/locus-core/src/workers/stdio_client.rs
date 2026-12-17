@@ -636,7 +636,9 @@ while True:
              {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"wrong\":true}}\n\
              {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n",
         );
-        let result = client.request("ping", json!({})).unwrap();
+        let result = client
+            .request("ping", json!({}), Some(super::HANDSHAKE_TIMEOUT))
+            .unwrap();
         assert_eq!(result, json!({"ok": true}));
     }
 
@@ -645,7 +647,10 @@ while True:
         let (_g, client) = canned_server(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"nope\"}}\n",
         );
-        let err = client.request("ping", json!({})).unwrap_err().to_string();
+        let err = client
+            .request("ping", json!({}), Some(super::HANDSHAKE_TIMEOUT))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("upstream mcp error"), "{err}");
         assert!(err.contains("nope"), "{err}");
     }
@@ -659,7 +664,10 @@ while True:
             .unwrap();
         let mut guard = super::super::ProcessGuard::new(child);
         let client = McpStdioClient::from_child(guard.child_mut()).unwrap();
-        let err = client.request("ping", json!({})).unwrap_err().to_string();
+        let err = client
+            .request("ping", json!({}), Some(super::HANDSHAKE_TIMEOUT))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("EOF") || err.contains("write mcp"), "{err}");
     }
 
@@ -668,7 +676,9 @@ while True:
         let body = r#"{"jsonrpc":"2.0","id":1,"result":{"framed":1}}"#;
         let framed = format!("Content-Length: {}\r\n\r\n{body}", body.len());
         let (_g, client) = canned_server(&framed);
-        let result = client.request("ping", json!({})).unwrap();
+        let result = client
+            .request("ping", json!({}), Some(super::HANDSHAKE_TIMEOUT))
+            .unwrap();
         assert_eq!(result, json!({"framed": 1}));
     }
 
