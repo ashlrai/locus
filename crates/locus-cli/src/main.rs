@@ -1385,26 +1385,40 @@ fn error_text(e: &anyhow::Error) -> String {
     }
 }
 
-fn raw_error_hint(e: &anyhow::Error) -> Option<&'static str> {
+fn raw_error_hint(e: &anyhow::Error) -> Option<String> {
     use std::io::ErrorKind;
-    match e.downcast_ref::<locus_core::LocusError>()? {
+    let hint = match e.downcast_ref::<locus_core::LocusError>()? {
+        // A delegated-session variable makes Locus look only for that session;
+        // "no active pin" alone sends the operator to re-pin, which cannot help.
+        locus_core::LocusError::NotPinned => {
+            let id = std::env::var("LOCUS_SESSION_ID").ok()?;
+            let id = id.trim();
+            if id.is_empty() {
+                return None;
+            }
+            return Some(format!(
+                "LOCUS_SESSION_ID={id} is set in this shell, so Locus ignores your `locus enter` pin and looks \
+                 for that one session, which no longer exists (expired, or removed); run `unset LOCUS_SESSION_ID` to use your pin"
+            ));
+        }
         locus_core::LocusError::Io(io) => match io.kind() {
-            ErrorKind::NotFound => Some(
-                "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup",
-            ),
-            ErrorKind::PermissionDenied => Some(
-                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`",
-            ),
-            _ => None,
+            ErrorKind::NotFound => {
+                "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup"
+            }
+            ErrorKind::PermissionDenied => {
+                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`"
+            }
+            _ => return None,
         },
-        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => Some(
-            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`",
-        ),
-        locus_core::LocusError::Json(_) => Some(
-            "a JSON state file is unreadable; run `locus doctor` to find it",
-        ),
-        _ => None,
-    }
+        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => {
+            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`"
+        }
+        locus_core::LocusError::Json(_) => {
+            "a JSON state file is unreadable; run `locus doctor` to find it"
+        }
+        _ => return None,
+    };
+    Some(hint.to_string())
 }
 
 /// Machine-readable form of a top-level CLI error, matching the `ok` field the
@@ -5750,7 +5764,7 @@ fn cmd_mcp_revoke(grant_id: Option<String>, binding: Option<String>, all: bool) 
                 );
             }
             None => println!(
-                "{} unknown grant `{id}` (already revoked?)",
+                "{} unknown grant `{id}` (already revoked?); `locus mcp list` shows the live grant ids",
                 "warn".yellow()
             ),
         }
@@ -7847,7 +7861,7 @@ fn cmd_workspace(
     println!("{} wrote {}", "ok".green().bold(), written.path.display());
     for alias in &missing {
         eprintln!(
-            "{} binding '{alias}' does not exist yet; `locus enter {alias}` will fail until you add it: locus binding add {alias} --provider <provider> --account <label> --credential-ref phm:NAME",
+            "{} binding '{alias}' does not exist yet; `locus enter {alias}` will fail until you add it: locus binding add {alias} --tenant <tenant> --provider github --account <account> --credential-ref env:VAR",
             "warning:".yellow().bold(),
         );
     }

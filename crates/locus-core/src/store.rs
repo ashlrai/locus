@@ -809,7 +809,7 @@ impl Store {
             return Ok(false);
         }
         let raw =
-            fs::read_to_string(&path).map_err(|_| binding_unreadable_error(&binding.alias))?;
+            fs::read_to_string(&path).map_err(|e| binding_unreadable_error(&binding.alias, &e))?;
         let existing = parse_binding_safely(&raw, &binding.alias)?;
         Ok(existing.to_toml()? == binding.to_toml()?)
     }
@@ -845,7 +845,7 @@ impl Store {
             }
             Ok(_) if !replace => {
                 let existing = fs::read_to_string(&path)
-                    .map_err(|_| binding_unreadable_error(&binding.alias))?;
+                    .map_err(|e| binding_unreadable_error(&binding.alias, &e))?;
                 let existing = parse_binding_safely(&existing, &binding.alias)?;
                 if existing.to_toml()? == binding.to_toml()? {
                     return Ok((path, false));
@@ -889,7 +889,7 @@ impl Store {
                 return Ok(binding);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(binding_unreadable_error(alias_or_id)),
+            Err(e) => return Err(binding_unreadable_error(alias_or_id, &e)),
         }
         drop(bindings_lock);
         // Scan for id match
@@ -930,7 +930,7 @@ impl Store {
                 .and_then(|s| s.to_str())
                 .filter(|s| validate_name_component("alias", s).is_ok())
                 .unwrap_or("unknown");
-            let raw = fs::read_to_string(&path).map_err(|_| binding_unreadable_error(label))?;
+            let raw = fs::read_to_string(&path).map_err(|e| binding_unreadable_error(label, &e))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
             out.push(binding);
@@ -1735,8 +1735,11 @@ impl Store {
         if let Some(tail) = session_id.strip_prefix("ses_") {
             let ci = self.ci_session_path(tail);
             if ci.exists() {
-                let raw = fs::read_to_string(&ci)?;
-                let s: Session = serde_json::from_str(&raw)?;
+                // Same checks, and the same named-file errors, as every other
+                // session read; the id comparison below is the only difference.
+                let s = self
+                    .read_session_resolved(&ci, SessionBackingType::Ci)?
+                    .session;
                 if s.session_id == session_id {
                     return Ok(Some(ci));
                 }
@@ -2079,8 +2082,18 @@ impl Store {
         backing_type: SessionBackingType,
     ) -> Result<ResolvedSession> {
         let canonical = self.canonical_session_path(path)?;
-        let raw = fs::read_to_string(&canonical)?;
-        let session: Session = serde_json::from_str(&raw)?;
+        let fix = match backing_type {
+            SessionBackingType::Active => {
+                "clear it with `locus leave --force`, then `locus enter <alias>`"
+            }
+            _ => "delete it and start a new session with `locus run` or `locus ci run`",
+        };
+        let raw = fs::read_to_string(&canonical).map_err(|e| {
+            LocusError::damaged_state("session file", &canonical, Some(&e), None, fix)
+        })?;
+        let session: Session = serde_json::from_str(&raw).map_err(|e| {
+            LocusError::damaged_state("session file", &canonical, None, Some(&e), fix)
+        })?;
         session.verify_backing(backing_type, &canonical)?;
         Ok(ResolvedSession {
             session,
@@ -3406,8 +3419,15 @@ impl Store {
                  run `locus approve list` to see active approval ids"
             )));
         }
-        let raw = fs::read_to_string(&path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let fix = format!(
+            "inspect it with `cat {p}`, remove it with `rm {p}`, then re-run the tool call so a fresh approval is requested (`locus approve list`)",
+            p = path.display()
+        );
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            LocusError::damaged_state("approval record", &path, Some(&e), None, &fix)
+        })?;
+        serde_json::from_str(&raw)
+            .map_err(|e| LocusError::damaged_state("approval record", &path, None, Some(&e), &fix))
     }
 
     /// All approval records on disk (any status). Corrupt files are skipped.
@@ -3993,19 +4013,32 @@ pub struct CredentialRefMigration {
     pub recovered: bool,
 }
 
-fn binding_unreadable_error(label: &str) -> LocusError {
+fn binding_unreadable_error(label: &str, cause: &std::io::Error) -> LocusError {
     let safe = crate::recovery::alias_or_placeholder(label);
+    let reason = cause.kind().to_string();
     LocusError::msg(format!(
-        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` (fail closed) — \
-         check file permissions or diagnose with `locus doctor`"
+        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` ({reason}; fail closed) — \
+         restore access with `chmod 600 \"$LOCUS_HOME/bindings/{safe}.toml\"` (home defaults to ~/.locus), or diagnose with `locus doctor`"
     ))
 }
 
 fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
     let safe = crate::recovery::alias_or_placeholder(label);
     Binding::parse_toml(raw).map_err(|_| {
+        // Name the line for a syntax error, but never the toml error text: it
+        // quotes the offending source line, which may hold a credential ref.
+        let at = match raw.parse::<toml::Table>() {
+            Err(e) => match e.span() {
+                Some(span) => format!(
+                    "TOML syntax error on line {}",
+                    raw[..span.start.min(raw.len())].matches('\n').count() + 1
+                ),
+                None => "TOML syntax error".to_string(),
+            },
+            Ok(_) => "TOML is valid but its tables or fields are not a binding".to_string(),
+        };
         LocusError::msg(format!(
-            "binding '{label}' is malformed: TOML failed to parse and Locus fails closed rather than dropping scope rules — \
+            "binding '{label}' is malformed: {at}, and Locus fails closed rather than dropping scope rules — \
              run `locus doctor` to diagnose, fix `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with `locus binding add {safe} --force`"
         ))
     })

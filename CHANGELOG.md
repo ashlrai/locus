@@ -73,6 +73,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grant and points to `locus approve status <id>`. `--dry-run` no longer
   reports a refused seal key as an uninitialized home with `locus init` as the
   fix; it prints the key's own error.
+- Sixteen more errors name the file, the cause and the fix. A corrupt,
+  cut-off or unreadable pin file, approval record or engagement record names its
+  path, says whether it is cut off or not valid JSON (line and column only,
+  never its content) and gives the recovery, instead of `json: key must be a
+  string`. A malformed binding names the TOML line, or says the TOML is valid but
+  not a binding; an unreadable one gives the `chmod`. A bad `adapter trust add`
+  key says what a good key looks like. A stale `LOCUS_SESSION_ID` says to
+  `unset` it instead of only "no active pin". The `locus workspace` warning for
+  a missing binding gives a `binding add` command that works (`--tenant`,
+  `env:VAR`), and an unknown `mcp revoke` id points to `locus mcp list`.
 - `locus --help` now lists the `agent-contract` topic that other help text
   already points to, and `locus topic agent` names `integrations/phantom/`
   instead of the legacy `integrations/ashlr-hub/` copy. Every command and flag
