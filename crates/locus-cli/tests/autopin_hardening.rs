@@ -15,6 +15,9 @@
 //! - the README CLI inventory must name `locus autopin suggest
 //!   [--json] [--apply]` exactly once.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::text;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -98,14 +101,6 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         }
     }
     (home, repo, cap)
-}
-
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
 }
 
 fn json(o: &Output) -> serde_json::Value {

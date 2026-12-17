@@ -119,19 +119,19 @@ check_json() {
   # doctor / agent report may exit non-zero (WARN/protected) — still must emit valid JSON
   if ! printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
     echo "FAIL  $name — not JSON (exit=$code)"
-    echo "$out" | head -c 400
+    head -c 400 <<<"$out"
     fail=1
     return
   fi
   if ! printf '%s' "$out" | jq -e "$jq_expr" >/dev/null 2>&1; then
     echo "FAIL  $name — jq predicate failed: $jq_expr"
-    printf '%s\n' "$out" | jq -c . | head -c 800
+    head -c 800 <<<"$(jq -c . <<<"$out" 2>/dev/null || printf '%s' "$out")"
     echo
     fail=1
     return
   fi
   # Secret hygiene: refuse common token prefixes in JSON payload
-  if printf '%s' "$out" | grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-'; then
+  if grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-' <<< "$out"; then
     echo "FAIL  $name — possible secret material in output"
     fail=1
     return
@@ -213,7 +213,7 @@ if locus mcp mint --help >/dev/null 2>&1; then
     and (map(has("token")) | any | not)
     and (map(select(.grant_id == $g)) | first
          | .revoked == false and (.live_http_sessions | type == "number"))
-  ' >/dev/null 2>&1 && ! printf '%s' "$LIST_JSON" | grep -q 'lmt_'; then
+  ' >/dev/null 2>&1 && ! grep -q 'lmt_' <<< "$LIST_JSON"; then
     echo "ok    mcp list --json values-free roster"
   else
     echo "FAIL  mcp list --json roster contract"

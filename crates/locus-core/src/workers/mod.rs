@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use composite::{
-    idle_timeout_from_env, mcp_config_from_upstream, namespace_upstream_tool,
-    provider_from_tool_name, CompositeWorkerManager, ENV_WORKER_IDLE_SECS,
+    mcp_config_from_upstream, namespace_upstream_tool, provider_from_tool_name,
+    CompositeWorkerManager, ENV_WORKER_IDLE_SECS,
 };
 pub use mcp_stdio::{McpStdioBackend, McpStdioConfig};
 pub use process_guard::ProcessGuard;
@@ -114,8 +114,6 @@ pub struct WorkerToolResult {
 
 /// Backend that owns how tools are served for a provider.
 pub trait WorkerBackend: Send + Sync {
-    fn name(&self) -> &'static str;
-
     /// Ensure a slot is ready for the given provider binding.
     fn ensure(
         &self,
@@ -527,6 +525,14 @@ for line in sys.stdin:
         send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"mock","version":"0"}}})
     elif method=="tools/list":
         send({"jsonrpc":"2.0","id":mid,"result":{"tools":[{"name":"ping","description":"p","inputSchema":{"type":"object"}}]}})
+    elif method=="tools/call" and msg["params"]["name"]=="missing_result":
+        send({"jsonrpc":"2.0","id":mid})
+    elif method=="tools/call" and msg["params"]["name"]=="null_result":
+        send({"jsonrpc":"2.0","id":mid,"result":None})
+    elif method=="tools/call" and msg["params"]["name"]=="bad_flag":
+        send({"jsonrpc":"2.0","id":mid,"result":{"content":[],"isError":"true"}})
+    elif method=="tools/call" and msg["params"]["name"]=="lost_reply":
+        break
     elif method=="tools/call":
         send({"jsonrpc":"2.0","id":mid,"result":{"content":[{"type":"text","text":"pong"}],"isError":False}})
     else:
@@ -565,13 +571,38 @@ for line in sys.stdin:
         assert_eq!(slot.state, WorkerState::Running);
         assert!(slot.pid.is_some());
         let tools = backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .unwrap();
         assert!(tools.iter().any(|t| t.name == "ping"));
         let r = backend
             .call_tool(&slot, &binding, "ping", &serde_json::json!({}))
             .unwrap();
         assert!(r.ok);
+        backend.teardown(&slot).unwrap();
+    }
+
+    #[test]
+    fn mcp_stdio_unconfirmed_calls_report_failure_and_ask_to_check_provider_state() {
+        let Some(backend) = mock_mcp_backend() else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let (worker_home, work_dir) = worker_dirs(dir.path());
+        let session = sample_session(&worker_home.display().to_string());
+        let binding = sample_binding();
+        let pb = binding.provider("github").unwrap();
+        let slot = backend.ensure(&session, &binding, pb, &work_dir).unwrap();
+        for tool in ["missing_result", "null_result", "bad_flag", "lost_reply"] {
+            let response = backend
+                .call_tool(&slot, &binding, tool, &serde_json::json!({}))
+                .unwrap();
+            assert!(!response.ok, "{tool}");
+            assert_eq!(response.content["error"], "upstream_call_failed");
+            assert!(response.content["hint"]
+                .as_str()
+                .unwrap()
+                .contains("Check the provider's state"));
+        }
         backend.teardown(&slot).unwrap();
     }
 
@@ -594,7 +625,7 @@ for line in sys.stdin:
         assert_eq!(slot.key.provider, "github");
         for spelling in ["GitHub", "github"] {
             let tools = backend
-                .list_upstream_tools(&session.session_id, spelling)
+                .list_upstream_tools_for(&session.session_id, None, spelling)
                 .unwrap();
             assert!(tools.iter().any(|t| t.name == "ping"), "{spelling}");
         }
@@ -611,7 +642,7 @@ for line in sys.stdin:
         assert!(!after.ok);
         assert_eq!(after.content["error"], "mcp_stdio_not_connected");
         assert!(backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .is_err());
     }
 
@@ -630,15 +661,15 @@ for line in sys.stdin:
         let slot = backend.ensure(&session, &binding, pb, &work_dir).unwrap();
 
         assert!(backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .is_ok());
         // The only live client belongs to `session`/github: it must not be
         // offered to another session or under another provider name.
         assert!(backend
-            .list_upstream_tools(&other.session_id, "github")
+            .list_upstream_tools_for(&other.session_id, None, "github")
             .is_err());
         assert!(backend
-            .list_upstream_tools(&session.session_id, "supabase")
+            .list_upstream_tools_for(&session.session_id, None, "supabase")
             .is_err());
         assert!(backend
             .list_upstream_tools_for(&session.session_id, Some("beta"), "github")
@@ -665,7 +696,7 @@ for line in sys.stdin:
         assert!(err.contains("failed to spawn mcp_stdio worker"), "{err}");
         assert!(err.contains("/nonexistent/locus-test-mcp-server"), "{err}");
         assert!(backend
-            .list_upstream_tools(&session.session_id, "github")
+            .list_upstream_tools_for(&session.session_id, None, "github")
             .is_err());
 
         let empty = McpStdioBackend::new(McpStdioConfig {

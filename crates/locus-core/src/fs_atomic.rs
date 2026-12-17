@@ -10,8 +10,8 @@
 //! - the temp sits next to the target, so the rename stays on one filesystem
 //!   and is atomic; rename replaces a symlink planted at the target instead
 //!   of writing through it;
-//! - the file is fsynced before the rename, and the temp is removed on any
-//!   failure.
+//! - the file is fsynced before the rename (except [`write_private_unsynced`],
+//!   for advisory logs), and the temp is removed on any failure.
 //!
 //! Non-private files that keep the user's umask (workspace `.locus.toml`,
 //! README) use [`crate::stage_file_replace`] instead.
@@ -21,7 +21,8 @@ use std::io::{self, Write};
 use std::path::Path;
 
 /// Open `path` read-only without following a final symlink (`O_NOFOLLOW` on
-/// Unix; ELOOP surfaces as an error). Callers still `fstat` the handle when
+/// Unix, where ELOOP surfaces as an error; `FILE_FLAG_OPEN_REPARSE_POINT` on
+/// Windows). Callers still `fstat` the handle when
 /// they need to know it is a regular file.
 pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
@@ -30,6 +31,11 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<fs::File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
     }
     options.open(path)
 }
@@ -58,6 +64,26 @@ pub fn write_replacing(
     permissions: Option<&fs::Permissions>,
     default_mode: u32,
 ) -> io::Result<()> {
+    write_replacing_inner(target, bytes, permissions, default_mode, true)
+}
+
+/// [`write_private`] without the pre-rename fsync, for advisory logs whose
+/// loss on a crash is harmless (pin history). Every other property holds: the
+/// temp is `O_EXCL` + `O_NOFOLLOW` + `0600` and the rename is atomic, so a
+/// reader sees the old file or the new one, never a partial write. On macOS
+/// `sync_all` is a full-disk flush costing about 4 ms, so state that is not
+/// load-bearing for authority must not pay it on every pin or switch.
+pub fn write_private_unsynced(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_replacing_inner(target, bytes, None, 0o600, false)
+}
+
+fn write_replacing_inner(
+    target: &Path,
+    bytes: &[u8],
+    permissions: Option<&fs::Permissions>,
+    default_mode: u32,
+    sync: bool,
+) -> io::Result<()> {
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -79,13 +105,15 @@ pub fn write_replacing(
     }
     #[cfg(not(unix))]
     let _ = default_mode;
+    let mut file = options.open(&tmp)?;
     let result = (|| {
-        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
         if let Some(permissions) = permissions {
             file.set_permissions(permissions.clone())?;
         }
-        file.sync_all()?;
+        if sync {
+            file.sync_all()?;
+        }
         drop(file);
         fs::rename(&tmp, target)
     })();
@@ -140,6 +168,26 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_unsynced_keeps_private_atomic_replace_semantics() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"keep").unwrap();
+        let target = dir.path().join("log");
+        std::os::unix::fs::symlink(&outside, &target).unwrap();
+        write_private_unsynced(&target, b"new").unwrap();
+        // The symlink is replaced, not written through; no temp is left behind.
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(entries(dir.path()), ["log", "outside"]);
     }
 
     #[cfg(unix)]

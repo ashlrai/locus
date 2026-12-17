@@ -24,8 +24,7 @@ crates/locus-core/src/adapters/
   aws.rs
   resend.rs
   stripe.rs
-  anthropic.rs
-  openai.rs
+  model_api.rs    # one spec-driven impl backing AnthropicAdapter + OpenaiAdapter
   cli.rs          # native CLI routing helpers (not a provider adapter)
   model_api_tests.rs  # shared Anthropic/OpenAI freeze tests (cfg(test))
 ```

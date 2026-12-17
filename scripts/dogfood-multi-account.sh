@@ -44,8 +44,9 @@ scrub_secrets() {
 
 assert_no_secret_material() {
   local label="$1" body="$2"
-  if printf '%s' "$body" | grep -EEq \
-    'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|github_pat_|AKIA|secret_value|"credential_ref"|phm:|env:|test:'; then
+  if grep -EEq \
+    'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|github_pat_|AKIA|secret_value|"credential_ref"|phm:|env:|test:' \
+    <<< "$body"; then
     die "possible secret or credential locator material in ${label}"
   fi
 }

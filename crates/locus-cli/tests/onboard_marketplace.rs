@@ -143,6 +143,11 @@ fn onboard_detect_only_human_lists_candidates() {
     let (home, cwd) = init_store();
     let out = locus(home.path(), cwd.path(), &["onboard", "--detect-only"]);
     assert!(out.status.success(), "detect-only failed: {out:?}");
+    // Candidates or the "no ambient identity detected" line: never silence.
+    assert!(
+        !String::from_utf8(out.stdout).unwrap().trim().is_empty(),
+        "detect-only printed nothing"
+    );
 }
 
 #[test]

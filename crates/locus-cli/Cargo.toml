@@ -29,7 +29,6 @@ colored = { workspace = true }
 dirs = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
-tower = { workspace = true }
 tower-http = { workspace = true }
 chrono = { workspace = true }
 tempfile = { workspace = true }

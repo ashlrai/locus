@@ -67,7 +67,7 @@ pub(super) fn run(oneline: bool, json: bool) -> Result<()> {
                         "namespaces": session.all_aliases(),
                         "authority_verified": check.verified,
                         "expires_at": session.expires_at.to_rfc3339(),
-                        "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                        "expires_in_secs": session.expires_in_secs(),
                         "ok": ok,
                         "error": check.error,
                         "recovery": check.recovery,
