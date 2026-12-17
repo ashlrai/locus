@@ -11,7 +11,9 @@
 //! capabilities are read in-process and never printed.
 
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
