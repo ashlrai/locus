@@ -819,7 +819,44 @@ fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
     })
 }
 
-#[cfg(not(unix))]
+/// Windows equivalent of the Unix regular-file, single-link check. The opened
+/// handle must name a regular file that is not a reparse point and has exactly
+/// one hard link; volume serial and file index identify it for the later
+/// re-authentication. Any query failure refuses (fail closed).
+#[cfg(windows)]
+fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let unsafe_file = || {
+        LocusError::msg(format!(
+            "credential migration file is unsafe; {MIGRATION_FILE_FIX}"
+        ))
+    };
+    let metadata = file.metadata().map_err(|_| unsafe_file())?;
+    if !metadata.file_type().is_file()
+        || metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            != 0
+    {
+        return Err(unsafe_file());
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is owned by the open file and stays open for the call;
+    // info is a valid, writable out-parameter.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    if ok == 0 || info.nNumberOfLinks != 1 {
+        return Err(unsafe_file());
+    }
+    Ok(FileIdentity {
+        device: u64::from(info.dwVolumeSerialNumber),
+        inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn require_regular_single_link(_file: &File) -> Result<FileIdentity> {
     Err(LocusError::msg(
         "secure credential migration is unsupported on this platform",
