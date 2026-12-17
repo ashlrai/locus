@@ -131,7 +131,7 @@ let livemode = freeze_bool_arg(args, "livemode", Some(false))?;
 
 ## Register
 
-1. Add `mod myprovider;` and `pub use myprovider::MyProviderAdapter;` in `adapters/mod.rs`.
+1. Add `mod myprovider;` and `pub use myprovider::MyProviderAdapter;` in `crates/locus-core/src/adapters/mod.rs`.
 2. Add a match arm in `adapter_for()`:
 
 ```rust
@@ -144,9 +144,9 @@ pub fn adapter_for(provider: &str) -> Option<Box<dyn ProviderAdapter>> {
 }
 ```
 
-3. Add the id to `known_providers()` in `adapters/mod.rs`.
+3. Add the id to `known_providers()` in `crates/locus-core/src/adapters/mod.rs`.
 4. Update `adapters/manifest.toml` with tools, frozen selectors, and capabilities.
-5. Add freeze + happy-path unit tests (module-local or `adapters/mod.rs` tests).
+5. Add freeze + happy-path unit tests (module-local or `crates/locus-core/src/adapters/mod.rs` tests).
 
 Two drift tests fail if you miss a step: `known_providers_all_dispatch` (every `known_providers()` id dispatches through `adapter_for`) and `builtin_catalog_matches_dispatchable_providers` (`known_providers()` and `manifest.toml` list the same ids).
 

@@ -82,6 +82,17 @@ pub struct RegistryTrustKey {
     pub key: RegistryKeyMaterial,
 }
 
+/// Base64 failure without the decoder's `Invalid byte 45, offset 3`, which
+/// quotes a byte of the pasted key.
+fn b64_reason(e: &base64::DecodeError) -> &'static str {
+    match e {
+        base64::DecodeError::InvalidLength(_) | base64::DecodeError::InvalidLastSymbol(..) => {
+            "wrong length or padding"
+        }
+        _ => "unexpected character",
+    }
+}
+
 impl RegistryTrustKey {
     /// Construct an HMAC-SHA256 trust key (`secret_hex` = 64 hex chars).
     pub fn hmac_sha256(id: impl Into<String>, secret_hex: impl Into<String>) -> Self {
@@ -166,20 +177,21 @@ impl RegistryTrustKey {
             RegistryKeyMaterial::Ed25519Public { public_key_b64 } => {
                 let bytes = B64.decode(public_key_b64.trim()).map_err(|e| {
                     LocusError::msg(format!(
-                        "registry trust key `{}` ed25519 public base64: {e}",
-                        self.id
+                        "registry trust key `{}` is not valid base64 ({}) — pass the registry operator's 32-byte ed25519 public key as standard base64 (44 characters), e.g. `locus adapter trust add --id <id> --ed25519-pub <base64-key>`",
+                        self.id,
+                        b64_reason(&e)
                     ))
                 })?;
                 let arr = bytes.try_into().map_err(|bytes: Vec<u8>| {
                     LocusError::msg(format!(
-                        "registry trust key `{}` ed25519 public must be 32 bytes, got {}",
+                        "registry trust key `{}` decodes to {} bytes but an ed25519 public key is 32 — pass the registry operator's 32-byte ed25519 public key as standard base64 (44 characters), e.g. `locus adapter trust add --id <id> --ed25519-pub <base64-key>`",
                         self.id,
                         bytes.len()
                     ))
                 })?;
                 let key = VerifyingKey::from_bytes(&arr).map_err(|e| {
                     LocusError::msg(format!(
-                        "registry trust key `{}` invalid ed25519 public key: {e}",
+                        "registry trust key `{}` is not a valid ed25519 public key ({e}) — pass the registry operator's 32-byte ed25519 public key as standard base64 (44 characters), e.g. `locus adapter trust add --id <id> --ed25519-pub <base64-key>`",
                         self.id
                     ))
                 })?;

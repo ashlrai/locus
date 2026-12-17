@@ -141,13 +141,13 @@ Before any adapter runs, the gate also freezes `project_ref`, `team_id` and `acc
 ## Step-by-step: new adapter
 
 1. **Define scope fields** you will freeze (extend `Scope` in `binding.rs` if needed; keep serde defaults so old TOMLs still load).
-2. **Create** `adapters/myprovider.rs` with a unit struct implementing `ProviderAdapter`.
+2. **Create** `crates/locus-core/src/adapters/myprovider.rs` with a unit struct implementing `ProviderAdapter`.
 3. **Expose** at least:
    - `myprovider.scope` — identity dump of frozen knobs (no secrets)
    - optional health/whoami-style tools
 4. **Implement** `call` with freeze on every selector.
 5. **Register** in `adapter_for`, `known_providers()` (the `known_providers_all_dispatch` test keeps them in sync) and `mod myprovider`.
-6. **Tests** in `adapters/mod.rs` or the new module:
+6. **Tests** in `crates/locus-core/src/adapters/mod.rs` or the new module:
    - freeze rejects wrong selector
    - happy path returns frozen scope
    - a destructive tool is denied under `read_only = true` and blocked by a `require_approval` glob

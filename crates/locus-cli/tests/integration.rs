@@ -18,6 +18,8 @@ mod autopin_suggest;
 mod binding_add_idempotent;
 #[path = "coverage_home_isolation.rs"]
 mod coverage_home_isolation;
+#[path = "daily_shell_contracts.rs"]
+mod daily_shell_contracts;
 #[path = "dead_broker_hint.rs"]
 mod dead_broker_hint;
 #[path = "doc_facts.rs"]
@@ -40,6 +42,8 @@ mod dry_run_plan_contract;
 mod dry_run_review_matrix;
 #[path = "dry_run_snapshot_scope.rs"]
 mod dry_run_snapshot_scope;
+#[path = "engagement_lifecycle.rs"]
+mod engagement_lifecycle;
 #[path = "errmsg_actionable.rs"]
 mod errmsg_actionable;
 #[path = "exec_exit_codes.rs"]
@@ -120,6 +124,8 @@ mod registry_unsigned_consumer_guidance;
 mod registry_unsigned_manifest_faq;
 #[path = "regress_closed_issues.rs"]
 mod regress_closed_issues;
+#[path = "renew_lifecycle.rs"]
+mod renew_lifecycle;
 #[path = "sample_exec_quiet.rs"]
 mod sample_exec_quiet;
 #[path = "setup_client_shapes.rs"]
@@ -144,6 +150,8 @@ mod stdout_closed;
 mod switch_events_forensics;
 #[path = "upstream_completion_renew.rs"]
 mod upstream_completion_renew;
+#[path = "upstream_recipes.rs"]
+mod upstream_recipes;
 #[path = "verify_session_stream_contract.rs"]
 mod verify_session_stream_contract;
 #[path = "watch_heartbeat.rs"]

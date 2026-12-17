@@ -85,3 +85,88 @@ test -z "$(ls -A "$LOCUS_HOME")"
     assert_eq!(values[0]["reason"], "uninitialized");
     assert_eq!(values[0]["exec_ready"], false);
 }
+
+/// Every "not ready" reason past a valid pin names a fix, and the snapshot
+/// stays read-only (the sealed session is byte-identical afterwards).
+#[test]
+fn readiness_gaps_after_a_valid_pin() {
+    let values = observe(
+        r#"
+"$LOCUS_BIN" init --with-samples >/dev/null 2>&1
+eval "$("$LOCUS_BIN" hook bash)"
+# A selected session id that does not exist is never "unpinned".
+LOCUS_SESSION_ID=ses_not_a_real_session "$LOCUS_BIN" fleet-preflight
+mkdir "$HOME/bin"
+printf '#!/bin/sh\nexit 99\n' > "$HOME/bin/gh"
+chmod +x "$HOME/bin/gh"
+export PATH="$HOME/bin:$PATH"
+"$LOCUS_BIN" pin personal >/dev/null 2>&1
+cp "$LOCUS_HOME/sessions/active.json" "$HOME/before"
+"$LOCUS_BIN" fleet-preflight
+# gh absent from PATH: everything else is ready.
+env PATH="$HOME/no-such-dir" "$LOCUS_BIN" fleet-preflight
+cmp "$HOME/before" "$LOCUS_HOME/sessions/active.json"
+# Binding edited after the pin: runtime no longer matches the seal.
+sed 's/personal_ref_replace_me/personal_ref_edited/' "$LOCUS_HOME/bindings/personal.toml" > "$HOME/edited"
+cp "$LOCUS_HOME/bindings/personal.toml" "$HOME/original"
+mv "$HOME/edited" "$LOCUS_HOME/bindings/personal.toml"
+"$LOCUS_BIN" fleet-preflight
+mv "$HOME/original" "$LOCUS_HOME/bindings/personal.toml"
+# A binding with no gh-backed provider cannot satisfy the exec gate.
+"$LOCUS_BIN" leave --force >/dev/null 2>&1
+cat > "$LOCUS_HOME/bindings/nogh.toml" <<'TOML'
+[binding]
+id = "bnd_nogh"
+alias = "nogh"
+tenant = "personal"
+
+[binding.policy]
+default = "allow"
+max_ttl = "1h"
+
+[[binding.providers]]
+provider = "supabase"
+account = "personal"
+credential_ref = "env:LOCUS_SUPABASE_PERSONAL"
+scope = { project_ref = "nogh_ref", read_only = true }
+TOML
+"$LOCUS_BIN" pin nogh >/dev/null 2>&1
+cp "$LOCUS_HOME/sessions/active.json" "$HOME/before"
+"$LOCUS_BIN" fleet-preflight
+# Not the last command on purpose: bash would exec it in place of the shell
+# that supervises the pin's broker, and the pin would die with that shell.
+cmp "$HOME/before" "$LOCUS_HOME/sessions/active.json"
+"#,
+    );
+    let reasons: Vec<&str> = values
+        .iter()
+        .map(|v| v["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "session_invalid",
+            "ready",
+            "gh_missing",
+            "drift",
+            "github_missing"
+        ]
+    );
+    assert_eq!(values[2]["human_command"], "locus doctor");
+    assert_eq!(values[4]["human_command"], "locus doctor");
+    for value in &values {
+        assert_eq!(value["schema"], "locus.fleet_preflight.v1");
+        assert_eq!(value["exec_ready"], value["reason"] == "ready");
+        assert_eq!(value.as_object().unwrap().len(), 4);
+        if value["reason"] != "ready" {
+            let fix = value["human_command"].as_str().unwrap();
+            assert!(
+                fix.starts_with("locus ") || fix.starts_with("eval "),
+                "{fix}"
+            );
+        }
+    }
+    // Recovery for a stale/invalid selection re-pins the named binding.
+    let drift_fix = values[3]["human_command"].as_str().unwrap();
+    assert!(drift_fix.contains("personal"), "{drift_fix}");
+}
