@@ -18,6 +18,8 @@ mod autopin_suggest;
 mod binding_add_idempotent;
 #[path = "coverage_home_isolation.rs"]
 mod coverage_home_isolation;
+#[path = "daily_shell_contracts.rs"]
+mod daily_shell_contracts;
 #[path = "dead_broker_hint.rs"]
 mod dead_broker_hint;
 #[path = "doc_facts.rs"]
