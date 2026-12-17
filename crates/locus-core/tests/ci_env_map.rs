@@ -11,11 +11,13 @@
 //! in this binary is pure so they can run in parallel with it.
 
 use chrono::Duration;
+#[cfg(unix)]
+use locus_core::is_executable_file;
 use locus_core::seal::SealKey;
 use locus_core::session::{PinSource, Session};
 use locus_core::{
     build_ci_env_map, ci_secrets_allowed, find_executable_on_path, find_file_in_paths,
-    is_executable_file, is_runtime_env_key, Binding, BindingBody, Policy, ProviderBinding, Scope,
+    is_runtime_env_key, Binding, BindingBody, Policy, ProviderBinding, Scope,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
