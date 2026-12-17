@@ -454,11 +454,6 @@ impl HttpSessionMap {
         self.sessions.len()
     }
 
-    #[cfg(test)]
-    pub fn persist_dir(&self) -> Option<&Path> {
-        self.persist_dir.as_deref()
-    }
-
     /// Test helper: insert with an explicit last_seen (for TTL).
     #[cfg(test)]
     pub fn insert_for_test(&mut self, id: impl Into<String>, last_seen: SystemTime) {
@@ -925,7 +920,7 @@ mod tests {
     #[test]
     fn with_persist_dir_none_is_memory_only() {
         let mut map = HttpSessionMap::new(Duration::from_secs(60), 8).with_persist_dir(None);
-        assert!(map.persist_dir().is_none());
+        assert!(map.persist_dir.is_none());
         let id = map.mint().unwrap();
         map.clear_memory();
         assert!(!map.touch(&id));
