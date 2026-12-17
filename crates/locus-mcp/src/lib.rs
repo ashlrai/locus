@@ -3789,11 +3789,13 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
 /// the same answer an unknown provider tool gets. Value checks (blank or
 /// non-string `alias`, ...) stay in the tools so they can name the next step.
 fn check_control_args(name: &str, args: &Value) -> std::result::Result<(), Value> {
-    let tools = control_tools(true);
-    let Some(tool) = tools.iter().find(|t| t.name == name) else {
+    let Some(tool) = locus_core::control_tool(name, true) else {
         // A mistyped control name (`locus_whoam`) names the tool it was
         // probably meant to be, so the agent retries instead of listing.
-        let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+        let names: Vec<String> = control_tools(true)
+            .iter()
+            .map(|t| t.name.to_string())
+            .collect();
         let hint = locus_core::nearest_alias(name, &names)
             .map(|n| format!(" Did you mean `{n}`?"))
             .unwrap_or_default();

@@ -4,12 +4,11 @@
 //! exposes **safe read-only identity tools** that report the pinned scope
 //! and never call remote APIs with ambient credentials.
 
-mod anthropic;
 pub(crate) mod aws;
 mod cli;
 mod cloudflare;
 mod github;
-mod openai;
+mod model_api;
 mod resend;
 mod stripe;
 mod supabase;
@@ -24,13 +23,13 @@ use crate::policy::{evaluate, Decision, PolicyVerdict};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
-pub use anthropic::AnthropicAdapter;
 pub use aws::AwsAdapter;
 pub use cli::CliRoute;
 pub use cloudflare::CloudflareAdapter;
 pub use github::GithubAdapter;
-pub use openai::OpenaiAdapter;
+pub use model_api::{AnthropicAdapter, OpenaiAdapter};
 pub use resend::ResendAdapter;
 pub use stripe::StripeAdapter;
 pub use supabase::SupabaseAdapter;
@@ -641,6 +640,16 @@ fn selector_alias_spellings(provider: &str) -> SelectorAliasSpellings {
     const PROJECT_GENERIC: &[&str] = &["projectRef", "project_id", "projectId"];
     const TEAM_GENERIC: &[&str] = &["teamId"];
     const ACCOUNT_GENERIC: &[&str] = &["accountId"];
+    // The model-API providers freeze `account_id` as the organization id.
+    const MODEL_API_ACCOUNT: &[&str] = &[
+        "accountId",
+        "org",
+        "org_id",
+        "orgId",
+        "organization",
+        "organization_id",
+        "organizationId",
+    ];
     match provider.to_ascii_lowercase().as_str() {
         "aws" => SelectorAliasSpellings {
             project_ref: PROJECT_GENERIC,
@@ -664,30 +673,14 @@ fn selector_alias_spellings(provider: &str) -> SelectorAliasSpellings {
                 "workspaceId",
             ],
             team_id: TEAM_GENERIC,
-            account_id: &[
-                "accountId",
-                "org",
-                "org_id",
-                "orgId",
-                "organization",
-                "organization_id",
-                "organizationId",
-            ],
+            account_id: MODEL_API_ACCOUNT,
         },
         "openai" => SelectorAliasSpellings {
             // account_id freezes the OpenAI org id; project_ref freezes the
             // project id (per-tenant model-API spend isolation).
             project_ref: &["projectRef", "project", "project_id", "projectId"],
             team_id: TEAM_GENERIC,
-            account_id: &[
-                "accountId",
-                "org",
-                "org_id",
-                "orgId",
-                "organization",
-                "organization_id",
-                "organizationId",
-            ],
+            account_id: MODEL_API_ACCOUNT,
         },
         _ => SelectorAliasSpellings {
             project_ref: PROJECT_GENERIC,
@@ -1026,6 +1019,20 @@ pub fn control_tools(pinned: bool) -> Vec<AdapterTool> {
     tools
 }
 
+/// One tool from the control catalog, built once per process. `tools/call`
+/// validates a control tool's closed schema on every request; rebuilding all
+/// ~10 [`control_tools`] entries — each with a `json!` schema — was
+/// measurable per call. The catalog is pure data, so the memoized lookup is
+/// identical to re-scanning a fresh build.
+pub fn control_tool(tool_name: &str, pinned: bool) -> Option<&'static AdapterTool> {
+    static PINNED: OnceLock<Vec<AdapterTool>> = OnceLock::new();
+    static UNPINNED: OnceLock<Vec<AdapterTool>> = OnceLock::new();
+    let cell = if pinned { &PINNED } else { &UNPINNED };
+    cell.get_or_init(|| control_tools(pinned))
+        .iter()
+        .find(|t| t.name == tool_name)
+}
+
 /// Check `locus_*` control-tool arguments against the advertised closed
 /// schema: arguments must be a JSON object (absent or `null` counts as `{}`),
 /// every key must be a declared property, and declared string properties must
@@ -1033,8 +1040,7 @@ pub fn control_tools(pinned: bool) -> Vec<AdapterTool> {
 /// (`binding` for `alias`) is refused instead of silently ignored. Unknown
 /// tool names pass (the caller answers those).
 pub fn validate_control_args(tool_name: &str, args: &Value) -> Result<()> {
-    let tools = control_tools(true);
-    let Some(tool) = tools.iter().find(|t| t.name == tool_name) else {
+    let Some(tool) = control_tool(tool_name, true) else {
         return Ok(());
     };
     let declared = tool

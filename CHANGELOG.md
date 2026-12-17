@@ -130,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#1201](https://github.com/ashlrai/locus/pull/1201)). A support-links test
   covers the SUPPORT.md wording
   ([#1200](https://github.com/ashlrai/locus/pull/1200)).
+- Tests: three new `locus-core` contract suites. `config_contract.rs` holds the
+  `config.toml` behavior (zero budget caps mean unset, a corrupt file degrades
+  to defaults, autopin misconfiguration is reported with a note, env booleans
+  parse the documented tokens). `http_sessions_contract.rs` holds
+  `locus mcp list|revoke` to the session directories the MCP server writes, and
+  `recovery_contract.rs` holds the pin-recovery hint lines per `$SHELL`
+  ([#1327](https://github.com/ashlrai/locus/pull/1327)).
 
 ### Removed
 
