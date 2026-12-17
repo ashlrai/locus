@@ -23,6 +23,7 @@ use crate::policy::{evaluate, Decision, PolicyVerdict};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 pub use aws::AwsAdapter;
 pub use cli::CliRoute;
@@ -1018,6 +1019,20 @@ pub fn control_tools(pinned: bool) -> Vec<AdapterTool> {
     tools
 }
 
+/// One tool from the control catalog, built once per process. `tools/call`
+/// validates a control tool's closed schema on every request; rebuilding all
+/// ~10 [`control_tools`] entries — each with a `json!` schema — was
+/// measurable per call. The catalog is pure data, so the memoized lookup is
+/// identical to re-scanning a fresh build.
+pub fn control_tool(tool_name: &str, pinned: bool) -> Option<&'static AdapterTool> {
+    static PINNED: OnceLock<Vec<AdapterTool>> = OnceLock::new();
+    static UNPINNED: OnceLock<Vec<AdapterTool>> = OnceLock::new();
+    let cell = if pinned { &PINNED } else { &UNPINNED };
+    cell.get_or_init(|| control_tools(pinned))
+        .iter()
+        .find(|t| t.name == tool_name)
+}
+
 /// Check `locus_*` control-tool arguments against the advertised closed
 /// schema: arguments must be a JSON object (absent or `null` counts as `{}`),
 /// every key must be a declared property, and declared string properties must
@@ -1025,8 +1040,7 @@ pub fn control_tools(pinned: bool) -> Vec<AdapterTool> {
 /// (`binding` for `alias`) is refused instead of silently ignored. Unknown
 /// tool names pass (the caller answers those).
 pub fn validate_control_args(tool_name: &str, args: &Value) -> Result<()> {
-    let tools = control_tools(true);
-    let Some(tool) = tools.iter().find(|t| t.name == tool_name) else {
+    let Some(tool) = control_tool(tool_name, true) else {
         return Ok(());
     };
     let declared = tool
