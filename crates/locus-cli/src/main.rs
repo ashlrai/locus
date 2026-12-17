@@ -1198,7 +1198,26 @@ struct BindingAddArgs {
     force: bool,
 }
 
+/// Stack for the thread that runs the CLI. clap's derive builds every
+/// `Commands` variant inside one `augment_subcommands` frame (about 850 KB
+/// in debug builds), which overflows the 1 MB main-thread stack Windows gives
+/// a process (`STATUS_STACK_OVERFLOW`, 0xc00000fd, on `locus --help`).
+/// Running on a thread with an explicit stack makes the limit the same on
+/// every platform instead of depending on the OS default.
+const MAIN_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 fn main() {
+    let cli = std::thread::Builder::new()
+        .name("locus-main".into())
+        .stack_size(MAIN_THREAD_STACK_BYTES)
+        .spawn(cli_main)
+        .expect("failed to start the locus main thread");
+    if let Err(panic) = cli.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn cli_main() {
     if std::env::var_os("LOCUS_EXEC_TRACE").is_some() {
         let _ = EXEC_TRACE_ORIGIN.set(std::time::Instant::now());
     }
@@ -7405,7 +7424,24 @@ fn scope_prompts(provider: &str) -> &'static [(&'static str, bool)] {
 fn binding_target_exists(path: &std::path::Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Windows reports a path through a regular file as not found
+            // (ERROR_PATH_NOT_FOUND) where Unix reports NotADirectory. Treat an
+            // existing non-directory ancestor as an inspection failure on every OS.
+            let blocked_by_file = path
+                .ancestors()
+                .skip(1)
+                .find_map(|ancestor| match ancestor.symlink_metadata() {
+                    Ok(metadata) => Some(!metadata.is_dir()),
+                    Err(_) => None,
+                })
+                .unwrap_or(false);
+            if blocked_by_file {
+                Err(error).with_context(|| format!("cannot inspect {}", path.display()))
+            } else {
+                Ok(false)
+            }
+        }
         Err(error) => Err(error).with_context(|| format!("cannot inspect {}", path.display())),
     }
 }
