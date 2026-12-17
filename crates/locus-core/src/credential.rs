@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::process::{Command, Stdio};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -386,7 +386,7 @@ impl Drop for ReaderSlot {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn live_reader_count() -> usize {
     LIVE_READERS.load(std::sync::atomic::Ordering::SeqCst)
 }
