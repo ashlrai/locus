@@ -35,18 +35,6 @@ fs2 = "0.4"
 ureq = { workspace = true }
 url = "2.5"
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Pipes",
-    "Win32_System_Threading",
-] }
-
 # libc is only referenced from cfg(unix) code; declaring it unconditionally trips
 # cargo's unused-dependency lint (-D warnings) on Windows.
 [target.'cfg(unix)'.dependencies]

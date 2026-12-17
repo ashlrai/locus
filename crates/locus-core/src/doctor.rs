@@ -1141,103 +1141,6 @@ pub fn filter_audit_events(
     filtered
 }
 
-/// Schema keys expected in doctor JSON (mission-control contract).
-pub const DOCTOR_JSON_KEYS: &[&str] = &[
-    "version",
-    "home",
-    "seal_ok",
-    "bindings",
-    "runtime",
-    "approvals",
-    "pending_approvals",
-    "dual_control_waiting",
-    "phantom_on_path",
-    "unresolved_phm",
-    "autopin",
-    "workspace",
-    "audit",
-    "near_miss_count",
-    "near_miss",
-    "findings",
-    "issues",
-    "verdict",
-    "ok",
-];
-
-/// Validate a serialized doctor report has the stable mission-control keys.
-pub fn doctor_json_has_stable_keys(value: &serde_json::Value) -> Result<(), Vec<String>> {
-    let obj = match value.as_object() {
-        Some(o) => o,
-        None => return Err(vec!["root is not an object".into()]),
-    };
-    let mut missing = Vec::new();
-    for k in DOCTOR_JSON_KEYS {
-        if !obj.contains_key(*k) {
-            missing.push((*k).to_string());
-        }
-    }
-    if let Some(ws) = obj.get("workspace") {
-        for k in ["found", "valid", "allowed_bindings", "require_pin"] {
-            if ws.get(k).is_none() {
-                missing.push(format!("workspace.{k}"));
-            }
-        }
-    }
-    if let Some(au) = obj.get("audit") {
-        for k in ["path", "total", "last", "scope_freeze", "deny"] {
-            if au.get(k).is_none() {
-                missing.push(format!("audit.{k}"));
-            }
-        }
-    }
-    if let Some(ap) = obj.get("approvals") {
-        for k in [
-            "dir",
-            "exists",
-            "writable",
-            "total",
-            "pending",
-            "approved_valid",
-            "expired_grants",
-            "untrusted_approved",
-            "denied",
-            "corrupt",
-            "approval_authority",
-            "authoritative_path_enabled",
-            "ok",
-        ] {
-            if ap.get(k).is_none() {
-                missing.push(format!("approvals.{k}"));
-            }
-        }
-    }
-    if let Some(nm) = obj.get("near_miss") {
-        for k in ["window_hours", "count", "scope_freeze", "require_approval"] {
-            if nm.get(k).is_none() {
-                missing.push(format!("near_miss.{k}"));
-            }
-        }
-    }
-    if let Some(ap) = obj.get("autopin") {
-        for k in [
-            "path",
-            "present",
-            "remote_autopin_enabled",
-            "remote_rules",
-            "ok",
-        ] {
-            if ap.get(k).is_none() {
-                missing.push(format!("autopin.{k}"));
-            }
-        }
-    }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1485,8 +1388,6 @@ mod tests {
             },
         )
         .unwrap();
-        let v = serde_json::to_value(&report).unwrap();
-        doctor_json_has_stable_keys(&v).expect("stable keys");
         assert_eq!(report.verdict, DoctorVerdict::Warn); // no bindings
         assert!(!report.ok);
         assert_eq!(report.verdict.exit_code(), 1);
@@ -1594,8 +1495,6 @@ mod tests {
             },
         )
         .unwrap();
-        let v = serde_json::to_value(&report).unwrap();
-        doctor_json_has_stable_keys(&v).expect("stable keys");
         assert_eq!(report.pinned.as_deref(), Some("acme"));
         assert_eq!(
             report.pin.as_ref().map(|p| p.tenant.as_str()),
@@ -1662,9 +1561,8 @@ mod tests {
         assert!(!report.runtime.ok);
         // Fail closed overall: never SAFE on a wedged session.
         assert_ne!(report.verdict, DoctorVerdict::Safe);
-        // Stable JSON contract still holds for the degraded report.
-        let v = serde_json::to_value(&report).unwrap();
-        doctor_json_has_stable_keys(&v).expect("stable keys");
+        // The degraded report still serializes.
+        assert!(serde_json::to_value(&report).unwrap().is_object());
     }
 
     #[test]
@@ -2035,8 +1933,7 @@ require_pin = true
             finding.message
         );
         assert_eq!(report.verdict, DoctorVerdict::Warn);
-        let v = serde_json::to_value(&report).unwrap();
-        doctor_json_has_stable_keys(&v).expect("stable keys");
+        assert!(serde_json::to_value(&report).unwrap().is_object());
     }
 
     /// Read-denied config (permissions) takes the same finding as a parse

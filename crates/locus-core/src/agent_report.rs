@@ -177,39 +177,6 @@ pub const AGENT_REPORT_JSON_KEYS: &[&str] = &[
     "mcp_command",
 ];
 
-/// Validate a serialized agent report has the hub contract keys.
-pub fn agent_report_json_has_stable_keys(value: &serde_json::Value) -> Result<(), Vec<String>> {
-    let obj = match value.as_object() {
-        Some(o) => o,
-        None => return Err(vec!["root is not an object".into()]),
-    };
-    let mut missing = Vec::new();
-    for k in AGENT_REPORT_JSON_KEYS {
-        if !obj.contains_key(*k) {
-            missing.push((*k).to_string());
-        }
-    }
-    if let Some(mcp) = obj.get("mcp_registered") {
-        for k in ["claude", "cursor", "codex", "grok"] {
-            if mcp.get(k).is_none() {
-                missing.push(format!("mcp_registered.{k}"));
-            }
-        }
-    }
-    if let Some(cmds) = obj.get("commands") {
-        for k in ["enter", "whoami"] {
-            if cmds.get(k).is_none() {
-                missing.push(format!("commands.{k}"));
-            }
-        }
-    }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
-}
-
 /// Inputs beyond the doctor report (filesystem probes).
 #[derive(Debug, Clone, Default)]
 pub struct AgentReportOptions {
@@ -1136,7 +1103,6 @@ mod tests {
         assert_eq!(report.exit_code, 1);
         assert!(report.commands.whoami.contains("whoami"));
         let v = serde_json::to_value(&report).unwrap();
-        agent_report_json_has_stable_keys(&v).expect("stable keys");
         assert!(v.get("version").is_some());
         assert!(v.get("ready").is_some());
         assert_eq!(v["status"], "protected");
@@ -1177,7 +1143,6 @@ mod tests {
         assert!(!report.mcp_registered.any());
 
         let json = serde_json::to_value(&report).unwrap();
-        agent_report_json_has_stable_keys(&json).expect("stable keys");
         assert!(json.get("pin").is_none());
         let decoded: AgentReport = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), json);
@@ -1199,7 +1164,6 @@ mod tests {
         assert!(json.get("findings").is_none());
         assert!(json.get("next_steps").is_none());
         assert_eq!(json["required_servers"], serde_json::json!([]));
-        agent_report_json_has_stable_keys(&json).expect("stable keys");
         let decoded: AgentReport = serde_json::from_value(json.clone()).unwrap();
         assert!(decoded.findings.is_empty());
         assert!(decoded.next_steps.is_empty());

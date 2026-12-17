@@ -15,6 +15,10 @@ fn prints_one_json_line_and_creates_nothing() {
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert_eq!(stdout.trim().lines().count(), 1);
+    assert!(
+        stdout.starts_with(r#"{"schema":"locus.ashlr.handshake.v1","#),
+        "schema must be the first JSON key: {stdout}"
+    );
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(v["schema"], "locus.ashlr.handshake.v1");
     assert_eq!(v["kind"], "ashlr.handshake");

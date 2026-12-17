@@ -159,19 +159,11 @@ impl CompositeWorkerManager {
         m
     }
 
-    pub fn idle_timeout(&self) -> Option<Duration> {
-        self.idle_timeout
-    }
-
     /// Enable multi-session mode (multi-tenant server): `ensure*` keeps other
     /// sessions' workers alive instead of focus-tearing them down. Set once at
     /// startup, before the manager serves requests.
     pub fn set_multi_session(&mut self, multi: bool) {
         self.multi_session = multi;
-    }
-
-    pub fn multi_session(&self) -> bool {
-        self.multi_session
     }
 
     /// Single-tenant pin switch: drop workers from other sessions. No-op in

@@ -33,13 +33,13 @@ impl SealKey {
     }
 
     pub fn from_hex(s: &str) -> Result<Self> {
-        let bytes = hex::decode(s.trim()).map_err(|e| LocusError::msg(e.to_string()))?;
-        if bytes.len() != 32 {
-            return Err(LocusError::msg("seal key must be 32 bytes (64 hex chars)"));
-        }
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&bytes);
-        Ok(Self(arr))
+        // One fixed message for every malformed input: `hex`'s own error
+        // quotes the offending character, which would echo key material.
+        hex::decode(s.trim())
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters)"))
     }
 
     pub fn to_hex(&self) -> String {
@@ -152,7 +152,8 @@ mod tests {
             &"00".repeat(33),
             &"zz".repeat(32),
         ] {
-            assert!(SealKey::from_hex(input).is_err());
+            let err = SealKey::from_hex(input).err().unwrap().to_string();
+            assert_eq!(err, "seal key must be 32 bytes (64 hex characters)");
         }
         let hex = "ab".repeat(32);
         assert_eq!(

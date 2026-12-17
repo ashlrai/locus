@@ -41,7 +41,10 @@ impl EngagementMeta {
     }
 
     pub fn mark_closed(&mut self, archive_path: Option<String>) {
-        self.closed_at = Some(Utc::now().to_rfc3339());
+        // Closing twice must not move the original close time (audit trail).
+        if self.closed_at.is_none() {
+            self.closed_at = Some(Utc::now().to_rfc3339());
+        }
         self.status = "closed".into();
         if archive_path.is_some() {
             self.archive_path = archive_path;
@@ -195,8 +198,16 @@ pub fn read_meta(dir: &Path, alias: &str) -> Result<Option<EngagementMeta>> {
         return Ok(None);
     }
     crate::store::ensure_under_dir_labeled(dir, &path, "engagements")?;
-    let raw = fs::read_to_string(&path)?;
-    Ok(Some(serde_json::from_str(&raw)?))
+    let fix = format!(
+        "move it aside with `mv {p} {p}.bad`, then rerun `locus engagement init {alias} --tenant <tenant> --force` to write a fresh one",
+        p = path.display()
+    );
+    let raw = fs::read_to_string(&path).map_err(|e| {
+        crate::LocusError::damaged_state("engagement record", &path, Some(&e), None, &fix)
+    })?;
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        crate::LocusError::damaged_state("engagement record", &path, None, Some(&e), &fix)
+    })
 }
 
 /// Default offboard checklist (manual provider steps — Locus does not delete vault secrets).
@@ -245,6 +256,17 @@ mod tests {
     #[test]
     fn cred_suffix_normalizes_hyphen() {
         assert_eq!(cred_suffix("acme-ro"), "ACME_RO");
+    }
+
+    #[test]
+    fn mark_closed_twice_keeps_first_close_time_and_archive() {
+        let mut m = EngagementMeta::open("a", "t");
+        m.mark_closed(Some("/x/a.jsonl".into()));
+        let first = m.closed_at.clone();
+        m.mark_closed(None);
+        assert_eq!(m.closed_at, first);
+        assert_eq!(m.archive_path.as_deref(), Some("/x/a.jsonl"));
+        assert_eq!(m.status, "closed");
     }
 
     #[test]
