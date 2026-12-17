@@ -2059,11 +2059,12 @@ fn agent_contract_topic(json: bool) -> Result<()> {
     );
     println!("read-only commands accept it and change nothing; exec, run, ci run, mcp,");
     println!("serve and dashboard do not take it: they fail as before the flag existed");
-    println!("(exec: exit 1, its own argument check; the others: clap usage error, exit 2).");
+    println!("(exec, run and ci run: exit 1 when placed where the child command begins;");
+    println!("other placements and mcp/serve/dashboard: clap usage error, exit 2).");
     println!();
     println!("Non-interactive: prompts only when stdin is a terminal, --json is off,");
     println!(
-        "and {} is unset. Otherwise missing input fails closed.",
+        "and {} is unset, empty or 0. Otherwise missing input fails closed.",
         dry_run::NON_INTERACTIVE_ENV
     );
     println!("Machine form: locus topic agent-contract --json   Docs: docs/agent-contract.md");
@@ -2104,14 +2105,15 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
         ),
         (
             "serve",
-            "HTTP server for the local identity dashboard + JSON API.\n\
-             Binds 127.0.0.1 only. Blocks until Ctrl-C.\n\n\
+            "HTTP server for the local identity dashboard + JSON API, or a grant-scoped\n\
+             swarm MCP broker (`--swarm`). Binds 127.0.0.1 only. Blocks until Ctrl-C.\n\n\
              Commands:\n\
                locus serve [--port 8750] [--token …] [--open]\n\
+               locus serve --swarm <graph.json> [--port 8750] [--mcp-bin PATH]\n\
                locus dashboard   # serve + open browser (use --no-open to skip)\n\n\
              Health probe:\n\
                curl -s http://127.0.0.1:8750/api/health\n\n\
-             See also: locus topic dashboard",
+             See also: locus topic dashboard · docs/swarm-broker.md",
         ),
         (
             "goal",
@@ -2167,13 +2169,19 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
             "mcp",
             "locus-mcp multiplexor — tools hard-scoped to the active pin.\n\n\
              Stdio (default for Claude Code / Cursor):\n\
-               locus mcp --supervised   # pinned provider tools (needs pin + control capability)\n\
-               locus mcp                # control tools only\n\
+               locus mcp --supervised        # pinned provider tools (needs pin + control capability)\n\
+               locus mcp --route <provider>  # supervised, only selected pinned upstreams\n\
+               locus mcp                     # control tools only\n\
                locus-mcp\n\
                locus setup --client claude|cursor|codex|grok|gemini|generic\n\
                locus agent setup --apply\n\n\
+             Multi-tenant HTTP grants:\n\
+               locus mcp mint --binding <alias> [--ttl 1h] [--label …]\n\
+               locus mcp list\n\
+               locus mcp revoke <grant_id>   # or --binding <alias> | --all\n\n\
              HTTP (CI / remote agents, loopback by default):\n\
                LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742\n\
+               LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742 --multi-tenant\n\
                LOCUS_MCP_HTTP=1 LOCUS_MCP_HTTP_TOKEN=… locus-mcp\n\
                GET /health · GET /mcp (capabilities) · POST /mcp (JSON-RPC)\n\n\
              Upstream recipes (per-provider MCP children):\n\
@@ -2210,7 +2218,11 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
                locus adapter trust list [--json]\n\
                locus adapter trust add --id root --ed25519-pub <b64> [--json]\n\
                locus adapter registry export [--out FILE] [--sign --key <keyfile>] [--key-id ID]\n\
-               locus adapter verify-manifest <file> [--allow-unsigned] [--json]\n\n\
+               locus adapter verify-manifest <file> [--allow-unsigned] [--json]\n\
+               locus adapter search <query> [--json]\n\
+               locus adapter install <name> [--yes] [--json]\n\
+               locus adapter uninstall <name> [--yes] [--json]\n\
+               locus adapter registry index add|list|remove\n\n\
              Catalog source: adapters/manifest.toml (embedded).\n\
              Schema:         schema/adapter-manifest.schema.json\n\
              Trust store:    $LOCUS_HOME/trust/adapter-keys.toml (mode 0600)\n\n\
@@ -2230,7 +2242,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
              `verify-manifest` is fail closed: trusted signature required (unless\n\
              --allow-unsigned) AND this binary's adapter set must match exactly.\n\
              Not a plugin loader — in-tree ProviderAdapter registration is still manual.\n\
-             Docs: docs/adapter-sdk.md · docs/registry-trust.md · sibling: locus upstream (recipes)",
+             Docs: docs/adapter-sdk.md · docs/adapters.md · docs/registry-trust.md · sibling: locus upstream (recipes)",
         ),
         (
             "http",

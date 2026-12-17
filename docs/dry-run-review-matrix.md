@@ -40,8 +40,9 @@ rendering; `locus exec --help` then lists only
 
 ```text
 Options:
-      --json  Emit machine-readable JSON where applicable (versioned: `schema` key)
-  -h, --help  Print help
+      --json   Emit machine-readable JSON where applicable (versioned: `schema` key)
+      --debug  Include the full error chain and stack backtrace on failure
+  -h, --help   Print help
 ```
 
 ahead of its own options. The same tree drives clap's `help` subcommand, so
