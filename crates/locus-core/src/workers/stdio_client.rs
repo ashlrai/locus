@@ -596,7 +596,7 @@ while True:
         let client = client.with_handshake_timeout(Duration::from_millis(300));
         let started = Instant::now();
         let err = client.handshake().unwrap_err().to_string();
-        assert!(err.contains("timeout"), "{err}");
+        assert!(err.contains("did not reply"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
