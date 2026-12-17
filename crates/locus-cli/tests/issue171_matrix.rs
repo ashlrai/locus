@@ -118,14 +118,20 @@ fn adapter_install() {
 }
 
 #[cfg(unix)]
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
+#[cfg(unix)]
 #[test]
 fn onboard_preview_never_runs_gh() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = fixture();
     let bin = tempfile::tempdir().unwrap();
     let gh = bin.path().join("gh");
-    std::fs::write(&gh, "#!/bin/sh\nprintf called > \"$HOME/gh-was-called\"\n").unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::write_executable_script(
+        &gh,
+        "#!/bin/sh\nprintf called > \"$HOME/gh-was-called\"\n",
+        0o700,
+    );
     // Positive control: the fake probe really writes under the fixture HOME.
     let marker = temp.path().join("user/gh-was-called");
     let status = std::process::Command::new(&gh)

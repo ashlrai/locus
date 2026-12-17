@@ -1,6 +1,10 @@
 //! Exercise the copyable procedure with deterministic LLVM-style runtime writes.
 use std::process::Command;
 
+#[cfg(unix)]
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 #[test]
 fn procedure_routes_profiles_outside_state_and_still_rejects_mutations() {
     let doc = include_str!("../../../docs/dry-run-verification.md");
@@ -17,10 +21,8 @@ fn procedure_routes_profiles_outside_state_and_still_rejects_mutations() {
     // depend on CI instrumentation. A missing override writes into the cwd.
     // Exec preserves the shell supervisor, exercising Bash subshell lifetime
     // and the documented retirement barrier with the real authority broker.
-    std::fs::write(
-        &wrapper,
-        format!(
-            r#"#!/usr/bin/env python3
+    let wrapper_source = format!(
+        r#"#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
 profile = os.environ.get('LLVM_PROFILE_FILE', 'default.profraw')
@@ -34,15 +36,12 @@ if False and '--dry-run' in sys.argv:
     Path('unexpected-state').write_text('preview mutation')
 os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
 "#,
-            binary = env!("CARGO_BIN_EXE_locus"),
-        ),
-    )
-    .unwrap();
+        binary = env!("CARGO_BIN_EXE_locus"),
+    );
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    common::write_executable_script(&wrapper, &wrapper_source, 0o700);
+    #[cfg(not(unix))]
+    std::fs::write(&wrapper, &wrapper_source).unwrap();
     for kind in ["absent", "absolute", "relative", "empty", "mutation"] {
         let mut command = Command::new("bash");
         command
@@ -64,8 +63,11 @@ os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
                 command.env("LLVM_PROFILE_FILE", "");
             }
             "mutation" => {
-                let source = std::fs::read_to_string(&wrapper).unwrap();
-                std::fs::write(&wrapper, source.replace("if False", "if True")).unwrap();
+                let mutated = wrapper_source.replace("if False", "if True");
+                #[cfg(unix)]
+                common::write_executable_script(&wrapper, &mutated, 0o700);
+                #[cfg(not(unix))]
+                std::fs::write(&wrapper, mutated).unwrap();
             }
             _ => {}
         }

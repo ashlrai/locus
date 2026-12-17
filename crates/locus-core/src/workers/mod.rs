@@ -232,6 +232,12 @@ mod tests {
 
     #[test]
     fn mcp_stdio_builds_command_without_spawn() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "mcp_stdio_builds_command_without_spawn",
+        ) {
+            return;
+        }
         let dir = tempdir().unwrap();
         let worker_home = dir.path().join("worker");
         std::fs::create_dir_all(&worker_home).unwrap();
@@ -282,7 +288,6 @@ mod tests {
         assert!(!slot_json.contains("GH_ACME"));
         assert!(!slot_json.contains("credential_ref"));
         backend.teardown(&slot).unwrap();
-        std::env::remove_var("MCP_UNLISTED_SECRET_CANARY");
     }
 
     #[test]

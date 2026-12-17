@@ -242,7 +242,6 @@ mod tests {
     use crate::session::{PinSource, Session};
     use chrono::Duration;
     use std::path::Path;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
 
     const WORKER_HOME: &str = "/tmp/locus-gh-adapter-test";
     const GH_TOKEN_KEYS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"];
@@ -286,36 +285,6 @@ mod tests {
             WORKER_HOME.into(),
             &key,
         )
-    }
-
-    /// Serializes env-mutating tests in this module. Other suites never touch
-    /// the `GH_*` names, so a module-local lock is sufficient.
-    fn env_lock() -> MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Save/restore guard for process env mutated by a test — real `GH_*`
-    /// variables may exist on a developer machine and must survive the run.
-    struct EnvGuard(Vec<(&'static str, Option<String>)>);
-
-    impl EnvGuard {
-        fn capture(keys: &[&'static str]) -> Self {
-            Self(keys.iter().map(|k| (*k, std::env::var(k).ok())).collect())
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.0 {
-                match v {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
     }
 
     // ── parse_repo_ref ────────────────────────────────────────────────
@@ -629,13 +598,12 @@ mod tests {
 
     #[test]
     fn isolated_env_scrubs_ambient_github_identity() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&[
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GITHUB_PERSONAL_ACCESS_TOKEN",
-            "GH_CONFIG_DIR",
-        ]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "isolated_env_scrubs_ambient_github_identity",
+        ) {
+            return;
+        }
         std::env::set_var("GH_TOKEN", "gho_ambient_canary");
         std::env::set_var("GITHUB_TOKEN", "ghp_ambient_canary");
         std::env::set_var("GITHUB_PERSONAL_ACCESS_TOKEN", "pat_ambient_canary");
@@ -683,13 +651,12 @@ mod tests {
 
     #[test]
     fn isolated_env_injects_resolved_secret_under_gh_env_names() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&[
-            "LOCUS_GH_ADAPTER_CRED",
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GITHUB_PERSONAL_ACCESS_TOKEN",
-        ]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "isolated_env_injects_resolved_secret_under_gh_env_names",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_GH_ADAPTER_CRED", "gho_locus_adapter_test_secret");
 
         let p = github_provider("env:LOCUS_GH_ADAPTER_CRED", &["acme-corp"], &[]);
@@ -720,8 +687,12 @@ mod tests {
 
     #[test]
     fn isolated_env_unset_env_ref_reports_unavailable() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&["LOCUS_GH_ADAPTER_MISSING"]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "isolated_env_unset_env_ref_reports_unavailable",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_GH_ADAPTER_MISSING");
 
         let p = github_provider("env:LOCUS_GH_ADAPTER_MISSING", &[], &[]);
@@ -777,8 +748,12 @@ mod tests {
 
     #[test]
     fn provider_scoped_env_carries_only_github_credentials() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&["LOCUS_GH_ADAPTER_CRED", "LOCUS_GH_ADAPTER_SB_CRED"]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "provider_scoped_env_carries_only_github_credentials",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_GH_ADAPTER_CRED", "gho_locus_adapter_test_secret");
         std::env::set_var("LOCUS_GH_ADAPTER_SB_CRED", "sbp_locus_adapter_test_secret");
 
@@ -821,8 +796,12 @@ mod tests {
 
     #[test]
     fn ci_env_map_exports_scope_and_private_config_without_secrets() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&["LOCUS_GH_ADAPTER_CRED", "LOCUS_CI_ALLOW_SECRETS"]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "ci_env_map_exports_scope_and_private_config_without_secrets",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_GH_ADAPTER_CRED", "gho_locus_adapter_test_secret");
         std::env::remove_var("LOCUS_CI_ALLOW_SECRETS");
 

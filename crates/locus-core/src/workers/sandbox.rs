@@ -849,12 +849,10 @@ mod tests {
         fs::create_dir_all(&bin_dir).unwrap();
         fs::write(locus_home.join("daemon.key"), "authority-canary").unwrap();
         let executable = bin_dir.join("custom-mcp");
-        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_support::write_executable_script(&executable, "#!/bin/sh\nexit 0\n", 0o755);
+        #[cfg(not(unix))]
+        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
         let backend = dir.path().join("sandbox-exec");
         fs::write(&backend, "backend").unwrap();
         (dir, worker_home, work_dir, executable, backend)
@@ -862,9 +860,7 @@ mod tests {
 
     #[cfg(unix)]
     fn make_executable(path: &Path, contents: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(path, contents).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_executable_script(path, contents, 0o755);
     }
 
     #[test]

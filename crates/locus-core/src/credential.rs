@@ -13,8 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::process::{Command, Stdio};
-#[cfg(all(test, unix))]
-use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
@@ -630,6 +628,12 @@ mod tests {
 
     #[test]
     fn metadata_present_tracks_environment_resolution() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "metadata_present_tracks_environment_resolution",
+        ) {
+            return;
+        }
         const VAR: &str = "LOCUS_TEST_METADATA_CREDENTIAL";
         std::env::remove_var(VAR);
         let missing = credential_metadata(&format!("env:{VAR}"));
@@ -638,7 +642,6 @@ mod tests {
 
         std::env::set_var(VAR, "metadata-test-value");
         let available = credential_metadata(&format!("env:{VAR}"));
-        std::env::remove_var(VAR);
         assert!(available.present);
         let json = serde_json::to_string(&available).unwrap();
         assert!(!json.contains("metadata-test-value"));
@@ -649,23 +652,30 @@ mod tests {
     fn metadata_reports_non_unicode_environment_credential_as_unavailable() {
         use std::os::unix::ffi::OsStringExt;
 
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "metadata_reports_non_unicode_environment_credential_as_unavailable",
+        ) {
+            return;
+        }
         const VAR: &str = "LOCUS_TEST_METADATA_NON_UNICODE";
         std::env::set_var(VAR, std::ffi::OsString::from_vec(vec![0xff]));
         let metadata = credential_metadata(&format!("env:{VAR}"));
-        std::env::remove_var(VAR);
         assert_eq!(metadata.source, "environment");
         assert!(!metadata.present);
     }
 
     #[test]
     fn resolve_env_and_test() {
+        if !crate::test_support::run_in_isolated_process(module_path!(), "resolve_env_and_test") {
+            return;
+        }
         std::env::set_var("LOCUS_TEST_SECRET_XYZ", "s3cret");
         let v = resolve(&CredentialRef::Env {
             var: "LOCUS_TEST_SECRET_XYZ".into(),
         })
         .unwrap();
         assert_eq!(v.as_str(), "s3cret");
-        std::env::remove_var("LOCUS_TEST_SECRET_XYZ");
 
         assert!(CredentialRef::validate("test:tval").is_ok());
         let v = resolve(&CredentialRef::Test {
@@ -860,28 +870,18 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out), "A\nB\n");
     }
 
-    /// Serialize the PATH-override tests: PATH is process-global.
-    #[cfg(unix)]
-    fn path_override_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
-
     /// Run `f` with a fake `phantom` executable (with the given script body)
-    /// prepended to PATH, restoring PATH afterwards.
+    /// prepended to PATH. Callers must already run in an isolated test process
+    /// via `crate::test_support::run_in_isolated_process`.
     #[cfg(unix)]
     fn with_fake_phantom<T>(script_body: &str, f: impl FnOnce() -> T) -> T {
-        let guard = match path_override_lock().lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("phantom");
-        std::fs::write(&bin, format!("#!/bin/sh\n{script_body}\n")).unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_support::write_executable_script(
+            &bin,
+            &format!("#!/bin/sh\n{script_body}\n"),
+            0o755,
+        );
         let old_path = std::env::var_os("PATH");
         std::env::set_var(
             "PATH",
@@ -894,18 +894,18 @@ mod tests {
                     .unwrap_or_default()
             ),
         );
-        let out = f();
-        match old_path {
-            Some(p) => std::env::set_var("PATH", p),
-            None => std::env::remove_var("PATH"),
-        }
-        drop(guard);
-        out
+        f()
     }
 
     #[cfg(unix)]
     #[test]
     fn phantom_resolution_fails_before_binary_invocation() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "phantom_resolution_fails_before_binary_invocation",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("phantom-invoked");
         let script = format!("printf invoked > '{}'", marker.display());
@@ -948,6 +948,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn doctor_flags_unsupported_integration_even_with_phantom_installed_without_invocation() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "doctor_flags_unsupported_integration_even_with_phantom_installed_without_invocation",
+        ) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("phantom-invoked");
         let script = format!("printf invoked > '{}'", marker.display());

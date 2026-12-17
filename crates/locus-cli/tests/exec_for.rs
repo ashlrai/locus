@@ -2,9 +2,12 @@
 //! The probes check credentials in-process; no credential is printed or recorded.
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::write_executable_script;
 
 const CONTROL: &str = "0b5e7a1c9d2f4e6a8b0c1d3e5f7a9b1c2d4e6f8a0b1c3d5e7f9a1b2c4d6e8f0a";
 const AWS: &str = r#"{"AWS_ACCESS_KEY_ID":"route-key-id","AWS_SECRET_ACCESS_KEY":"route-aws-secret","AWS_SESSION_TOKEN":"route-session-token"}"#;
@@ -112,12 +115,11 @@ impl Fixture {
 
     fn install(&self, cli: &str, body: &str) -> PathBuf {
         let path = self.path(&format!("bin/{cli}"));
-        std::fs::write(
+        write_executable_script(
             &path,
-            format!("#!/bin/sh\nset -eu\n: > child-started\n{body}\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\nset -eu\n: > child-started\n{body}\n"),
+            0o755,
+        );
         path
     }
 

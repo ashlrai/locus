@@ -13,9 +13,12 @@
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::write_executable_script;
 
 const CONTROL: &str = "0b5e7a1c9d2f4e6a8b0c1d3e5f7a9b1c2d4e6f8a0b1c3d5e7f9a1b2c4d6e8f0a";
 
@@ -38,12 +41,11 @@ fn locus(home: &Path, cwd: &Path, control: bool, args: &[&str]) -> Output {
 /// Stub locus-mcp: dump its env (NUL-separated) to `out` and exit 0.
 fn env_recorder(dir: &Path, out: &Path) -> String {
     let script = dir.join("fake-locus-mcp");
-    std::fs::write(
+    write_executable_script(
         &script,
-        format!("#!/bin/sh\n/usr/bin/env -0 > '{}'\n", out.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\n/usr/bin/env -0 > '{}'\n", out.display()),
+        0o755,
+    );
     script.display().to_string()
 }
 

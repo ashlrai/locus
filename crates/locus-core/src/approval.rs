@@ -865,9 +865,13 @@ mod tests {
 
     #[test]
     fn try_notify_partial_grant_silent_when_notify_off() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "try_notify_partial_grant_silent_when_notify_off",
+        ) {
+            return;
+        }
         // Default / kill-switch path must never panic and must not require a display.
-        let prev_notify = std::env::var_os("LOCUS_NOTIFY");
-        let prev_quiet = std::env::var_os("LOCUS_QUIET");
         // Force OFF even if CI runner or shell has LOCUS_NOTIFY=1
         std::env::set_var("LOCUS_NOTIFY", "0");
         std::env::remove_var("LOCUS_QUIET");
@@ -898,15 +902,6 @@ mod tests {
         // Must be a pure no-op (no osascript) when notify is off.
         try_notify_partial_grant(&rec);
         try_notify_pending_approval(&rec);
-
-        match prev_notify {
-            Some(v) => std::env::set_var("LOCUS_NOTIFY", v),
-            None => std::env::remove_var("LOCUS_NOTIFY"),
-        }
-        match prev_quiet {
-            Some(v) => std::env::set_var("LOCUS_QUIET", v),
-            None => std::env::remove_var("LOCUS_QUIET"),
-        }
     }
 
     #[cfg(target_os = "macos")]

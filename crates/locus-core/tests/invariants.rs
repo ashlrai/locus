@@ -25,11 +25,36 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct EnvGuard {
     _g: MutexGuard<'static, ()>,
+    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl EnvGuard {
+    fn set(&mut self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
+        self.saved.push((key, std::env::var_os(key)));
+        std::env::set_var(key, value);
+    }
+
+    fn remove(&mut self, key: &'static str) {
+        self.saved.push((key, std::env::var_os(key)));
+        std::env::remove_var(key);
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (key, value) in self.saved.drain(..).rev() {
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
 }
 
 fn lock_env() -> EnvGuard {
     EnvGuard {
         _g: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+        saved: Vec::new(),
     }
 }
 
@@ -598,16 +623,12 @@ fn inv_notify_default_false() {
     let cfg = LocusConfig::default();
     assert!(!cfg.notify.enabled);
 
-    let _g = lock_env();
+    let mut env = lock_env();
     // Point LOCUS_HOME at empty temp so config cannot enable notify
     let dir = tempdir().unwrap();
-    let prev_home = std::env::var_os("LOCUS_HOME");
-    let prev_notify = std::env::var_os("LOCUS_NOTIFY");
-    let prev_quiet = std::env::var_os("LOCUS_QUIET");
-    let prev_ci = std::env::var_os("CI");
-    std::env::set_var("LOCUS_HOME", dir.path());
-    std::env::remove_var("LOCUS_NOTIFY");
-    std::env::remove_var("LOCUS_QUIET");
+    env.set("LOCUS_HOME", dir.path());
+    env.remove("LOCUS_NOTIFY");
+    env.remove("LOCUS_QUIET");
     // CI may be set in runners — treat as still false
     let enabled = notifications_enabled();
     assert!(
@@ -616,31 +637,13 @@ fn inv_notify_default_false() {
     );
 
     // Explicit enable works (unless CI kills it)
-    std::env::set_var("LOCUS_NOTIFY", "1");
-    std::env::remove_var("CI");
+    env.set("LOCUS_NOTIFY", "1");
+    env.remove("CI");
     let on = notifications_enabled();
     // If CI is forced by the runner environment in weird ways, at least LOCUS_NOTIFY=0 kills
-    std::env::set_var("LOCUS_NOTIFY", "0");
+    env.set("LOCUS_NOTIFY", "0");
     assert!(!notifications_enabled());
     let _ = on;
-
-    // restore
-    match prev_home {
-        Some(v) => std::env::set_var("LOCUS_HOME", v),
-        None => std::env::remove_var("LOCUS_HOME"),
-    }
-    match prev_notify {
-        Some(v) => std::env::set_var("LOCUS_NOTIFY", v),
-        None => std::env::remove_var("LOCUS_NOTIFY"),
-    }
-    match prev_quiet {
-        Some(v) => std::env::set_var("LOCUS_QUIET", v),
-        None => std::env::remove_var("LOCUS_QUIET"),
-    }
-    match prev_ci {
-        Some(v) => std::env::set_var("CI", v),
-        None => std::env::remove_var("CI"),
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -798,8 +801,8 @@ fn inv_dual_control_requires_two_principals() {
 
 #[test]
 fn inv_ci_mint_does_not_overwrite_active_json() {
-    let _g = lock_env();
-    std::env::remove_var("LOCUS_SESSION_ID");
+    let mut env = lock_env();
+    env.remove("LOCUS_SESSION_ID");
 
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

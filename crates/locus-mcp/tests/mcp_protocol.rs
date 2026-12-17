@@ -840,7 +840,6 @@ fn pinned_upstream_auto_spawn_list_and_call() {
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let discovery_marker = dir.path().join("discovery-worker-token.txt");
-    std::env::set_var("LOCUS_DISCOVERY_GITHUB_TOKEN", "discovery-github-canary");
 
     let binding = Binding::from_body(BindingBody {
         id: "bnd_up".into(),
@@ -886,7 +885,12 @@ fn pinned_upstream_auto_spawn_list_and_call() {
         .pin("up", dir.path(), Some("mcp-upstream".into()), false)
         .unwrap();
 
-    let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
+    let mut client = McpClient::spawn_opts(
+        dir.path(),
+        Framing::Ndjson,
+        None,
+        &[("LOCUS_DISCOVERY_GITHUB_TOKEN", "discovery-github-canary")],
+    );
     handshake(&mut client);
 
     let list = client.request("tools/list", json!({}));
@@ -932,7 +936,6 @@ fn pinned_upstream_auto_spawn_list_and_call() {
             "arguments": { "text": "via-locus-mcp" }
         }),
     );
-    std::env::remove_var("LOCUS_DISCOVERY_GITHUB_TOKEN");
     let (text, is_err) = McpClient::tool_text(&echo);
     assert!(!is_err, "github.echo failed: {text}");
     assert!(text.contains("via-locus-mcp"), "echo body: {text}");
@@ -1032,8 +1035,6 @@ time.sleep(30)
 #[cfg(target_os = "macos")]
 #[test]
 fn broker_session_gates_sandbox_start_and_scopes_each_provider_environment() {
-    use std::os::unix::fs::PermissionsExt;
-
     assert!(
         std::path::Path::new("/usr/bin/sandbox-exec").is_file(),
         "native Seatbelt backend is required for this integration regression"
@@ -1048,8 +1049,7 @@ fn broker_session_gates_sandbox_start_and_scopes_each_provider_environment() {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     let fixture = project.join("sandbox-scope-fixture.sh");
-    std::fs::write(&fixture, sandbox_scope_fixture_script()).unwrap();
-    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::write_executable_script(&fixture, sandbox_scope_fixture_script(), 0o700);
 
     let store = Store::open(&home).unwrap();
     let upstream = || {
@@ -2273,16 +2273,14 @@ fn seatbelt_apply_permitted() -> bool {
 /// `phantom_on_path` assertion unreachable.
 #[cfg(unix)]
 fn phantom_version_fixture(dir: &std::path::Path) -> (String, PathBuf, bool) {
-    use std::os::unix::fs::PermissionsExt;
     let shim_dir = dir.join("shim-bin");
     std::fs::create_dir_all(&shim_dir).unwrap();
     let shim = shim_dir.join("phantom");
-    std::fs::write(
+    common::write_executable_script(
         &shim,
         "#!/bin/sh\ncase \"$1\" in --version) exit 0;; *) printf invoked > \"$LOCUS_VERIFY_PHANTOM_MARKER\"; exit 1;; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let shim_runs = std::process::Command::new(&shim)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -3670,13 +3668,11 @@ fn route_requires_an_exclusive_binding_even_for_namespaced_tool_calls() {
 #[cfg(unix)]
 #[test]
 fn route_never_launches_an_executable_named_locus_mcp() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let marker = dir.path().join("recursive-started");
     let executable = dir.path().join("locus-mcp");
-    std::fs::write(&executable, "#!/bin/sh\ntouch \"$1\"\nexit 1\n").unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::write_executable_script(&executable, "#!/bin/sh\ntouch \"$1\"\nexit 1\n", 0o700);
     let mut binding = routed_binding(dir.path(), Policy::default());
     binding.providers[0].upstream = Some(
         UpstreamSpec::new(executable.display().to_string())

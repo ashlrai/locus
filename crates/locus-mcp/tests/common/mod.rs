@@ -171,3 +171,28 @@ pub fn tool_result_text(body: &str) -> (String, bool) {
 pub fn refused(response: &Value) -> bool {
     response.get("error").is_some() || response["result"]["isError"] == true
 }
+
+/// Write an executable script via a short-lived `/bin/sh` child so this
+/// multi-threaded test binary never holds an open writable fd to `path`.
+/// Avoids Linux `ETXTBSY` when sibling tests concurrently spawn processes.
+#[cfg(unix)]
+pub fn write_executable_script(path: &std::path::Path, body: &str, mode: u32) {
+    let mode_octal = format!("{mode:o}");
+    let status = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "umask 077 && rm -f -- \"$1\" && printf '%s' \"$2\" > \"$1\" && chmod \"$3\" \"$1\"",
+            "sh",
+        ])
+        .arg(path)
+        .arg(body)
+        .arg(&mode_octal)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("spawn /bin/sh to write executable test script");
+    assert!(
+        status.success(),
+        "failed to write executable script {}: {status}",
+        path.display()
+    );
+}
