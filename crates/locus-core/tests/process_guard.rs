@@ -127,7 +127,7 @@ fn silent_worker_times_out_instead_of_hanging() {
     let started = std::time::Instant::now();
     let err = ensure_error(&backend, &home, &session, &binding);
     assert!(err.contains("mcp handshake failed for github"), "{err}");
-    assert!(err.contains("timeout"), "{err}");
+    assert!(err.contains("did not reply within"), "{err}");
     assert!(started.elapsed() < std::time::Duration::from_secs(30));
     let pid = std::fs::read_to_string(home.path().join("worker.pid"))
         .unwrap()
