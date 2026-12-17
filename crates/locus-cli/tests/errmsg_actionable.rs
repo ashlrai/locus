@@ -1746,3 +1746,132 @@ fn dry_run_plan_refusals_name_the_exact_fix_command() {
     assert!(renew.contains("delegated session"), "{renew}");
     assert!(renew.contains("`unset LOCUS_SESSION_ID`"), "{renew}");
 }
+
+#[test]
+fn approved_record_damaged_graph_and_empty_plan_field_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), env, args))
+    };
+
+    // An approval record that already says "approved" (hand-edited, or from an
+    // older release) is not a grant: say so and how to get a real one.
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    let rec = serde_json::json!({
+        "id": "appr_stale",
+        "tool": "github.delete_repo",
+        "binding": "personal",
+        "args_digest": "00".repeat(32),
+        "created_at": "2024-01-01T00:00:00Z",
+        "status": "approved",
+        "session_id": "ses_fixture",
+    });
+    std::fs::write(approvals.join("appr_stale.json"), rec.to_string()).unwrap();
+    let grant = run(&[], &["approve", "grant", "appr_stale", "--as", "reviewer"]);
+    assert!(
+        grant.contains("approval appr_stale is already marked approved"),
+        "{grant}"
+    );
+    let wait = run(&[], &["approve", "wait", "appr_stale", "--timeout", "1"]);
+    assert!(
+        wait.contains("approval appr_stale is marked approved but is not a usable grant"),
+        "{wait}"
+    );
+    for err in [&grant, &wait] {
+        assert!(err.contains("local advisory grants only"), "{err}");
+        assert!(err.contains("`locus approve status appr_stale`"), "{err}");
+        assert!(err.contains("re-run the tool call"), "{err}");
+    }
+
+    // A graph file cut off after its header.
+    std::fs::write(cwd.path().join("cut.locusgraph"), "LOCUSGRAPH1\nAAAA").unwrap();
+    let damaged = run(
+        &[("LOCUS_GRAPH_PASSPHRASE", "pw-one")],
+        &["graph", "import", "cut.locusgraph"],
+    );
+    assert!(
+        damaged.contains("graph file is damaged (its payload is too short)"),
+        "{damaged}"
+    );
+    assert!(
+        damaged.contains("`locus graph export --out <file>`"),
+        "{damaged}"
+    );
+    assert!(!damaged.contains("pw-one"), "{damaged}");
+
+    // A saved onboard plan with a blank provider.
+    std::fs::write(
+        home.path().join("onboard-plan.json"),
+        r#"{"version":1,"bindings":[{"alias":"acme","tenant":"acme","provider":" ","account":"acct","credential_ref":"env:ACME_TOKEN"}]}"#,
+    )
+    .unwrap();
+    let blank = run(&[], &["onboard", "--yes"]);
+    assert!(
+        blank.contains("onboard binding has an empty provider"),
+        "{blank}"
+    );
+    assert!(blank.contains("nothing was written"), "{blank}");
+    assert!(blank.contains("`locus onboard --reset`"), "{blank}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unsafe_and_corrupt_seal_keys_name_the_file_and_the_recovery_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |args: &[&str]| run_locus(home.path(), cwd.path(), Some(&cap), &[], args);
+    // Locus reports the key where it reads it: under the canonical home.
+    let key = std::fs::canonicalize(home.path())
+        .unwrap()
+        .join("daemon.key");
+    let p = key.display().to_string();
+
+    // Group/other readable: a plan refuses to trust it and gives the chmod.
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let loose = stderr_str(&run(&["enter", "personal", "--dry-run"]));
+    assert!(
+        loose.contains(&format!("seal key {p} is readable by group or others")),
+        "{loose}"
+    );
+    assert!(loose.contains(&format!("`chmod 600 {p}`")), "{loose}");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let ok = run(&["enter", "personal", "--dry-run"]);
+    assert!(ok.status.success(), "{ok:?}");
+
+    // Corrupt: with and without --dry-run the error names the file and the
+    // three commands that recover, and never quotes the file's content.
+    let original = std::fs::read_to_string(&key).unwrap();
+    std::fs::write(&key, "Q".repeat(64)).unwrap();
+    for args in [
+        &["enter", "personal"][..],
+        &["enter", "personal", "--dry-run"][..],
+    ] {
+        let corrupt = stderr_str(&run(args));
+        assert!(
+            corrupt.contains(&format!("seal key {p} is corrupt")),
+            "{corrupt}"
+        );
+        assert!(corrupt.contains(&format!("`mv {p} {p}.bad`")), "{corrupt}");
+        assert!(corrupt.contains("`locus init`"), "{corrupt}");
+        assert!(corrupt.contains("`locus enter <alias>`"), "{corrupt}");
+        assert!(
+            !corrupt.contains("QQ") && !corrupt.contains("'Q'"),
+            "{corrupt}"
+        );
+    }
+
+    // The printed recovery works as written.
+    std::fs::rename(&key, format!("{p}.bad")).unwrap();
+    let init = run(&["init"]);
+    assert!(init.status.success(), "{init:?}");
+    let minted = std::fs::read_to_string(&key).unwrap();
+    assert_eq!(minted.trim().len(), 64);
+    assert_ne!(minted.trim(), original.trim());
+    let enter = run(&["enter", "personal"]);
+    assert!(enter.status.success(), "{enter:?}");
+}

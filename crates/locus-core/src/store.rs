@@ -77,6 +77,18 @@ fn local_control_required(operation: &str) -> LocusError {
     ))
 }
 
+/// The seal key file exists but does not hold a key. Pins sealed with the lost
+/// key cannot be verified again, so the fix mints a new one and re-pins. The
+/// text never quotes the file (a hex parse error would echo a key character).
+fn seal_key_corrupt(path: &Path) -> LocusError {
+    let p = path.display();
+    LocusError::msg(format!(
+        "seal key {p} is corrupt (expected 64 hex characters): it was edited or truncated, so \
+         existing pins can no longer be verified — move it aside with `mv {p} {p}.bad`, run \
+         `locus init` to mint a new key, then `locus enter <alias>`"
+    ))
+}
+
 /// An I/O failure creating or opening the Locus home: name the path, the OS
 /// reason, and how to point Locus at a usable directory.
 fn home_unusable_error(home: &Path, io: &std::io::Error) -> LocusError {
@@ -403,7 +415,7 @@ impl Store {
         let path = self.seal_key_path();
         let key = if path.exists() {
             let hex = fs::read_to_string(&path)?;
-            SealKey::from_hex(hex.trim())?
+            SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))?
         } else {
             let key = SealKey::generate();
             crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
@@ -421,7 +433,24 @@ impl Store {
     pub fn seal_key_existing(&self) -> Result<SealKey> {
         use std::io::Read as _;
         let path = self.seal_key_path();
-        let refused = |why: &str| LocusError::msg(format!("seal key {}: {why}", path.display()));
+        let p = path.display();
+        // Each refusal says what is wrong with the key file and the command
+        // that fixes it; none of them echoes key material.
+        let refused =
+            |what: &str, fix: &str| LocusError::msg(format!("seal key {p} {what} — {fix}"));
+        let unopenable = |e: &std::io::Error| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                refused(
+                    "is missing: this Locus home is not initialized",
+                    "run `locus quickstart` (or `locus init`) to create it",
+                )
+            } else {
+                refused(
+                    &format!("is unreadable: {e}"),
+                    &format!("it must be a file you own with mode 0600; check it with `ls -l {p}`"),
+                )
+            }
+        };
         #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -431,30 +460,41 @@ impl Store {
                 .open(&path)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(libc::ELOOP) {
-                        refused("is a symlink; refusing")
+                        refused(
+                            "is a symlink: Locus never follows a symlinked seal key",
+                            &format!("see where it points with `ls -l {p}`, then replace the link with the real key file"),
+                        )
                     } else {
-                        refused("missing or unreadable (store not initialized)")
+                        unopenable(&e)
                     }
                 })?;
             let meta = file.metadata()?;
             if !meta.file_type().is_file() {
-                return Err(refused("is not a regular file"));
+                return Err(refused(
+                    "is not a regular file",
+                    &format!("inspect it with `ls -l {p}`, move it aside, then run `locus init` and `locus enter <alias>`"),
+                ));
             }
             // SAFETY: geteuid has no preconditions and cannot fail.
             if meta.uid() != unsafe { libc::geteuid() } {
-                return Err(refused("is not owned by the current user"));
+                return Err(refused(
+                    "is not owned by the current user: Locus only trusts a key you own",
+                    &format!("check the owner with `ls -l {p}`, then run locus as that user or take the file over with `sudo chown \"$(id -un)\" {p}`"),
+                ));
             }
             if meta.mode() & 0o077 != 0 {
-                return Err(refused("must be mode 0600 (group/other access found)"));
+                return Err(refused(
+                    "is readable by group or others (it must be mode 0600)",
+                    &format!("fix it with `chmod 600 {p}`"),
+                ));
             }
             file
         };
         #[cfg(not(unix))]
-        let mut file = fs::File::open(&path)
-            .map_err(|_| refused("missing or unreadable (store not initialized)"))?;
+        let mut file = fs::File::open(&path).map_err(|e| unopenable(&e))?;
         let mut hex = String::new();
         file.by_ref().take(4096).read_to_string(&mut hex)?;
-        SealKey::from_hex(hex.trim())
+        SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))
     }
 
     fn issue_session_authority(
@@ -3479,7 +3519,9 @@ impl Store {
         }
         if rec.status == ApprovalStatus::Approved {
             return Err(LocusError::msg(format!(
-                "approval {id} is marked approved but no peer-authenticated external authority verifier is available"
+                "approval {id} is already marked approved, so no further grant was recorded: this release \
+                 records local advisory grants only and cannot verify an approval it did not record — \
+                 inspect it with `locus approve status {id}`, or re-run the tool call to open a new request"
             )));
         }
 
@@ -4688,13 +4730,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         super::Store::open(&home).unwrap();
-        let key = home.join("daemon.key");
+        // Errors name the key where it is read: under the canonical home.
+        let key = std::fs::canonicalize(&home).unwrap().join("daemon.key");
         assert!(super::Store::open_existing(&home).is_ok());
 
         // Group/other readable key is refused.
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
         let err = super::Store::open_existing(&home).unwrap_err().to_string();
-        assert!(err.contains("0600"), "{err}");
+        assert!(err.contains("readable by group or others"), "{err}");
+        assert!(
+            err.contains(&format!("`chmod 600 {}`", key.display())),
+            "{err}"
+        );
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         // Symlinked key is refused even when the target is a valid key.
@@ -4702,12 +4749,15 @@ mod tests {
         std::fs::rename(&key, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &key).unwrap();
         let err = super::Store::open_existing(&home).unwrap_err().to_string();
-        assert!(err.contains("symlink"), "{err}");
+        assert!(err.contains("is a symlink"), "{err}");
+        assert!(err.contains(&format!("`ls -l {}`", key.display())), "{err}");
         std::fs::remove_file(&key).unwrap();
 
         // Directory in place of the key is refused.
         std::fs::create_dir(&key).unwrap();
-        assert!(super::Store::open_existing(&home).is_err());
+        let err = super::Store::open_existing(&home).unwrap_err().to_string();
+        assert!(err.contains("is not a regular file"), "{err}");
+        assert!(err.contains("`locus init`"), "{err}");
         std::fs::remove_dir(&key).unwrap();
         std::fs::rename(&elsewhere, &key).unwrap();
 
@@ -4715,8 +4765,37 @@ mod tests {
         let s = super::Store::open_existing(&home).unwrap();
         std::fs::remove_file(&key).unwrap();
         assert!(s.seal_key().is_err());
-        assert!(s.seal_key_existing().is_err());
+        let err = s.seal_key_existing().err().unwrap().to_string();
+        assert!(err.contains("is missing"), "{err}");
+        assert!(err.contains("`locus quickstart`"), "{err}");
         assert!(!key.exists(), "read-only store minted a seal key");
+    }
+
+    #[test]
+    fn corrupt_seal_key_names_the_file_and_recovery_without_echoing_it() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        super::Store::open(&home).unwrap();
+        let key = std::fs::canonicalize(&home).unwrap().join("daemon.key");
+        // Not hex ('Q' must never be quoted back), then hex of the wrong length.
+        for body in ["Q".repeat(64), "ab".repeat(8)] {
+            crate::fs_atomic::write_private(&key, body.as_bytes()).unwrap();
+            for err in [
+                super::Store::open(&home).and_then(|s| s.seal_key()),
+                super::Store::open_existing(&home).and_then(|s| s.seal_key()),
+            ] {
+                let err = err.err().unwrap().to_string();
+                let p = key.display();
+                assert!(
+                    err.starts_with(&format!("seal key {p} is corrupt")),
+                    "{err}"
+                );
+                assert!(err.contains(&format!("`mv {p} {p}.bad`")), "{err}");
+                assert!(err.contains("`locus init`"), "{err}");
+                assert!(err.contains("`locus enter <alias>`"), "{err}");
+                assert!(!err.contains("'Q'") && !err.contains(&body), "{err}");
+            }
+        }
     }
 
     #[test]
