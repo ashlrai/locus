@@ -5,6 +5,7 @@
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store, UpstreamSpec};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
