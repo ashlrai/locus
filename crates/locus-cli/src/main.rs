@@ -9873,14 +9873,17 @@ fi
 # [locus:enter] | [locus:enter!] (require_pin) | [locus:FROZEN] | [locus:alias:tenant]
 # LOCUS_AUTO_ENTER=1 → try enter when changing directories
 # Control capability: export the persisted operator capability if unset.
-set -l _locus_home
-set -q HOME; and set _locus_home "$HOME"
-set -q LOCUS_HOME; and set _locus_home "$LOCUS_HOME"
-set -l _locus_cap "$_locus_home/.locus/control_capability"
-if not set -q LOCUS_CONTROL_CAPABILITY; and test -r "$_locus_cap"
+# Same lookup as Locus itself: a non-empty LOCUS_HOME is the store root,
+# else ~/.locus.
+set -l _locus_cap
+if set -q LOCUS_HOME; and test -n "$LOCUS_HOME"
+  set _locus_cap "$LOCUS_HOME/control_capability"
+else if set -q HOME
+  set _locus_cap "$HOME/.locus/control_capability"
+end
+if not set -q LOCUS_CONTROL_CAPABILITY; and test -n "$_locus_cap"; and test -r "$_locus_cap"
   set -gx LOCUS_CONTROL_CAPABILITY (cat "$_locus_cap")
 end
-set -e _locus_home
 set -e _locus_cap
 function locus_prompt
   # status exits non-zero for frozen/invalid but still prints the token.
@@ -13009,6 +13012,30 @@ mod hook_and_help_tests {
         assert!(fish.contains("set -q LOCUS_HOME"), "{fish}");
         assert!(fish.contains("set -q LOCUS_CONTROL_CAPABILITY"), "{fish}");
         assert!(fish.contains("set -q LOCUS_AUTO_ENTER"), "{fish}");
+    }
+
+    /// LOCUS_HOME is the store root itself (`locus_home()`), so the fish hook
+    /// must read `$LOCUS_HOME/control_capability`, and `~/.locus/...` only
+    /// when LOCUS_HOME is unset or empty — the bash/zsh lookup. It used to
+    /// append `/.locus` to LOCUS_HOME and never found the capability.
+    #[test]
+    fn fish_hook_reads_capability_where_locus_home_stores_it() {
+        let fish = hook_script("fish").unwrap();
+        assert!(
+            fish.contains(r#"set _locus_cap "$LOCUS_HOME/control_capability""#),
+            "{fish}"
+        );
+        assert!(fish.contains(r#"test -n "$LOCUS_HOME""#), "{fish}");
+        assert!(
+            fish.contains(r#"set _locus_cap "$HOME/.locus/control_capability""#),
+            "{fish}"
+        );
+        assert!(!fish.contains("LOCUS_HOME/.locus"), "{fish}");
+        let bash = hook_script("bash").unwrap();
+        assert!(
+            bash.contains(r#""${LOCUS_HOME:-${HOME:-}/.locus}/control_capability""#),
+            "{bash}"
+        );
     }
 
     #[test]
