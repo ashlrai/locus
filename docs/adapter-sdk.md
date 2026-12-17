@@ -27,8 +27,7 @@ crates/locus-core/src/adapters/
   aws.rs
   stripe.rs
   resend.rs
-  anthropic.rs
-  openai.rs
+  model_api.rs   # one spec-driven impl backing AnthropicAdapter + OpenaiAdapter
 
 crates/locus-core/src/adapter_registry.rs  # catalog parse + signature verify
 
