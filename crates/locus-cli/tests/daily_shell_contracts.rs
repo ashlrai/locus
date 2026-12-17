@@ -33,6 +33,20 @@ fn bin_dir() -> PathBuf {
         .to_path_buf()
 }
 
+/// Whether the named shell is installed. Runners without zsh (stock Ubuntu)
+/// skip the zsh legs instead of failing on a missing binary; bash always runs.
+fn has_shell(sh: &str) -> bool {
+    let found = Command::new(sh)
+        .args(["-c", "exit 0"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !found {
+        eprintln!("skipping {sh} leg: {sh} is not installed");
+    }
+    found
+}
+
 /// Run `script` under `shell` with a scrubbed environment: a temporary HOME,
 /// LOCUS_HOME only when given, and no inherited pin, capability or prompt hook.
 fn shell(shell: &str, home: &Path, locus_home: Option<&Path>, script: &str) -> Output {
@@ -115,6 +129,9 @@ fn bash_hook_exports_capability_from_locus_home_and_renders_pin_prompt() {
 #[test]
 fn hook_falls_back_to_home_dot_locus_when_locus_home_is_unset() {
     for sh in ["bash", "zsh"] {
+        if !has_shell(sh) {
+            continue;
+        }
         let home = tempfile::tempdir().unwrap();
         let script = format!("{}{CAP_CHECK}", pinned_prelude(sh));
         let o = shell(sh, home.path(), None, &script);
@@ -152,6 +169,9 @@ fn bash_hook_registers_auto_enter_once_and_keeps_existing_prompt_command() {
 
 #[test]
 fn zsh_hook_auto_enters_workspace_default_on_cd_only_when_opted_in() {
+    if !has_shell("zsh") {
+        return;
+    }
     let home = tempfile::tempdir().unwrap();
     let lh = home.path().join("store");
     let client = home.path().join("client");
