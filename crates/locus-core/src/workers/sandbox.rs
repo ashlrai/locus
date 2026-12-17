@@ -103,12 +103,6 @@ impl SandboxBackend {
             Self::Path => "path",
         }
     }
-
-    /// True when a kernel/namespace wrapper is used (not the path-only fallback).
-    #[cfg(test)]
-    pub fn is_os_isolation(self) -> bool {
-        matches!(self, Self::SandboxExec | Self::Bwrap)
-    }
 }
 
 /// Selected backend + optional wrapper binary (`sandbox-exec` / `bwrap`).
@@ -143,6 +137,12 @@ fn select_sandbox_backend() -> Result<BackendSelection> {
     )
 }
 
+/// Fail-closed refusal when sandboxing is requested without an OS backend.
+const NO_SANDBOX_BACKEND_MSG: &str =
+    "sandbox requested but no supported OS isolation backend is available; refusing to spawn — \
+     macOS requires `sandbox-exec` and Linux requires `bwrap` (install `bubblewrap`), or check `locus doctor`; \
+     if OS sandboxing is not required, unset `LOCUS_WORKER_SANDBOX` or set `sandbox = false` in `[binding.providers.upstream]`";
+
 /// Pure selection logic (unit-testable without the host OS).
 ///
 /// - macOS: require `sandbox-exec` (fail closed).
@@ -155,11 +155,7 @@ fn select_sandbox_backend_with_probe(
     is_linux: bool,
 ) -> Result<BackendSelection> {
     if is_macos {
-        let wrapper = sandbox_exec.ok_or_else(|| {
-            LocusError::msg(
-                "sandbox requested but no supported OS isolation backend is available; refusing to spawn",
-            )
-        })?;
+        let wrapper = sandbox_exec.ok_or_else(|| LocusError::msg(NO_SANDBOX_BACKEND_MSG))?;
         return Ok(BackendSelection {
             backend: SandboxBackend::SandboxExec,
             wrapper: Some(wrapper),
@@ -178,9 +174,7 @@ fn select_sandbox_backend_with_probe(
             wrapper: None,
         });
     }
-    Err(LocusError::msg(
-        "sandbox requested but no supported OS isolation backend is available; refusing to spawn",
-    ))
+    Err(LocusError::msg(NO_SANDBOX_BACKEND_MSG))
 }
 
 fn canonical_existing_dir(path: &Path, label: &str) -> Result<PathBuf> {
@@ -242,14 +236,13 @@ fn resolve_executable(
                 "sandbox executable `{trimmed}` is unavailable: PATH is empty"
             ))
         })?;
-        std::env::split_paths(path)
-            .map(|dir| dir.join(requested))
-            .find(|candidate| candidate.is_file())
-            .ok_or_else(|| {
+        crate::isolation::find_file_in_paths(trimmed, std::ffi::OsStr::new(path)).ok_or_else(
+            || {
                 LocusError::msg(format!(
                     "sandbox executable `{trimmed}` is unavailable on the protected parent PATH"
                 ))
-            })?
+            },
+        )?
     };
 
     let executable = candidate.canonicalize().map_err(|e| {
@@ -740,9 +733,7 @@ fn resolve_sandbox_spawn_with_backend_opts(
             wrapper: Some(path.to_path_buf()),
         },
         None => {
-            return Err(LocusError::msg(
-                "sandbox requested but no supported OS isolation backend is available; refusing to spawn",
-            ));
+            return Err(LocusError::msg(NO_SANDBOX_BACKEND_MSG));
         }
     };
     resolve_sandbox_spawn_for(
@@ -950,7 +941,6 @@ mod tests {
         let sel = select_sandbox_backend_with_probe(None, None, false, true).unwrap();
         assert_eq!(sel.backend, SandboxBackend::Path);
         assert_eq!(sel.backend.as_str(), "path");
-        assert!(!sel.backend.is_os_isolation());
         assert!(sel.wrapper.is_none());
     }
 
@@ -963,7 +953,6 @@ mod tests {
             select_sandbox_backend_with_probe(None, Some(bwrap.clone()), false, true).unwrap();
         assert_eq!(sel.backend, SandboxBackend::Bwrap);
         assert_eq!(sel.backend.as_str(), "bwrap");
-        assert!(sel.backend.is_os_isolation());
         assert_eq!(sel.wrapper.as_deref(), Some(bwrap.as_path()));
     }
 
@@ -1013,7 +1002,6 @@ mod tests {
         let canonical = executable.canonicalize().unwrap();
         assert_eq!(spawn.backend, SandboxBackend::Path);
         assert_eq!(spawn.backend.as_str(), "path");
-        assert!(!spawn.backend.is_os_isolation());
         assert!(!spawn.no_network);
         assert_eq!(spawn.program, canonical.display().to_string());
         assert_eq!(spawn.args, custom_args);
@@ -1653,5 +1641,20 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(spawn.args[2].starts_with('/'));
+    }
+
+    #[test]
+    fn missing_sandbox_backend_error_names_requirements_and_fix() {
+        let err = select_sandbox_backend_with_probe(None, None, true, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sandbox-exec"), "{err}");
+        assert!(err.contains("`locus doctor`"), "{err}");
+        assert!(err.contains("`LOCUS_WORKER_SANDBOX`"), "{err}");
+
+        let err_other = select_sandbox_backend_with_probe(None, None, false, false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, err_other);
     }
 }

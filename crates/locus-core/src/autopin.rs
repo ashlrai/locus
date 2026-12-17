@@ -144,14 +144,17 @@ pub fn resolve_auto_pin(cwd: &Path, home: &Path) -> Result<AutoPinTarget> {
     let config = load_config(home);
     if !config.autopin.enabled {
         return Err(LocusError::msg(
-            "no binding specified and no default_binding in .locus.toml — try `locus pin <alias>` or `locus enter <alias>` (enable [autopin] in config.toml for git-remote matching)",
+            "no binding specified: no alias was passed and no `.locus.toml` sets `default_binding` — \
+             run `locus enter <alias>` (list aliases with `locus binding list`), \
+             or set a workspace default with `locus workspace --default <alias>`",
         ));
     }
 
     let urls = git_remote_urls(cwd);
     if urls.is_empty() {
         return Err(LocusError::msg(
-            "autopin enabled but no git remotes found and no workspace default_binding — try `locus pin <alias>`",
+            "cannot auto-pin: [autopin] is enabled, but this directory has no git remotes and no `.locus.toml` `default_binding` — \
+             run `locus enter <alias>` (list aliases with `locus binding list`) or set a workspace default with `locus workspace --default <alias>`",
         ));
     }
 
@@ -177,7 +180,9 @@ pub fn resolve_auto_pin(cwd: &Path, home: &Path) -> Result<AutoPinTarget> {
     }
 
     Err(LocusError::msg(
-        "autopin enabled but no remote matched an allowed binding — try `locus pin <alias>` or add [[autopin.remotes]] in config.toml",
+        "cannot auto-pin: [autopin] is enabled, but no remote matched an allowed binding — \
+         run `locus enter <alias>` (list aliases with `locus binding list`), \
+         or add a `[[autopin.remotes]]` rule in `$LOCUS_HOME/config.toml`",
     ))
 }
 

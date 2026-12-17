@@ -19,7 +19,6 @@ path = "src/mcp.rs"
 
 [dependencies]
 locus-core = { workspace = true }
-libc = { workspace = true }
 locus-mcp = { path = "../locus-mcp", version = "0.7.2" }
 clap = { workspace = true }
 clap_complete = { workspace = true }
@@ -30,13 +29,21 @@ colored = { workspace = true }
 dirs = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
-tower = { workspace = true }
 tower-http = { workspace = true }
 chrono = { workspace = true }
 tempfile = { workspace = true }
 # Format-preserving TOML edits for Codex config merges (already a transitive
 # dep via `toml` 0.8, so this adds no new lockfile entries).
 toml_edit = "0.22"
+
+# `local_time::hhmm` uses libc on Unix; other targets still need chrono's `Local`.
+[target.'cfg(not(unix))'.dependencies]
+chrono = { workspace = true, features = ["clock"] }
+
+# libc is only referenced from cfg(unix) code; declaring it unconditionally trips
+# cargo's unused-dependency lint (-D warnings) on Windows.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }

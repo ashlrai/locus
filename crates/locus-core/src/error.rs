@@ -4,7 +4,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum LocusError {
-    #[error("child RSS supervision stopped worker")]
+    #[error("{}", CHILD_RSS_STOPPED_MSG)]
     ChildRssStopped,
 
     #[error("{0}")]
@@ -13,27 +13,32 @@ pub enum LocusError {
     #[error("Phantom credential integration unsupported: trusted-terminal reveal cannot be used by Locus; use an explicitly supplied env:VAR reference until a supported scoped bridge is available; no Phantom credential was retrieved")]
     PhantomCredentialIntegrationUnsupported,
 
-    #[error("binding not found: {0}")]
+    #[error(
+        "binding not found: {0} — no binding with that alias or id exists in $LOCUS_HOME/bindings; \
+         list aliases with `locus binding list` or create one with `locus binding add {add}`",
+        add = crate::recovery::alias_or_placeholder(.0)
+    )]
     BindingNotFound(String),
 
     #[error(
-        "no active pin — run `locus enter <alias>` first (`locus binding list` shows aliases)"
+        "no active pin: no binding is pinned for this session — run `locus enter <alias>` first \
+         (list aliases with `locus binding list`, or run `locus quickstart` for a fresh setup)"
     )]
     NotPinned,
 
-    #[error("invalid session seal")]
+    #[error("invalid session seal: the pin file was edited, is unreadable, or was sealed by another key; clear it with `locus leave --force`, then `locus enter <alias>`")]
     InvalidSeal,
 
-    #[error("legacy session seal is incomplete; human re-pin required")]
+    #[error("legacy session seal is incomplete (pinned by an older locus); human re-pin required: `locus leave --force`, then `locus enter <alias>`")]
     LegacySessionSeal,
 
-    #[error("binding authority mismatch: {0}; human re-pin required")]
+    #[error("binding authority mismatch: {0}; human re-pin required: `locus enter <alias>` (if refused, `locus leave --force` first)")]
     BindingAuthorityMismatch(String),
 
-    #[error("session authority anchor unavailable: {0}; human re-pin required")]
+    #[error("session authority anchor unavailable: {0}; human re-pin required: {fix}", fix = REPIN_FIX)]
     AuthorityAnchorUnavailable(String),
 
-    #[error("session authority generation is stale or unknown; human re-pin required")]
+    #[error("session authority generation is stale or unknown (the shell that pinned exited or the pin was replaced); human re-pin required: {fix}", fix = REPIN_FIX)]
     AuthorityAnchorMismatch,
 
     #[error("executor authority unavailable: {0}; use an explicit supervised `locus exec`, `locus run`, or `locus ci run` boundary")]
@@ -45,7 +50,7 @@ pub enum LocusError {
     SessionExpired(String),
 
     /// Active pin was frozen after binding drift — human must re-pin.
-    #[error("session_frozen: re-pin ({0})")]
+    #[error("session_frozen: re-pin ({0}); the binding changed under the active pin. Review it with `locus binding show <alias>`, then `locus enter <alias>`")]
     SessionFrozen(String),
 
     /// The workspace's `.locus.toml` `allowed_bindings` excludes this binding.
@@ -62,20 +67,55 @@ pub enum LocusError {
         allowed: Vec<String>,
     },
 
-    #[error("workspace requires an active pin (require_pin = true)")]
-    PinRequired,
-
+    // The wrapped errors below are deliberately NOT `#[source]`/`#[from]`:
+    // the Display already carries the inner text, and a source would make
+    // anyhow's `{:#}` chain print it twice ("io: Permission denied: Permission
+    // denied"). `From` impls are written out below instead.
     #[error("io: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
 
     #[error("toml: {0}")]
-    TomlDe(#[from] toml::de::Error),
+    TomlDe(toml::de::Error),
 
     #[error("toml serialize: {0}")]
-    TomlSer(#[from] toml::ser::Error),
+    TomlSer(toml::ser::Error),
 
     #[error("json: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(serde_json::Error),
+}
+
+/// A worker child exceeded its memory cap and was stopped. Names the cap knob.
+pub const CHILD_RSS_STOPPED_MSG: &str = "worker stopped: the provider child process exceeded its memory (RSS) cap; \
+raise `child_rss_cap_bytes` in the workspace `.locus.toml` (bytes) and retry the call, or check the provider for a runaway query";
+
+/// Fix for a dead or stale broker generation. `locus enter` replaces such a
+/// pin in place, so the hint is enter-first (no `leave --force`); the CLI
+/// appends an alias- and shell-specific recipe, with the force-clear fallback,
+/// when it knows the active alias. Agents cannot pin: this is operator text.
+const REPIN_FIX: &str = "run `locus enter <alias>` from an operator shell";
+
+impl From<std::io::Error> for LocusError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl From<toml::de::Error> for LocusError {
+    fn from(e: toml::de::Error) -> Self {
+        Self::TomlDe(e)
+    }
+}
+
+impl From<toml::ser::Error> for LocusError {
+    fn from(e: toml::ser::Error) -> Self {
+        Self::TomlSer(e)
+    }
+}
+
+impl From<serde_json::Error> for LocusError {
+    fn from(e: serde_json::Error) -> Self {
+        Self::Json(e)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, LocusError>;
@@ -92,6 +132,51 @@ impl LocusError {
             policy: policy.to_path_buf(),
             allowed: allowed.to_vec(),
         }
+    }
+}
+
+impl LocusError {
+    /// A state file Locus owns that failed to read or parse. Names the file,
+    /// says what is wrong without echoing any of its content (serde errors can
+    /// quote values), and gives the command that recovers. `err` is a
+    /// `serde_json` error for the parse case, `None` for an unreadable file.
+    pub fn damaged_state(
+        what: &str,
+        path: &Path,
+        read_err: Option<&std::io::Error>,
+        parse_err: Option<&serde_json::Error>,
+        fix: &str,
+    ) -> Self {
+        let why = match (read_err, parse_err) {
+            (Some(io), _) => format!("could not be read: {}", io_reason(io)),
+            (None, Some(e)) if e.is_eof() => format!(
+                "is cut off (JSON ends early at line {}, column {})",
+                e.line(),
+                e.column()
+            ),
+            (None, Some(e)) if e.is_data() => {
+                "has the wrong fields or values for this release".to_string()
+            }
+            (None, Some(e)) => format!(
+                "is not valid JSON (line {}, column {})",
+                e.line(),
+                e.column()
+            ),
+            (None, None) => "is unreadable".to_string(),
+        };
+        Self::msg(format!(
+            "{what} {} {why}; Locus fails closed on it — {fix}",
+            path.display()
+        ))
+    }
+}
+
+/// `Permission denied`, not `Permission denied (os error 13)`.
+fn io_reason(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.split_once(" (os error") {
+        Some((head, _)) => head.to_string(),
+        None => s,
     }
 }
 
@@ -122,9 +207,97 @@ mod tests {
     }
 
     #[test]
+    fn damaged_state_names_file_and_fix_without_quoting_content() {
+        let bad = serde_json::from_str::<serde_json::Value>("{\"secret-ish\": nope}").unwrap_err();
+        let err = LocusError::damaged_state(
+            "session file",
+            Path::new("/h/sessions/active.json"),
+            None,
+            Some(&bad),
+            "run `locus leave --force`",
+        )
+        .to_string();
+        assert!(
+            err.contains("session file /h/sessions/active.json is not valid JSON (line 1, column"),
+            "{err}"
+        );
+        assert!(err.contains("run `locus leave --force`"), "{err}");
+        assert!(
+            !err.contains("secret-ish") && !err.contains("nope"),
+            "{err}"
+        );
+
+        let cut = serde_json::from_str::<serde_json::Value>("{\"a\":").unwrap_err();
+        let err =
+            LocusError::damaged_state("x", Path::new("/p"), None, Some(&cut), "fix").to_string();
+        assert!(err.contains("is cut off"), "{err}");
+
+        let io = std::io::Error::from_raw_os_error(13);
+        let err =
+            LocusError::damaged_state("x", Path::new("/p"), Some(&io), None, "fix").to_string();
+        assert!(
+            err.contains("could not be read: Permission denied;"),
+            "{err}"
+        );
+        assert!(!err.contains("os error"), "{err}");
+    }
+
+    #[test]
     fn binding_not_allowed_with_empty_list_says_none() {
         let err = LocusError::binding_not_allowed("x", Path::new("/w/.locus.toml"), &[]);
         assert!(err.to_string().contains("allows: none"), "{err}");
+    }
+
+    #[test]
+    fn pin_errors_name_the_command_that_fixes_them() {
+        for (err, needle) in [
+            (
+                LocusError::InvalidSeal,
+                "`locus leave --force`, then `locus enter <alias>`",
+            ),
+            (
+                LocusError::LegacySessionSeal,
+                "`locus leave --force`, then `locus enter <alias>`",
+            ),
+            (
+                LocusError::BindingAuthorityMismatch("x".into()),
+                "`locus enter <alias>` (if refused, `locus leave --force` first)",
+            ),
+            (
+                LocusError::SessionFrozen("drift".into()),
+                "`locus binding show <alias>`",
+            ),
+            (
+                LocusError::AuthorityAnchorUnavailable("no supervised broker".into()),
+                "human re-pin required: run `locus enter <alias>` from an operator shell",
+            ),
+            (
+                LocusError::AuthorityAnchorMismatch,
+                "human re-pin required: run `locus enter <alias>` from an operator shell",
+            ),
+        ] {
+            let text = err.to_string();
+            assert!(text.contains(needle), "{text}");
+        }
+        assert!(LocusError::LegacySessionSeal
+            .to_string()
+            .contains("human re-pin required"));
+    }
+
+    #[test]
+    fn wrapped_errors_do_not_repeat_their_cause_in_the_chain() {
+        // anyhow's `{:#}` prints Display then every `source()`; a source here
+        // would print "io: Permission denied: Permission denied".
+        let io = LocusError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Permission denied (os error 13)",
+        ));
+        assert_eq!(io.to_string(), "io: Permission denied (os error 13)");
+        let json = LocusError::from(serde_json::from_str::<u8>("x").unwrap_err());
+        let toml = LocusError::from(toml::from_str::<toml::Value>("[").unwrap_err());
+        for err in [&io, &json, &toml] {
+            assert!(std::error::Error::source(err).is_none(), "{err}");
+        }
     }
 
     #[test]
@@ -134,5 +307,23 @@ mod tests {
             err.to_string(),
             "session expired at 2026-10-16T00:00:00+00:00; clear it with `locus leave --force`, then `locus enter <alias>`"
         );
+    }
+
+    #[test]
+    fn not_pinned_and_binding_not_found_name_fix_commands_safely() {
+        let np = LocusError::NotPinned.to_string();
+        assert!(np.contains("no binding is pinned"), "{np}");
+        assert!(np.contains("`locus enter <alias>`"), "{np}");
+        assert!(np.contains("`locus binding list`"), "{np}");
+        assert!(np.contains("`locus quickstart`"), "{np}");
+
+        let plain = LocusError::BindingNotFound("acme".into()).to_string();
+        assert!(plain.contains("binding not found: acme"), "{plain}");
+        assert!(plain.contains("`locus binding list`"), "{plain}");
+        assert!(plain.contains("`locus binding add acme`"), "{plain}");
+
+        let hostile = LocusError::BindingNotFound("$(id)".into()).to_string();
+        assert!(hostile.contains("`locus binding add <alias>`"), "{hostile}");
+        assert!(!hostile.contains("`locus binding add $(id)`"), "{hostile}");
     }
 }

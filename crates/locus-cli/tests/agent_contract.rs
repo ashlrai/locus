@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{stderr, stdout};
+
 /// A throwaway operator: `LOCUS_HOME`, a fake `$HOME` (agent/client setup
 /// paths) and a project directory, all temporary.
 struct Env {
@@ -109,14 +113,6 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-fn stdout(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
-
 /// Exactly one JSON document on stdout, carrying `schema`.
 fn doc(o: &Output, schema: &str) -> Value {
     let text = stdout(o);
@@ -212,12 +208,91 @@ fn docs_exit_code_table_and_schema_catalogue_match_the_binary() {
         let id = s["schema"].as_str().unwrap();
         assert!(docs.contains(&format!("`{id}`")), "docs miss schema {id}");
     }
+    // Reverse direction: every id the docs table lists is emitted by the
+    // contract, so a stamped surface cannot drift out of the catalogue.
+    let emitted: std::collections::BTreeSet<&str> = contract["schemas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["schema"].as_str().unwrap())
+        .collect();
+    for id in docs.split('`').filter(|token| {
+        token.starts_with("locus.")
+            && token
+                .rsplit('.')
+                .next()
+                .is_some_and(|v| v.starts_with('v') && v[1..].parse::<u32>().is_ok())
+    }) {
+        assert!(
+            emitted.contains(id),
+            "docs list schema {id} missing from the emitted catalogue"
+        );
+    }
     // Human topic prints the same table.
     let human = stdout(&env.run(&["topic", "agent-contract"]));
     assert!(human.contains(&table), "{human}");
     // And `locus help topic` reaches it too.
     let via_help = env.run(&["help", "topic", "agent-contract", "--json"]);
     doc(&via_help, "locus.contract.v1");
+}
+
+#[test]
+fn docs_agent_contract_one_line_and_pretty_json_claims_match_binary() {
+    let env = Env::new();
+    let docs = read_repo("docs/agent-contract.md");
+    assert!(
+        docs.contains("`locus status`, `locus watch`, `locus version`, `locus capability status`,\n  `locus notify status`, `locus --ashlr-handshake` and the four `fleet-*` commands print one line"),
+        "docs/agent-contract.md one-line JSON list changed unexpectedly"
+    );
+
+    // Every command documented as one-line JSON emits exactly one line.
+    for (args, schema) in [
+        (&["status", "--json"][..], "locus.status.v1"),
+        (&["watch", "--once", "--json"][..], "locus.watch.v1"),
+        (&["version", "--json"][..], "locus.version.v1"),
+        (
+            &["capability", "status", "--json"][..],
+            "locus.capability.status.v1",
+        ),
+        (
+            &["notify", "status", "--json"][..],
+            "locus.notify.status.v1",
+        ),
+        (&["--ashlr-handshake"][..], "locus.ashlr.handshake.v1"),
+        (&["fleet-feed"][..], "locus.fleet_feed.v1"),
+        (&["fleet-denials"][..], "locus.fleet_denials.v1"),
+        (&["fleet-preflight"][..], "locus.fleet_preflight.v1"),
+        (&["fleet-outcomes"][..], "locus.fleet_outcomes.v1"),
+    ] {
+        let out = env.run(args);
+        doc(&out, schema);
+        let text = stdout(&out);
+        assert_eq!(
+            text.lines().count(),
+            1,
+            "{args:?} is documented as one-line JSON but printed:\n{text}"
+        );
+    }
+
+    // `verify claim --json` and `verify session --json` emit pretty JSON.
+    for (args, schema) in [
+        (
+            &["verify", "claim", "--text", "hello", "--json"][..],
+            "locus.verify.claim.v1",
+        ),
+        (
+            &["verify", "session", "--json"][..],
+            "locus.verify.session.v1",
+        ),
+    ] {
+        let out = env.run(args);
+        doc(&out, schema);
+        let text = stdout(&out);
+        assert!(
+            text.lines().count() > 1,
+            "{args:?} is documented as pretty JSON but printed one line:\n{text}"
+        );
+    }
 }
 
 #[test]
@@ -1401,7 +1476,13 @@ fn legacy_agent_setup_apply_with_dry_run_exits_one() {
     }
     let out = env.run(&["--json", "agent", "setup", "--apply", "--dry-run"]);
     let e = error_doc(&out, 1, "failure");
-    assert_eq!(e["error"], "pass only one of --apply or --dry-run");
+    let error = e["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("pass only one of --apply or --dry-run: ")
+            && error.contains("`locus agent setup --dry-run`")
+            && error.contains("`locus agent setup --apply`"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -11,14 +11,14 @@ use serde_json::json;
 
 pub(super) fn run(oneline: bool, json: bool) -> Result<()> {
     let s = store()?;
-    let _ = s.check_drift_and_freeze();
+    // Drift check + whoami in one pass: one pin read, one broker round trip.
+    let pin = s
+        .check_pin()
+        .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))?;
     let require_pin = find_workspace(&cwd())?
         .map(|(_, cfg)| cfg.require_pin)
         .unwrap_or(false);
-    match s
-        .active_session()
-        .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))?
-    {
+    match pin {
         None => {
             if json {
                 json_out::print_line(
@@ -44,11 +44,11 @@ pub(super) fn run(oneline: bool, json: bool) -> Result<()> {
                 }
             }
         }
-        Some(session) => {
-            let key = s.seal_key()?;
-            let seal_ok = session.verify_seal(&key).is_ok();
+        Some(pin) => {
+            let session = &pin.session;
+            let seal_ok = pin.seal_ok;
             let frozen = session.frozen;
-            let check = status_pin_check(&s, &session, seal_ok);
+            let check = status_pin_check(session, seal_ok, pin.whoami);
             let ok = seal_ok && check.usable && !frozen && !session.is_expired();
             if json {
                 json_out::print_line(
@@ -67,7 +67,7 @@ pub(super) fn run(oneline: bool, json: bool) -> Result<()> {
                         "namespaces": session.all_aliases(),
                         "authority_verified": check.verified,
                         "expires_at": session.expires_at.to_rfc3339(),
-                        "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                        "expires_in_secs": session.expires_in_secs(),
                         "ok": ok,
                         "error": check.error,
                         "recovery": check.recovery,

@@ -6,15 +6,15 @@
 
 Sibling: [Phantom](https://phm.dev) answers *can this secret enter the model?* Locus answers *as whom, against which tenant, right now?*
 
-Ecosystem: Locus is one of the [Ashlr](https://ashlr.ai) tools (Phantom, phantom-secrets, ashlr-plugin, Locus, Lexicon, ashlr-md, ashlr-stack). Together they aim to be a fully autonomous, code-first, agent-native software factory: agents do the work, and the human acts as a passive board member, chasing open-source RSI (recursive self-improvement). Agents working on this repo are part of that loop: follow the rules below and land each change as a pull request that passes the required CI Gate check (see [Build / test / lint](#build--test--lint)). See [README: Part of the Ashlr ecosystem](./README.md#part-of-the-ashlr-ecosystem).
+Ecosystem: Locus is one of the [Ashlr](https://ashlr.ai) tools (Phantom, phantom-secrets, ashlr-plugin, Locus, Lexicon, ashlr-md, ashlr-stack). Together they aim to be a fully autonomous, code-first, agent-native software factory: agents do the work, and the human acts as a passive board member, chasing open-source RSI (recursive self-improvement). Agents working on this repo are part of that loop: follow the rules below and land each change as a pull request that passes the required CI Gate check (see [Build / test / lint](https://github.com/ashlrai/locus/blob/main/AGENTS.md#build--test--lint)). See [README: Part of the Ashlr ecosystem](https://github.com/ashlrai/locus/blob/main/README.md#part-of-the-ashlr-ecosystem).
 
 ## Article 1: Full autonomy, always forward
 
-Follow the [Ashlr Fleet Constitution, Article 1](https://github.com/ashlrai/phantom/blob/master/AGENTS.md#article-1-full-autonomy-always-forward). Agents may open, arm auto-merge for and land Locus PRs through the required CI Gate when their standing scope allows. Agents may dispatch the [sanctioned release workflow](.github/workflows/release.yml) for an existing release tag after its required verification. Use the fork PR flow and honor Security GATES v3 and the fleet hold list. Preserve GitHub rulesets, required checks and reviews, and Locus human-only tenant pinning. No force-push to default branches, admin overrides, billing changes, secret disclosure, or making private material public.
+Follow the [Ashlr Fleet Constitution, Article 1](https://github.com/ashlrai/phantom/blob/master/AGENTS.md#article-1-full-autonomy-always-forward). Agents may open, arm auto-merge for and land Locus PRs through the required CI Gate when their standing scope allows. Agents may dispatch the [sanctioned release workflow](https://github.com/ashlrai/locus/blob/main/.github/workflows/release.yml) for an existing release tag after its required verification. Use the fork PR flow and honor Security GATES v3 and the fleet hold list. Preserve GitHub rulesets, required checks and reviews, and Locus human-only tenant pinning. No force-push to default branches, admin overrides, billing changes, secret disclosure, or making private material public.
 
 ## Using Locus from an agent
 
-You cannot pin. Ask a person to pin, then use the tools. Indexes: [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt), [docs/copy-paste.md](./docs/copy-paste.md), [docs/agent-contract.md](./docs/agent-contract.md).
+You cannot pin. Ask a person to pin, then use the tools. Indexes: [llms.txt](https://github.com/ashlrai/locus/blob/main/llms.txt), [llms-full.txt](https://github.com/ashlrai/locus/blob/main/llms-full.txt), [docs/copy-paste.md](https://github.com/ashlrai/locus/blob/main/docs/copy-paste.md), [docs/agent-contract.md](https://github.com/ashlrai/locus/blob/main/docs/agent-contract.md).
 
 One command, then a throwaway home. Run it as one shell so the pin's broker stays alive:
 
@@ -65,17 +65,17 @@ Rust workspace (`locus-core`, `locus-cli`, `locus-mcp`) implementing:
 - **Scope freeze** - model cannot override frozen `project_ref` / `team_id` / org allowlists
 - **Policy** - allow/deny + `require_approval` globs; local CLI labels are advisory and external authorization is fail-closed
 
-Early design docs ([DESIGN.md](./DESIGN.md), [PLAN.md](./PLAN.md)) use the codename `mmcp`; the product, crates, and binaries are **Locus**.
+Early design docs ([DESIGN.md](https://github.com/ashlrai/locus/blob/main/DESIGN.md), [PLAN.md](https://github.com/ashlrai/locus/blob/main/PLAN.md)) use the codename `mmcp`; the product, crates, and binaries are **Locus**.
 
 ## Build / test / lint
 
-One-command setup (safe to run again, no prompts): `node scripts/setup.mjs`. On macOS and Linux, `bash scripts/setup.sh` installs Node 20 first when it is missing. On Windows, `powershell -File scripts/setup.ps1` does the same. The setup installs Rust when it is missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Before pushing, `node scripts/fast-check.mjs` is the cross-platform merge gate (`bash scripts/fast-check.sh` on macOS and Linux). Details: [CONTRIBUTING.md](./CONTRIBUTING.md#start-here).
+One-command setup (safe to run again, no prompts): `node scripts/setup.mjs`. On macOS and Linux, `bash scripts/setup.sh` installs Node 20 first when it is missing. On Windows, `powershell -File scripts/setup.ps1` does the same. The setup installs Rust when it is missing, builds `locus`, and runs `locus --version` in a temporary `LOCUS_HOME`. Before pushing, `node scripts/fast-check.mjs` is the cross-platform merge gate (fmt, clippy, and affected tests; `bash scripts/fast-check.sh` on macOS and Linux skips `cargo test` unless `LOCUS_FAST_CHECK_TESTS=1`). Details: [CONTRIBUTING.md](https://github.com/ashlrai/locus/blob/main/CONTRIBUTING.md#start-here).
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
 
 cargo build --workspace
-cargo build --release -p locus-cli -p locus-mcp
+cargo build --release -p locus-cli   # builds both ./target/release/locus and ./target/release/locus-mcp
 cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -92,16 +92,16 @@ cargo install --locked --path crates/locus-cli
 ```
 
 Before pushing, run the local merge gate: `git fetch origin && node scripts/fast-check.mjs`
-(`bash scripts/fast-check.sh` is the same gate on macOS and Linux).
-(fmt, then clippy `-D warnings` and tests for the crates changed relative to `origin/main`).
+(fmt, then clippy `-D warnings` and tests for the crates changed relative to `origin/main`;
+`bash scripts/fast-check.sh` on macOS and Linux skips `cargo test` unless `LOCUS_FAST_CHECK_TESTS=1`).
 The required PR check, CI Gate (`.github/workflows/ci.yml`), runs fmt, clippy, wrapper,
 discoverability and crypto checks, path-selected sandbox tests and diff secret scans;
 the full test suite, release build and MSRV run on the daily schedule and on dispatch.
-See [CONTRIBUTING.md](./CONTRIBUTING.md#contribute-with-an-agent).
+See [CONTRIBUTING.md](https://github.com/ashlrai/locus/blob/main/CONTRIBUTING.md#contribute-with-an-agent).
 
 ### Safe local smoke (never touch real `~/.locus` in tests)
 
-The product quickstart is [Using Locus from an agent](#using-locus-from-an-agent). This block is for work on the repo.
+The product quickstart is [Using Locus from an agent](https://github.com/ashlrai/locus/blob/main/AGENTS.md#using-locus-from-an-agent). This block is for work on the repo.
 
 Run it as one shell script (one Bash call). The pin's authority broker lives
 only as long as the shell that pinned, so a pin made in one tool call is gone
@@ -162,7 +162,7 @@ Clients (Claude Code / Cursor / CLI / CI)
 
 Identity is resolved **at the gate**, not in the prompt. The agent does not choose an account; the session already *is* an account.
 
-Details: [docs/architecture.md](./docs/architecture.md), [DESIGN.md](./DESIGN.md).
+Details: [docs/architecture.md](https://github.com/ashlrai/locus/blob/main/docs/architecture.md), [DESIGN.md](https://github.com/ashlrai/locus/blob/main/DESIGN.md).
 
 ## Invariants (do not break)
 
@@ -193,7 +193,7 @@ Test surface lives primarily in `locus-core` unit tests + `crates/locus-core/tes
 - Secrets: zeroize where held; never log values; digests only in approval/audit records.
 - Test isolation uses `LOCUS_HOME`; no environment variable can enable `test:` credentials in production.
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) and [docs/adapters.md](./docs/adapters.md).
+See [CONTRIBUTING.md](https://github.com/ashlrai/locus/blob/main/CONTRIBUTING.md) and [docs/adapters.md](https://github.com/ashlrai/locus/blob/main/docs/adapters.md).
 
 ## Secrets - never commit
 
@@ -206,7 +206,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) and [docs/adapters.md](./docs/adapters.
 
 - Do **not** paste secrets into chat, commits, issues, or MCP tool args.
 - Use explicit `env:VAR` references for supported resolution; values must be supplied outside agent context. `phm:NAME` references remain readable but fail closed until a supported scoped bridge exists. Do not invoke or capture `phantom reveal` to emulate one.
-- Locus v0.5.0 and earlier have the incompatible legacy reveal adapter; every release from v0.5.1 onward fails closed for `phm:` credential resolution. See [credential compatibility](./docs/credential-compatibility.md).
+- Locus v0.5.0 and earlier have the incompatible legacy reveal adapter; every release from v0.5.1 onward fails closed for `phm:` credential resolution. See [credential compatibility](https://github.com/ashlrai/locus/blob/main/docs/credential-compatibility.md).
 - `test:VALUE` is available only inside compiled unit tests and is rejected by production binaries.
 - If a secret lands in git history, rotate it; do not only delete the file.
 
@@ -219,35 +219,35 @@ When the **user** has Locus wired (not when hacking this repo):
 3. If tools are missing or wrong tenant: ask the human to `locus pin <alias>`; do not claim you can re-pin. A pin alone gives control tools plus `locus_providers`; provider tools also need the client to launch `locus mcp --supervised`. If `locus_request_pin` says the binding does not exist, relay `locus binding list` / `locus binding add <alias>`, not `locus enter`.
 4. Destructive tools may block on `require_approval`. Only a closed external authorization envelope can release provider execution. Local CLI labels are advisory; do not retry after recording one.
 
-Firm / multi-client workflow: [docs/firm-mode.md](./docs/firm-mode.md).
+Firm / multi-client workflow: [docs/firm-mode.md](https://github.com/ashlrai/locus/blob/main/docs/firm-mode.md).
 
 ## Docs map
 
 | Doc | Topic |
 |-----|--------|
-| [CLAUDE.md](./CLAUDE.md) | Short dev quick-reference |
-| [CONTRIBUTING.md](./CONTRIBUTING.md#contribute-with-an-agent) | Contribute with an agent: setup, local merge gate, CI Gate, PR flow |
-| [docs/architecture.md](./docs/architecture.md) | System diagram (DESIGN distilled) |
-| [docs/policy.md](./docs/policy.md) | Policy rules, evaluation order, approval UX |
-| [docs/firm-mode.md](./docs/firm-mode.md) | Agencies: bindings, dual-control, workspaces |
-| [docs/agency-starter.md](./docs/agency-starter.md) | Agency starter kit + doctor single pane |
-| [examples/agency-starter/](./examples/agency-starter/) | Sample multi-client bindings + offboarding |
-| [docs/agent-contract.md](./docs/agent-contract.md) | `--json` schema ids, exit codes, `--dry-run`, non-interactive rules |
-| [docs/copy-paste.md](./docs/copy-paste.md) | Runnable copy-paste examples |
-| [docs/mcp.md](./docs/mcp.md) | Wire `locus-mcp` into clients (provider tools need `locus mcp --supervised`) |
-| [docs/onboarding.md](./docs/onboarding.md) | `locus onboard` wizard + multi-client, multi-tenant walkthrough |
-| [docs/adapters.md](./docs/adapters.md) | Write a provider adapter |
-| [docs/adapter-sdk.md](./docs/adapter-sdk.md) | Adapter SDK: freeze rules, tools, tests, registration |
-| [docs/credential-compatibility.md](./docs/credential-compatibility.md) | `env:` and `phm:` reference support by release |
-| [docs/workers.md](./docs/workers.md) | Synthetic vs MCP stdio workers |
-| [docs/hub-integration.md](./docs/hub-integration.md) | Phantom (hub) contract + agent report |
-| [docs/verification-plane.md](./docs/verification-plane.md) | Claim verify stubs (propose → verify → act) |
-| [integrations/phantom/](./integrations/phantom/) | Phantom hub drop-in TS + gateway/doctor snippets |
-| [GOALS.md](./GOALS.md) | Northstar goal loop (`locus goal status`) |
-| [DESIGN.md](./DESIGN.md) | Full design + threat model |
-| [PLAN.md](./PLAN.md) | Original phased plan (historical) |
-| [SECURITY.md](./SECURITY.md) | Vulnerability reporting |
+| [CLAUDE.md](https://github.com/ashlrai/locus/blob/main/CLAUDE.md) | Short dev quick-reference |
+| [CONTRIBUTING.md](https://github.com/ashlrai/locus/blob/main/CONTRIBUTING.md#contribute-with-an-agent) | Contribute with an agent: setup, local merge gate, CI Gate, PR flow |
+| [docs/architecture.md](https://github.com/ashlrai/locus/blob/main/docs/architecture.md) | System diagram (DESIGN distilled) |
+| [docs/policy.md](https://github.com/ashlrai/locus/blob/main/docs/policy.md) | Policy rules, evaluation order, approval UX |
+| [docs/firm-mode.md](https://github.com/ashlrai/locus/blob/main/docs/firm-mode.md) | Agencies: bindings, dual-control, workspaces |
+| [docs/agency-starter.md](https://github.com/ashlrai/locus/blob/main/docs/agency-starter.md) | Agency starter kit + doctor single pane |
+| [examples/agency-starter/](https://github.com/ashlrai/locus/blob/main/examples/agency-starter/) | Sample multi-client bindings + offboarding |
+| [docs/agent-contract.md](https://github.com/ashlrai/locus/blob/main/docs/agent-contract.md) | `--json` schema ids, exit codes, `--dry-run`, non-interactive rules |
+| [docs/copy-paste.md](https://github.com/ashlrai/locus/blob/main/docs/copy-paste.md) | Runnable copy-paste examples |
+| [docs/mcp.md](https://github.com/ashlrai/locus/blob/main/docs/mcp.md) | Wire `locus-mcp` into clients (provider tools need `locus mcp --supervised`) |
+| [docs/onboarding.md](https://github.com/ashlrai/locus/blob/main/docs/onboarding.md) | `locus onboard` wizard + multi-client, multi-tenant walkthrough |
+| [docs/adapters.md](https://github.com/ashlrai/locus/blob/main/docs/adapters.md) | Write a provider adapter |
+| [docs/adapter-sdk.md](https://github.com/ashlrai/locus/blob/main/docs/adapter-sdk.md) | Adapter SDK: freeze rules, tools, tests, registration |
+| [docs/credential-compatibility.md](https://github.com/ashlrai/locus/blob/main/docs/credential-compatibility.md) | `env:` and `phm:` reference support by release |
+| [docs/workers.md](https://github.com/ashlrai/locus/blob/main/docs/workers.md) | Synthetic vs MCP stdio workers |
+| [docs/hub-integration.md](https://github.com/ashlrai/locus/blob/main/docs/hub-integration.md) | Phantom (hub) contract + agent report |
+| [docs/verification-plane.md](https://github.com/ashlrai/locus/blob/main/docs/verification-plane.md) | Claim verify stubs (propose → verify → act) |
+| [integrations/phantom/](https://github.com/ashlrai/locus/blob/main/integrations/phantom/) | Phantom hub drop-in TS + gateway/doctor snippets |
+| [GOALS.md](https://github.com/ashlrai/locus/blob/main/GOALS.md) | Northstar goal loop (`locus goal status`) |
+| [DESIGN.md](https://github.com/ashlrai/locus/blob/main/DESIGN.md) | Full design + threat model |
+| [PLAN.md](https://github.com/ashlrai/locus/blob/main/PLAN.md) | Original phased plan (historical) |
+| [SECURITY.md](https://github.com/ashlrai/locus/blob/main/SECURITY.md) | Vulnerability reporting |
 
 ## Security reports
 
-Do **not** open a public issue for vulnerabilities. See [SECURITY.md](./SECURITY.md) → `support@ashlr.ai`.
+Do **not** open a public issue for vulnerabilities. See [SECURITY.md](https://github.com/ashlrai/locus/blob/main/SECURITY.md) → `support@ashlr.ai`.

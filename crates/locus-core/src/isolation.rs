@@ -9,10 +9,10 @@
 
 use crate::binding::{Binding, ProviderBinding};
 use crate::credential::{resolve_binding_secrets, CredentialRef, CredentialResolutionIssue};
-use crate::error::Result;
 use crate::session::Session;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 /// Complete environment map for an isolated child.
 #[derive(Debug, Clone)]
@@ -43,8 +43,48 @@ const RUNTIME_ENV_KEYS: &[&str] = &[
     "ComSpec",
 ];
 
-fn is_runtime_env_key(key: &str) -> bool {
+/// True when `key` is one of the minimal OS runtime environment variables
+/// (executables, locale, temp dirs) safe to forward across process boundaries.
+pub fn is_runtime_env_key(key: &str) -> bool {
     RUNTIME_ENV_KEYS.contains(&key) || key.starts_with("LC_")
+}
+
+/// True when `path` resolves to a regular file that is executable on this OS
+/// (any execute bit set on Unix; any regular file elsewhere).
+pub fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
+/// Locate a bare command name in a `PATH`-formatted directory list (first regular file wins).
+pub fn find_file_in_paths(name: &str, paths: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(paths)
+        .map(|d| d.join(name))
+        .find(|c| c.is_file())
+}
+
+/// Locate a bare command name on `PATH` (first regular file wins).
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    find_file_in_paths(name, &path)
+}
+
+/// Locate an executable command on `PATH` (first matching executable file wins).
+pub fn find_executable_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(name))
+        .find(|c| is_executable_file(c))
 }
 
 /// Build isolated env. When `resolve_secrets` is true, CredentialRefs are
@@ -330,22 +370,6 @@ pub fn build_isolated_env_for_provider_opts(
     let mut scoped = binding.clone();
     scoped.providers = vec![provider.clone()];
     build_isolated_env_opts(session, &scoped, resolve_secrets)
-}
-
-/// Fallible variant that propagates resolve errors when soft mode is off.
-pub fn build_isolated_env_strict(session: &Session, binding: &Binding) -> Result<IsolatedEnv> {
-    let env = build_isolated_env_opts(session, binding, true);
-    if !env.secrets_failed.is_empty() {
-        return Err(crate::error::LocusError::msg(format!(
-            "credential resolve failed: {}",
-            env.secrets_failed
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        )));
-    }
-    Ok(env)
 }
 
 /// Build the **export surface** for CI mint JSON / `locus ci env`.
@@ -781,10 +805,10 @@ mod tests {
     }
 
     #[test]
-    fn isolated_env_strict_errors_when_resolution_fails() {
+    fn isolated_env_records_redacted_failure_when_resolution_fails() {
         if !crate::test_support::run_in_isolated_process(
             module_path!(),
-            "isolated_env_strict_errors_when_resolution_fails",
+            "isolated_env_records_redacted_failure_when_resolution_fails",
         ) {
             return;
         }
@@ -812,12 +836,6 @@ mod tests {
         assert!(!soft.vars.contains_key("SUPABASE_ACCESS_TOKEN"));
         let soft_serialized = serde_json::to_string(&soft.secrets_failed).unwrap();
         assert!(!soft_serialized.contains("LOCUS_STRICT_MISSING"));
-
-        let err = build_isolated_env_strict(&session, &binding).unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("credential resolve failed"));
-        assert!(msg.contains("unavailable") || msg.contains("provider=supabase"));
-        assert!(!msg.contains("LOCUS_STRICT_MISSING"));
     }
 
     #[test]
@@ -893,5 +911,26 @@ mod tests {
         let denied = build_ci_env_map(&session, &binding, false);
         assert!(!denied.contains_key("SUPABASE_ACCESS_TOKEN"));
         assert!(!denied.values().any(|v| v == "ci-exact-secret"));
+    }
+
+    #[test]
+    fn path_walk_finds_file_only_in_listed_dirs() {
+        let with = tempfile::tempdir().unwrap();
+        let without = tempfile::tempdir().unwrap();
+        let hit_file = with.path().join("phantom");
+        std::fs::write(&hit_file, b"").unwrap();
+        let hit = std::env::join_paths([without.path(), with.path()]).unwrap();
+        assert_eq!(find_file_in_paths("phantom", &hit), Some(hit_file.clone()));
+        let miss = std::env::join_paths([without.path()]).unwrap();
+        assert_eq!(find_file_in_paths("phantom", &miss), None);
+        assert_eq!(find_file_in_paths("phantom", OsStr::new("")), None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(!is_executable_file(&hit_file));
+            std::fs::set_permissions(&hit_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(is_executable_file(&hit_file));
+        }
     }
 }

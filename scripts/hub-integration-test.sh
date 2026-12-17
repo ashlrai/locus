@@ -53,7 +53,7 @@ SMOKE_PROJ="$(make_smoke_dir locus-hub-int-proj)"
 
 # Keep the documented prerequisites and verification commands covered by this suite.
 node --test "$ROOT/integrations/phantom/readme.test.mjs"
-node --experimental-strip-types --test "$ROOT/integrations/phantom/mcp-config.test.mjs" "$ROOT/integrations/phantom/mcp-atomic-write.test.mjs" "$ROOT/integrations/phantom/mcp-preflight.test.mjs"
+node --experimental-strip-types --test "$ROOT/integrations/phantom/mcp-config.test.mjs" "$ROOT/integrations/phantom/mcp-atomic-write.test.mjs" "$ROOT/integrations/phantom/mcp-preflight.test.mjs" "$ROOT/integrations/phantom/boundary-types.test.mjs"
 
 if ! locus agent report --help >/dev/null 2>&1; then
   echo "building locus with agent report…"
@@ -138,7 +138,7 @@ scan_for_canary() {
 REPORT="$(locus agent report --json 2>/dev/null || true)"
 if ! printf '%s' "$REPORT" | jq -e . >/dev/null 2>&1; then
   bad "agent report not JSON"
-  echo "$REPORT" | head -c 400
+  head -c 400 <<<"$REPORT"
 else
   if printf '%s' "$REPORT" | jq -e '
     (.required_servers | index("locus") != null)
@@ -159,7 +159,7 @@ else
   # filesystem canary scan in tests/integration/phantom_locus.rs fails the
   # test if a path cannot be listed, statted, or read. An incomplete scan
   # cannot prove the canary absent: an unreadable path could hide a leak.
-  if printf '%s' "$REPORT" | grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|"credential_ref"|phm:|env:|test:'; then
+  if grep -EEq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|"credential_ref"|phm:|env:|test:' <<< "$REPORT"; then
     bad "possible secret or credential locator material in agent report"
   else
     ok "agent report secret hygiene"
@@ -1063,7 +1063,7 @@ else
       ok "mt: GET /mcp capabilities mode=multi_tenant grant-scoped"
     else
       bad "mt: capabilities as tenant A (got $st)"
-      jq -c 'del(.tools)' "$MT_BODY" 2>/dev/null | head -c 300 || true
+      head -c 300 <<<"$(jq -c 'del(.tools)' "$MT_BODY" 2>/dev/null || true)" || true
     fi
 
     # Initialize as tenant A → grant-bound Mcp-Session-Id.
@@ -1147,7 +1147,7 @@ else
     else
       bad "mt: locus mcp list roster contract"
     fi
-    if printf '%s' "$MT_LIST_JSON" | grep -q 'lmt_'; then
+    if grep -q 'lmt_' <<< "$MT_LIST_JSON"; then
       bad "mt: list roster leaked bearer token material"
     else
       ok "mt: list roster bearer hygiene"

@@ -91,19 +91,8 @@ fn load_or_create_key(home: &Path) -> Result<SealKey> {
         Ok(s) => SealKey::from_hex(&s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let key = SealKey::generate();
-            let mut opts = fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            match opts.open(&path) {
-                Ok(mut f) => {
-                    f.write_all(key.to_hex().as_bytes())?;
-                    f.sync_all()?;
-                    Ok(key)
-                }
+            match crate::fs_atomic::write_private_new(&path, key.to_hex().as_bytes()) {
+                Ok(()) => Ok(key),
                 // Another process created it first: use theirs.
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     SealKey::from_hex(&fs::read_to_string(&path)?)

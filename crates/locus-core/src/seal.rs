@@ -8,6 +8,15 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// `bytes` fresh random bytes (thread-local CSPRNG) as lowercase hex
+/// (`2 * bytes` chars). The one minting helper for opaque ids, nonces,
+/// challenges and capabilities; prefix at the call site (`ses_`, `appr_`).
+pub fn random_hex(bytes: usize) -> String {
+    let mut value = vec![0_u8; bytes];
+    rand::thread_rng().fill_bytes(&mut value);
+    hex::encode(value)
+}
+
 /// 256-bit daemon sealing key. Zeroized on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SealKey([u8; 32]);
@@ -24,13 +33,13 @@ impl SealKey {
     }
 
     pub fn from_hex(s: &str) -> Result<Self> {
-        let bytes = hex::decode(s.trim()).map_err(|e| LocusError::msg(e.to_string()))?;
-        if bytes.len() != 32 {
-            return Err(LocusError::msg("seal key must be 32 bytes (64 hex chars)"));
-        }
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&bytes);
-        Ok(Self(arr))
+        // One fixed message for every malformed input: `hex`'s own error
+        // quotes the offending character, which would echo key material.
+        hex::decode(s.trim())
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters)"))
     }
 
     pub fn to_hex(&self) -> String {
@@ -46,16 +55,24 @@ impl SealKey {
 
     pub fn verify(&self, material: &str, seal: &str) -> bool {
         let expected = self.seal(material);
-        // Constant-time-ish compare via hmac crate's approach: equal lengths then byte xor
-        if expected.len() != seal.len() {
-            return false;
-        }
-        let mut diff = 0u8;
-        for (a, b) in expected.bytes().zip(seal.bytes()) {
-            diff |= a ^ b;
-        }
-        diff == 0
+        constant_time_eq(expected.as_bytes(), seal.as_bytes())
     }
+}
+
+/// Constant-time equality over equal-length byte slices.
+///
+/// Returns `false` on length mismatch; otherwise XOR-folds every byte without
+/// short-circuiting so equal-length secrets (HMACs, bearer tokens, capabilities)
+/// do not leak byte positions via timing.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Canonical seal material for a session.
@@ -80,6 +97,18 @@ mod tests {
         assert!(key.verify(&m, &s));
         assert!(!key.verify(&m, "hmac-sha256:deadbeef"));
         assert!(!key.verify("tampered", &s));
+    }
+
+    #[test]
+    fn random_hex_is_lowercase_hex_of_the_requested_width_and_fresh() {
+        for bytes in [0, 8, 12, 16, 32] {
+            let value = random_hex(bytes);
+            assert_eq!(value.len(), bytes * 2);
+            assert!(value
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+        }
+        assert_ne!(random_hex(16), random_hex(16));
     }
 
     #[test]
@@ -123,12 +152,23 @@ mod tests {
             &"00".repeat(33),
             &"zz".repeat(32),
         ] {
-            assert!(SealKey::from_hex(input).is_err());
+            let err = SealKey::from_hex(input).err().unwrap().to_string();
+            assert_eq!(err, "seal key must be 32 bytes (64 hex characters)");
         }
         let hex = "ab".repeat(32);
         assert_eq!(
             SealKey::from_hex(&format!("  {hex}\n")).unwrap().to_hex(),
             hex
         );
+    }
+
+    #[test]
+    fn constant_time_eq_handles_equal_mismatch_and_lengths() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"Secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+        assert!(!constant_time_eq(b"", b"x"));
     }
 }

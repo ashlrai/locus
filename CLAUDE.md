@@ -12,7 +12,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 
-cargo run -p locus-cli -- --help
+cargo run -p locus-cli --bin locus -- --help
 cargo run -p locus-mcp --   # stdio MCP; do not print logs on stdout
 ```
 
@@ -81,7 +81,7 @@ Clients → data plane (locus-mcp / exec)
 | `crates/locus-core/src/seal.rs` | Session HMAC |
 | `crates/locus-core/src/adapters/mod.rs` | `ProviderAdapter`, freeze helpers, dispatch |
 | `crates/locus-core/src/workspace.rs` | `.locus.toml` walk + allowlist |
-| `crates/locus-mcp/src/main.rs` | MCP tool catalog + call gate |
+| `crates/locus-mcp/src/lib.rs` | MCP tool catalog + call gate |
 | `DESIGN.md` | Full architecture + threat model |
 | `AGENTS.md` | Agent-oriented rules and never-commit secrets |
 

@@ -5,11 +5,10 @@
 //! summary. **Never** tokens, credential refs, or resolved secrets.
 
 use crate::anchor::{self, AnchorDecision, SessionAnchor};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -160,9 +159,7 @@ impl HttpSessionMap {
         }
         // Opaque 128-bit id (hex). Collision retry is extremely unlikely.
         for _ in 0..8 {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let id = hex::encode(bytes);
+            let id = locus_core::seal::random_hex(16);
             if self.sessions.contains_key(&id) || self.disk_exists(&id) {
                 continue;
             }
@@ -203,9 +200,7 @@ impl HttpSessionMap {
             return Err(HttpSessionError::Capacity);
         }
         for _ in 0..8 {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let id = hex::encode(bytes);
+            let id = locus_core::seal::random_hex(16);
             if self.sessions.contains_key(&id) || self.disk_exists(&id) {
                 continue;
             }
@@ -459,11 +454,6 @@ impl HttpSessionMap {
         self.sessions.len()
     }
 
-    #[cfg(test)]
-    pub fn persist_dir(&self) -> Option<&Path> {
-        self.persist_dir.as_deref()
-    }
-
     /// Test helper: insert with an explicit last_seen (for TTL).
     #[cfg(test)]
     pub fn insert_for_test(&mut self, id: impl Into<String>, last_seen: SystemTime) {
@@ -698,7 +688,7 @@ fn read_disk_records(dir: &Path, ttl: Duration) -> Vec<HttpSessionDiskRecord> {
     out
 }
 
-/// Atomic write: temp file + `sync_all` + rename. Mode 0600 on Unix.
+/// Owner-only atomic write (see [`locus_core::fs_atomic`]).
 fn write_http_session_atomic(
     dir: &Path,
     final_path: &Path,
@@ -707,17 +697,7 @@ fn write_http_session_atomic(
     fs::create_dir_all(dir)?;
     let bytes =
         serde_json::to_vec(rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    // Unique temp name avoids clobbering concurrent writers for other ids.
-    let mut nonce = [0u8; 4];
-    rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = dir.join(format!(".{}.{}.tmp", rec.id, hex::encode(nonce)));
-    locus_core::fs_atomic::write_private_atomic(&tmp, final_path, &bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(final_path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    locus_core::fs_atomic::write_private(final_path, &bytes)
 }
 
 /// Resolve directory for HTTP session files.
@@ -940,7 +920,7 @@ mod tests {
     #[test]
     fn with_persist_dir_none_is_memory_only() {
         let mut map = HttpSessionMap::new(Duration::from_secs(60), 8).with_persist_dir(None);
-        assert!(map.persist_dir().is_none());
+        assert!(map.persist_dir.is_none());
         let id = map.mint().unwrap();
         map.clear_memory();
         assert!(!map.touch(&id));

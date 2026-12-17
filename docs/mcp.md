@@ -413,10 +413,11 @@ locus agent setup --dry-run --client generic
 With the global `--json`, `locus setup` prints one JSON object instead,
 starting with `"schema": "locus.setup.v1"`:
 `{"ok", "client", "written": [paths], "serves": "control_tools", "supervised_command"}`
-after a write, or `"entry"` (mcpServers JSON) / `"entry_toml"` (Codex-style
-TOML) with `"written": []` for `--print` and `generic`. With `--dry-run` it
-prints a `locus.plan.v1` plan naming the files it would merge and writes
-nothing.
+after a write, or `"written": []` with `"entry"` (mcpServers JSON, for
+`claude`/`cursor`/`gemini`), `"entry_toml"` (Codex-style TOML, for
+`codex`/`grok`), or both (`generic`) for `--print` and `generic`. With
+`--dry-run` it prints a `locus.plan.v1` plan naming the files it would merge
+and writes nothing.
 
 Point the client at `locus-mcp` (absolute path for GUI launchers with a
 minimal PATH). `LOCUS_GROK_MCP_CONFIG` doubles as the probe override for such

@@ -8,7 +8,7 @@
 
 ## How I tested it
 
-- [ ] `git fetch origin && bash scripts/fast-check.sh` passes (fmt, plus clippy `-D warnings` and tests for the crates this PR touches)
+- [ ] `git fetch origin && node scripts/fast-check.mjs` passes (fmt, plus clippy `-D warnings` and tests for the crates this PR touches; on macOS/Linux, `LOCUS_FAST_CHECK_TESTS=1 bash scripts/fast-check.sh` runs the same checks)
 - [ ] Docs changes: the docs checks in CONTRIBUTING.md ("Test") pass, and `node apps/web/discoverability.mjs --check` passes (run it without `--check` to regenerate)
 - [ ] Any local smoke used a throwaway `LOCUS_HOME`, never a real `~/.locus`
 
@@ -17,6 +17,7 @@
 - [ ] Fails closed: invalid seals, scope mismatches, and unknown providers deny instead of allowing
 - [ ] No raw tokens in bindings (CredentialRefs only), and nothing new printed to `locus-mcp` stdout
 - [ ] Docs/README updated if a CLI flag, adapter, MCP tool, or other behavior changed
+- [ ] No agent scratch notes, job evidence, or build outputs committed (put evidence in this PR body)
 
 ## Notes for reviewers
 

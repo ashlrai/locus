@@ -1,5 +1,7 @@
 # Client A — read-only surface (audit / schema review).
 # Prefer this alias when you do not need deploy or mutate tools.
+# Never put raw secrets here; use env: refs. phm: refs parse but fail closed
+# until a scoped Phantom bridge exists (docs/credential-compatibility.md).
 
 [binding]
 id = "bnd_client_a_ro"

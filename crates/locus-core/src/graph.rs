@@ -144,7 +144,9 @@ impl GraphEnvelope {
         let env: Self = serde_json::from_slice(data)?;
         if env.version != GRAPH_VERSION {
             return Err(LocusError::msg(format!(
-                "unsupported graph version {} (want {GRAPH_VERSION})",
+                "unsupported graph version {} (this locus reads version {GRAPH_VERSION}): the file was \
+                 written by a different Locus release — re-export it with a matching release \
+                 (`locus graph export --out <file>`), or upgrade this locus",
                 env.version
             )));
         }
@@ -176,9 +178,12 @@ fn binding_to_body(b: &Binding) -> BindingBody {
 fn scrub_export_credential_refs(b: &Binding) -> Result<()> {
     for p in &b.providers {
         crate::credential::CredentialRef::validate(&p.credential_ref).map_err(|_| {
+            let safe = crate::recovery::alias_or_placeholder(&b.alias);
             LocusError::msg(format!(
-                "binding '{}': invalid credential configuration",
-                b.alias
+                "cannot export binding '{safe}': a provider `credential_ref` is not an explicit \
+                 `env:VAR` or `phm:NAME` pointer, and Locus never exports raw values — fix it in \
+                 `$LOCUS_HOME/bindings/{safe}.toml` (check with `locus doctor`), then re-run \
+                 `locus graph export`"
             ))
         })?;
     }
@@ -204,10 +209,28 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; KEY_LEN]>>
     Ok(key)
 }
 
+/// An empty passphrase would encrypt the graph under a key anyone can derive.
+fn empty_passphrase() -> LocusError {
+    LocusError::msg(format!(
+        "graph passphrase is empty: Locus will not encrypt or decrypt a binding graph without \
+         one — type a passphrase at the prompt, or set a non-empty {ENV_PASSPHRASE} and re-run \
+         the `locus graph` command"
+    ))
+}
+
+/// The file starts like a graph export but its payload cannot be decoded.
+fn damaged_graph(what: &str) -> LocusError {
+    LocusError::msg(format!(
+        "graph file is damaged ({what}): it was truncated or edited after export, and the \
+         passphrase cannot recover it — copy the file again from where it was exported, or \
+         write a fresh one with `locus graph export --out <file>`"
+    ))
+}
+
 /// Encrypt cleartext JSON into a LOCUSGRAPH1 file blob.
 pub fn encrypt_graph(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     if passphrase.is_empty() {
-        return Err(LocusError::msg("graph passphrase must not be empty"));
+        return Err(empty_passphrase());
     }
     let mut salt = [0u8; SALT_LEN];
     let mut nonce_bytes = [0u8; NONCE_LEN];
@@ -236,24 +259,25 @@ pub fn encrypt_graph(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>> {
 /// Decrypt a LOCUSGRAPH1 file blob to cleartext JSON bytes.
 pub fn decrypt_graph(file_bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     if passphrase.is_empty() {
-        return Err(LocusError::msg("graph passphrase must not be empty"));
+        return Err(empty_passphrase());
     }
     if !file_bytes.starts_with(MAGIC) {
         return Err(LocusError::msg(
-            "not a Locus graph file (missing LOCUSGRAPH1 magic)",
+            "not a Locus graph file (missing LOCUSGRAPH1 magic): only files written by \
+             `locus graph export --out <file>` can be imported — check the path, or re-export",
         ));
     }
     let b64 = std::str::from_utf8(&file_bytes[MAGIC.len()..])
-        .map_err(|_| LocusError::msg("graph file is not valid UTF-8 after magic"))?
+        .map_err(|_| damaged_graph("its payload is not text"))?
         .trim();
     if b64.is_empty() {
-        return Err(LocusError::msg("graph file has empty payload"));
+        return Err(damaged_graph("its payload is empty"));
     }
     let packed = B64
         .decode(b64)
-        .map_err(|e| LocusError::msg(format!("graph base64 decode: {e}")))?;
+        .map_err(|_| damaged_graph("its payload is not valid base64"))?;
     if packed.len() < SALT_LEN + NONCE_LEN + 16 {
-        return Err(LocusError::msg("graph ciphertext too short"));
+        return Err(damaged_graph("its payload is too short"));
     }
     let salt = &packed[..SALT_LEN];
     let nonce_bytes = &packed[SALT_LEN..SALT_LEN + NONCE_LEN];
@@ -262,9 +286,13 @@ pub fn decrypt_graph(file_bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let key = derive_key(passphrase, salt)?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key[..]));
     let nonce = Nonce::from_slice(nonce_bytes);
-    cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| LocusError::msg("graph decrypt failed (wrong passphrase or corrupt file)"))
+    cipher.decrypt(nonce, ciphertext).map_err(|_| {
+        LocusError::msg(format!(
+            "graph decrypt failed: wrong passphrase or corrupt file — set {ENV_PASSPHRASE} to the \
+                 passphrase used at export and re-run `locus graph import <file>`, or re-export \
+                 with `locus graph export --out <file>`"
+        ))
+    })
 }
 
 /// Resolve passphrase from `LOCUS_GRAPH_PASSPHRASE` or interactive TTY prompt.
@@ -285,12 +313,14 @@ pub fn resolve_passphrase() -> Result<Zeroizing<String>> {
             .map_err(|e| LocusError::msg(format!("read passphrase: {e}")))?;
         let p = line.trim_end_matches(['\r', '\n']).to_string();
         if p.is_empty() {
-            return Err(LocusError::msg("graph passphrase must not be empty"));
+            return Err(empty_passphrase());
         }
         return Ok(Zeroizing::new(p));
     }
     Err(LocusError::msg(format!(
-        "{ENV_PASSPHRASE} is required for non-interactive graph export/import"
+        "graph passphrase unavailable: {ENV_PASSPHRASE} is not set and stdin is not a terminal, \
+         so Locus cannot prompt — set it for the one command, e.g. \
+         `{ENV_PASSPHRASE}=\"<passphrase>\" locus graph export`"
     )))
 }
 
@@ -438,6 +468,24 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_version_names_the_fix_commands() {
+        let mut env = GraphEnvelope::build(vec![], vec![], GraphMeta::default()).unwrap();
+        env.version = GRAPH_VERSION + 1;
+        let err = GraphEnvelope::from_json_bytes(&env.to_json_bytes().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!(
+                "unsupported graph version {} (this locus reads version {GRAPH_VERSION})",
+                GRAPH_VERSION + 1
+            )),
+            "{err}"
+        );
+        assert!(err.contains("`locus graph export --out <file>`"), "{err}");
+        assert!(err.contains("upgrade this locus"), "{err}");
+    }
+
+    #[test]
     fn empty_graph_builds_and_roundtrips() {
         let env = GraphEnvelope::build(vec![], vec![], GraphMeta::default()).unwrap();
         assert_eq!(env.version, GRAPH_VERSION);
@@ -462,7 +510,49 @@ mod tests {
 
     #[test]
     fn empty_passphrase_rejected() {
-        assert!(encrypt_graph(b"x", "").is_err());
-        assert!(decrypt_graph(MAGIC, "").is_err());
+        for err in [
+            encrypt_graph(b"x", "").unwrap_err(),
+            decrypt_graph(MAGIC, "").unwrap_err(),
+        ] {
+            let err = err.to_string();
+            assert!(err.starts_with("graph passphrase is empty"), "{err}");
+            assert!(err.contains(ENV_PASSPHRASE), "{err}");
+            assert!(err.contains("`locus graph`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn damaged_graph_files_say_what_is_wrong_and_how_to_replace_them() {
+        let with_payload = |payload: &[u8]| [MAGIC, payload].concat();
+        for (file, what) in [
+            (with_payload(b""), "its payload is empty"),
+            (with_payload(b"  \n"), "its payload is empty"),
+            (with_payload(&[0xff, 0xfe]), "its payload is not text"),
+            (
+                with_payload(b"not*base64"),
+                "its payload is not valid base64",
+            ),
+            (with_payload(b"AAAA"), "its payload is too short"),
+        ] {
+            let err = decrypt_graph(&file, "pw").unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!("graph file is damaged ({what})")),
+                "{err}"
+            );
+            assert!(err.contains("truncated or edited after export"), "{err}");
+            assert!(err.contains("`locus graph export --out <file>`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn export_refuses_a_raw_credential_ref_and_names_the_binding_file() {
+        let mut b = sample_binding("acme", "acme");
+        b.providers[0].credential_ref = "ghp_rawtokenvalue".into();
+        let err = scrub_export_credential_refs(&b).unwrap_err().to_string();
+        assert!(err.starts_with("cannot export binding 'acme'"), "{err}");
+        assert!(err.contains("`$LOCUS_HOME/bindings/acme.toml`"), "{err}");
+        assert!(err.contains("`locus doctor`"), "{err}");
+        assert!(err.contains("`locus graph export`"), "{err}");
+        assert!(!err.contains("ghp_rawtokenvalue"), "{err}");
     }
 }

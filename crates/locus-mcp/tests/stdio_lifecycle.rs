@@ -5,23 +5,14 @@
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
-fn mcp_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("CARGO_BIN_EXE_locus-mcp") {
-        return PathBuf::from(p);
-    }
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.pop();
-    p.push("target");
-    p.push("debug");
-    p.push("locus-mcp");
-    p
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::mcp_bin;
 
 /// NDJSON client. The executor capability is always cleared, as for the
 /// plain entry `locus setup` writes into client configs.
@@ -297,6 +288,16 @@ fn unpinned_plain_entry_still_says_unpinned() {
     );
     let (body, _) = c.tool(2, "locus_status");
     assert_eq!(body["pinned"], false);
+    let list = c.request(3, "tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    assert!(tools
+        .iter()
+        .all(|t| t["name"].as_str().unwrap().starts_with("locus_")));
+    let (body, is_error) = c.tool(4, "github.scope");
+    assert!(is_error);
+    assert_eq!(body["error"], "not_pinned");
+    assert_eq!(body["issues"], json!(["not_pinned"]));
 }
 
 /// `locus-mcp --version` / `-V` print the version on stdout and exit 0
@@ -316,4 +317,117 @@ fn version_flag_prints_version_and_exits_zero() {
             "{flag}"
         );
     }
+}
+
+#[test]
+fn cli_errors_are_actionable_and_suppress_backtraces_unless_debug_is_set() {
+    // Default (even with RUST_BACKTRACE=1): actionable message on stderr, empty stdout, no stack trace.
+    let out = Command::new(mcp_bin())
+        .arg("--multi-tenant")
+        .env("RUST_BACKTRACE", "1")
+        .env_remove("LOCUS_MCP_HTTP")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run locus-mcp");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "MCP stdout must stay sacred");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--multi-tenant requires --http"), "{err}");
+    assert!(err.contains("`locus-mcp --http --multi-tenant`"), "{err}");
+    assert!(
+        !err.contains("Stack backtrace:") && !err.contains("stack backtrace"),
+        "default stderr must not include a backtrace:\n{err}"
+    );
+
+    // With --debug (even with RUST_BACKTRACE=0): stderr includes Stack backtrace, stdout still empty.
+    let debug = Command::new(mcp_bin())
+        .args(["--debug", "--multi-tenant"])
+        .env("RUST_BACKTRACE", "0")
+        .env_remove("LOCUS_MCP_HTTP")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run locus-mcp --debug");
+    assert!(!debug.status.success());
+    assert!(debug.stdout.is_empty(), "MCP stdout must stay sacred");
+    let debug_err = String::from_utf8_lossy(&debug.stderr);
+    assert!(
+        debug_err.contains("--multi-tenant requires --http")
+            && debug_err.contains("Stack backtrace:"),
+        "expected backtrace under --debug:\n{debug_err}"
+    );
+}
+
+#[test]
+fn http_bind_busy_recursive_launch_and_flag_errors_name_exact_fix_commands() {
+    // Recursive launch from an upstream worker names where to remove it.
+    let out = Command::new(mcp_bin())
+        .env("LOCUS_MCP_UPSTREAM_CHILD", "1")
+        .env("RUST_BACKTRACE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run locus-mcp");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "MCP stdout must stay sacred");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("refusing recursive multiplexor launch"),
+        "{err}"
+    );
+    assert!(err.contains("`locus binding show <alias>`"), "{err}");
+    assert!(!err.contains("Stack backtrace:"), "{err}");
+
+    // Missing/duplicate flag values name exact commands without leaking backtraces.
+    for (args, needle) in [
+        (
+            &["--peers"][..],
+            "`locus-mcp --http --multi-tenant --peers <engines.json>`",
+        ),
+        (
+            &["--peers", "a.json", "--peers", "b.json"][..],
+            "`locus-mcp --http --multi-tenant --peers <engines.json>`",
+        ),
+        (
+            &["--swarm"][..],
+            "`locus-mcp --http --multi-tenant --swarm <graph.json>`",
+        ),
+        (
+            &["--swarm", "a.json", "--swarm", "b.json"][..],
+            "`locus-mcp --http --multi-tenant --swarm <graph.json>`",
+        ),
+        (&["--route"][..], "`locus-mcp --route github`"),
+        (&["--route", "BAD"][..], "`locus-mcp --route github`"),
+    ] {
+        let out = Command::new(mcp_bin())
+            .args(args)
+            .env("RUST_BACKTRACE", "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run locus-mcp");
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?}: MCP stdout must stay sacred"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{args:?}: {err}");
+        assert!(!err.contains("Stack backtrace:"), "{args:?}: {err}");
+    }
+
+    // Occupied HTTP bind port names the exact `--http` flag fix.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = occupied.local_addr().unwrap().to_string();
+    let out = Command::new(mcp_bin())
+        .args(["--http", &addr])
+        .env("LOCUS_MCP_HTTP_TOKEN", "test-token")
+        .env("RUST_BACKTRACE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run locus-mcp --http");
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "MCP stdout must stay sacred");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("already in use"), "{err}");
+    assert!(err.contains("`locus-mcp --http 127.0.0.1:<port>`"), "{err}");
+    assert!(!err.contains("Stack backtrace:"), "{err}");
+    drop(occupied);
 }

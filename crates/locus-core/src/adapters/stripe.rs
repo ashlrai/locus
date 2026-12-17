@@ -1,19 +1,12 @@
-use super::{freeze_bool_arg, freeze_string_arg, AdapterTool, ProviderAdapter, ToolCallResult};
+use super::{
+    freeze_bool_arg, freeze_string_arg, frozen_livemode, AdapterTool, ProviderAdapter,
+    ToolCallResult,
+};
 use crate::binding::{Binding, ProviderBinding};
 use crate::error::Result;
 use serde_json::{json, Value};
 
 pub struct StripeAdapter;
-
-/// Resolved livemode from binding scope (`extra.livemode`, else inverse of `read_only`).
-fn frozen_livemode(provider: &ProviderBinding) -> Option<bool> {
-    provider
-        .scope
-        .extra
-        .get("livemode")
-        .and_then(|v| v.as_bool())
-        .or(provider.scope.read_only.map(|ro| !ro))
-}
 
 impl ProviderAdapter for StripeAdapter {
     fn name(&self) -> &'static str {

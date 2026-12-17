@@ -6,7 +6,6 @@ use crate::binding::Binding;
 use crate::error::{LocusError, Result};
 use crate::seal::{seal_material, SealKey};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
@@ -208,22 +207,6 @@ impl Session {
         session
     }
 
-    pub fn with_mode(mut self, mode: SessionMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    pub fn with_binding_fp(mut self, fp: impl Into<String>) -> Self {
-        self.binding_fp = Some(fp.into());
-        self
-    }
-
-    pub fn with_namespaces(mut self, namespaces: Vec<String>, fps: Vec<String>) -> Self {
-        self.namespaces = namespaces;
-        self.namespace_fps = fps;
-        self
-    }
-
     /// All binding aliases in this session (primary first).
     pub fn all_aliases(&self) -> Vec<String> {
         let mut out = vec![self.binding_alias.clone()];
@@ -358,6 +341,11 @@ impl Session {
         Utc::now() > self.expires_at
     }
 
+    /// Whole seconds until expiry, floored at 0 once expired.
+    pub fn expires_in_secs(&self) -> i64 {
+        (self.expires_at - Utc::now()).num_seconds().max(0)
+    }
+
     /// True when the seal is current-version, not legacy, and its HMAC
     /// verifies. Ignores expiry and frozen state, so an expired pin can be
     /// recognised as authentic (and therefore safely treated as absent).
@@ -469,9 +457,7 @@ pub fn binding_fingerprint(binding: &Binding) -> String {
 }
 
 fn mint_session_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("ses_{}", hex::encode(buf))
+    format!("ses_{}", crate::seal::random_hex(12))
 }
 
 /// Parse human TTL like "8h", "90m", "1d", "3600s".
@@ -481,16 +467,23 @@ pub fn parse_ttl(s: &str) -> Result<Duration> {
         return Ok(Duration::hours(8));
     }
     // The suffix split is byte-based; reject non-ASCII content before indexing UTF-8.
+    let invalid = || {
+        LocusError::msg(format!(
+            "invalid ttl '{s}': use a whole number with an s, m, h, or d suffix (e.g. 30m, 8h, 1d)"
+        ))
+    };
     if !s.is_ascii() {
-        return Err(LocusError::msg(format!("invalid ttl: {s}")));
+        return Err(invalid());
     }
     let (num, unit) = s.split_at(s.len().saturating_sub(1));
-    let n: i64 = num
-        .parse()
-        .map_err(|_| LocusError::msg(format!("invalid ttl: {s}")))?;
+    let n: i64 = num.parse().map_err(|_| invalid())?;
     // `Duration::{seconds,minutes,hours,days}` panic out of range; a typed
     // `--ttl 9999999999999999d` must be an error, not a crash.
-    let out_of_range = || LocusError::msg(format!("invalid ttl: {s} (out of range)"));
+    let out_of_range = || {
+        LocusError::msg(format!(
+            "invalid ttl '{s}': out of range (use e.g. 8h or 1d)"
+        ))
+    };
     match unit {
         "s" => Duration::try_seconds(n).ok_or_else(out_of_range),
         "m" => Duration::try_minutes(n).ok_or_else(out_of_range),
@@ -498,9 +491,7 @@ pub fn parse_ttl(s: &str) -> Result<Duration> {
         "d" => Duration::try_days(n).ok_or_else(out_of_range),
         _ => {
             // bare number = hours
-            let n: i64 = s
-                .parse()
-                .map_err(|_| LocusError::msg(format!("invalid ttl: {s}")))?;
+            let n: i64 = s.parse().map_err(|_| invalid())?;
             Duration::try_hours(n).ok_or_else(out_of_range)
         }
     }
@@ -634,7 +625,10 @@ mod tests {
         for raw in ["é", "1é", "1🚀", "2小时", "１２h", "٢h", "\u{2003}1é\u{a0}"] {
             assert_eq!(
                 parse_ttl(raw).unwrap_err().to_string(),
-                format!("invalid ttl: {}", raw.trim())
+                format!(
+                    "invalid ttl '{}': use a whole number with an s, m, h, or d suffix (e.g. 30m, 8h, 1d)",
+                    raw.trim()
+                )
             );
         }
     }
@@ -651,7 +645,9 @@ mod tests {
         for raw in ["8", "2x", "2H", "1.5h", "9223372036854775808h"] {
             assert_eq!(
                 parse_ttl(raw).unwrap_err().to_string(),
-                format!("invalid ttl: {raw}")
+                format!(
+                    "invalid ttl '{raw}': use a whole number with an s, m, h, or d suffix (e.g. 30m, 8h, 1d)"
+                )
             );
         }
     }
@@ -710,7 +706,7 @@ mod tests {
     #[test]
     fn all_aliases_primary_first() {
         let key = SealKey::generate();
-        let s = Session::new(
+        let mut s = Session::new(
             "bnd_a",
             "acme",
             "acme-corp",
@@ -720,9 +716,10 @@ mod tests {
             Duration::hours(1),
             "/tmp/w".into(),
             &key,
-        )
-        .with_mode(SessionMode::Namespaced)
-        .with_namespaces(vec!["personal".into()], vec!["fp".into()]);
+        );
+        s.mode = SessionMode::Namespaced;
+        s.namespaces = vec!["personal".into()];
+        s.namespace_fps = vec!["fp".into()];
         assert_eq!(s.all_aliases(), vec!["acme", "personal"]);
         assert!(s.is_namespaced());
     }
@@ -860,6 +857,9 @@ mod tests {
 
         let wrong = SealKey::generate();
         assert!(!s.seal_authentic(&wrong));
+        assert_eq!(s.expires_in_secs(), 0, "expired pins floor at zero");
+        s.expires_at = Utc::now() + Duration::hours(1);
+        assert!((3590..=3600).contains(&s.expires_in_secs()));
     }
 
     #[test]

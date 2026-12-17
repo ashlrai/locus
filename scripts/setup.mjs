@@ -14,18 +14,18 @@ import { homedir, platform, arch, tmpdir } from 'node:os';
 import path, { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-export function cargoBinName() {
+function cargoBinName() {
   return platform() === 'win32' ? 'cargo.exe' : 'cargo';
 }
 
-export function locusBinName() {
+function locusBinName() {
   return platform() === 'win32' ? 'locus.exe' : 'locus';
 }
 
-export function cargoHomeBin(home = homedir(), paths = path) {
-  return paths.join(home, '.cargo', 'bin');
+function cargoHomeBin(home = homedir(), paths = path, cargoHome = process.env.CARGO_HOME) {
+  return cargoHome ? paths.join(cargoHome, 'bin') : paths.join(home, '.cargo', 'bin');
 }
 
 function prependPath(dir) {

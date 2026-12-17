@@ -28,15 +28,20 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-fn slot_client_key(slot: &WorkerSlot) -> String {
-    if slot.key.binding_alias.is_empty() {
-        client_key(&slot.key.session_id, &slot.key.provider)
+/// The one client-map key for a worker. `ensure` stores under it and every
+/// lookup (`call_tool`, `teardown`, listings) derives it the same way, so a
+/// provider spelled `GitHub` in the binding still reaches its live child.
+fn worker_client_key(key: &WorkerKey) -> String {
+    let provider = key.provider.to_ascii_lowercase();
+    if key.binding_alias.is_empty() {
+        client_key(&key.session_id, &provider)
     } else {
-        format!(
-            "{}:{}:{}",
-            slot.key.session_id, slot.key.binding_alias, slot.key.provider
-        )
+        format!("{}:{}:{}", key.session_id, key.binding_alias, provider)
     }
+}
+
+fn slot_client_key(slot: &WorkerSlot) -> String {
+    worker_client_key(&slot.key)
 }
 
 /// Bind a child to the publisher envelope and the operator's concrete context.
@@ -320,25 +325,6 @@ impl McpStdioBackend {
         Ok(())
     }
 
-    /// Whether this backend will apply sandbox on spawn (config or env).
-    pub fn sandbox_active(&self) -> bool {
-        sandbox_enabled(self.config.sandbox)
-    }
-
-    /// Whether network isolation is requested (config or env); only applied when sandboxed.
-    pub fn sandbox_no_network_active(&self) -> bool {
-        sandbox_no_network_enabled(self.config.sandbox_no_network)
-    }
-
-    /// List tools from a live upstream client (handshake if needed).
-    pub fn list_upstream_tools(
-        &self,
-        session_id: &str,
-        provider: &str,
-    ) -> Result<Vec<super::UpstreamTool>> {
-        self.list_upstream_tools_for(session_id, None, provider)
-    }
-
     /// List tools; `binding_alias` disambiguates namespaced multi-bind clients.
     pub fn list_upstream_tools_for(
         &self,
@@ -350,24 +336,20 @@ impl McpStdioBackend {
             .clients
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?;
-        let ck = match binding_alias {
-            Some(a) if !a.is_empty() => format!("{session_id}:{a}:{provider}"),
-            _ => client_key(session_id, provider),
-        };
-        let selected = clients.get_key_value(&ck).or_else(|| {
-            if clients.len() == 1 {
-                clients.iter().next()
-            } else {
-                None
-            }
+        // Exact key only: a backend never answers for a session, binding or
+        // provider whose child it does not hold (fail closed).
+        let ck = worker_client_key(&match binding_alias {
+            Some(a) if !a.is_empty() => WorkerKey::namespaced(session_id, a, provider),
+            _ => WorkerKey::new(session_id, provider),
         });
-        let (actual_key, client) =
-            selected.ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
+        let client = clients
+            .get(&ck)
+            .ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
         let known = self
             .known_secrets
             .lock()
             .map_err(|_| LocusError::msg("worker secret guard unavailable"))?
-            .get(actual_key)
+            .get(&ck)
             .cloned()
             .ok_or_else(|| LocusError::msg("worker secret guard unavailable"))?;
         let mut tools = client.list_tools_cached()?;
@@ -378,22 +360,9 @@ impl McpStdioBackend {
         }
         Ok(tools)
     }
-
-    /// Convenience: tool names only.
-    pub fn upstream_tools(&self, session_id: &str, provider: &str) -> Result<Vec<String>> {
-        Ok(self
-            .list_upstream_tools(session_id, provider)?
-            .into_iter()
-            .map(|t| t.name)
-            .collect())
-    }
 }
 
 impl WorkerBackend for McpStdioBackend {
-    fn name(&self) -> &'static str {
-        "mcp_stdio"
-    }
-
     fn ensure(
         &self,
         session: &Session,
@@ -461,15 +430,7 @@ impl WorkerBackend for McpStdioBackend {
                     match client.handshake() {
                         Ok(_tools) => {
                             state = WorkerState::Running;
-                            // Disambiguate client map when namespaced multi-bind
-                            let ck = if session.is_namespaced() {
-                                format!(
-                                    "{}:{}:{}",
-                                    session.session_id, binding.alias, provider.provider
-                                )
-                            } else {
-                                client_key(&session.session_id, &provider.provider)
-                            };
+                            let ck = worker_client_key(&key);
                             self.known_secrets
                                 .lock()
                                 .map_err(|_| LocusError::msg("worker secret guard unavailable"))?
@@ -495,9 +456,7 @@ impl WorkerBackend for McpStdioBackend {
                             let stopped = child.exceeded();
                             drop(child);
                             if stopped {
-                                return Err(LocusError::msg(
-                                    "child RSS supervision stopped worker",
-                                ));
+                                return Err(LocusError::ChildRssStopped);
                             }
                             return Err(LocusError::msg(format!(
                                 "mcp handshake failed for {}: {}",
@@ -544,12 +503,6 @@ impl WorkerBackend for McpStdioBackend {
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?
             .remove(&ck);
-        // Also try exclusive-form key for legacy slots
-        let _ = self
-            .clients
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(&client_key(&slot.key.session_id, &slot.key.provider)));
         let mut guard = self
             .children
             .lock()
@@ -591,10 +544,7 @@ impl WorkerBackend for McpStdioBackend {
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?;
 
-        let client = clients
-            .get(&ck)
-            .or_else(|| clients.get(&client_key(&slot.key.session_id, &slot.key.provider)));
-        let Some(client) = client else {
+        let Some(client) = clients.get(&ck) else {
             return Ok(WorkerToolResult {
                 ok: false,
                 content: json!({
@@ -626,13 +576,13 @@ impl WorkerBackend for McpStdioBackend {
                     .get("isError")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                Ok::<WorkerToolResult, LocusError>(WorkerToolResult {
+                WorkerToolResult {
                     ok: !is_error,
                     content: result,
                     provider: slot.key.provider.clone(),
-                })
+                }
             }
-            Err(e) => Ok(WorkerToolResult {
+            Err(e) => WorkerToolResult {
                 ok: false,
                 content: json!({
                     "error": "upstream_call_failed",
@@ -640,22 +590,55 @@ impl WorkerBackend for McpStdioBackend {
                     "tool": tool,
                     "upstream_tool": upstream_name,
                     "provider": slot.key.provider,
+                    "hint": "The operation may have completed. Check the provider's state before retrying a call with side effects. Run `locus doctor` to diagnose the worker.",
                 }),
                 provider: slot.key.provider.clone(),
-            }),
-        }?;
+            },
+        };
         redact_known_value(&mut response.content, &known, 0);
         Ok(response)
     }
 }
 
 fn redact_known_text(text: &str, known: &[zeroize::Zeroizing<String>]) -> String {
-    known
+    let first = known
         .iter()
-        .filter(|secret| !secret.is_empty())
-        .fold(text.to_string(), |text, secret| {
-            text.replace(secret.as_str(), "[redacted]")
-        })
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| text.find(s.as_str()))
+        .min();
+    let Some(first) = first else {
+        return text.to_owned();
+    };
+    let mut output = text[..first].to_owned();
+    let mut covered_until = first;
+    // Match against the original text even inside a redacted span: another
+    // occurrence can start there and extend beyond its end.
+    for (offset, ch) in text[first..].char_indices() {
+        let start = first + offset;
+        let length = known
+            .iter()
+            .filter(|s| text[start..].starts_with(s.as_str()))
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0);
+        if length > 0 {
+            if start >= covered_until {
+                output.push_str("[redacted]");
+            }
+            covered_until = covered_until.max(start + length);
+        } else if start >= covered_until {
+            output.push(ch);
+        }
+    }
+    // Even the marker (or its boundary with retained text) can spell a
+    // registered value. Omit this field's text if rendering introduced one.
+    if known
+        .iter()
+        .any(|s| !s.is_empty() && output.contains(s.as_str()))
+    {
+        output.clear();
+    }
+    output
 }
 
 fn redact_known_value(value: &mut Value, known: &[zeroize::Zeroizing<String>], depth: usize) {
@@ -726,6 +709,62 @@ mod community_concurrency_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn overlapping_secrets_never_leave_a_fragment_behind() {
+        // A secret that is a prefix of another must not shield the longer
+        // one's tail, regardless of the order the secrets were registered.
+        for known in [
+            vec![
+                zeroize::Zeroizing::new("synthetic-key".to_string()),
+                zeroize::Zeroizing::new("synthetic-key-TAIL42".to_string()),
+            ],
+            vec![
+                zeroize::Zeroizing::new("synthetic-key-TAIL42".to_string()),
+                zeroize::Zeroizing::new("synthetic-key".to_string()),
+            ],
+        ] {
+            let out = redact_known_text("echo synthetic-key-TAIL42!", &known);
+            assert!(!out.contains("TAIL42"), "{out}");
+            assert!(!out.contains("synthetic"), "{out}");
+        }
+    }
+
+    #[test]
+    fn redaction_covers_crossing_and_repeated_matches() {
+        for (values, text, expected) in [
+            (
+                vec!["one-two", "two-three"],
+                "α one-two-three ω",
+                "α [redacted] ω",
+            ),
+            (vec!["two-three", "one-two"], "one-two-three", "[redacted]"),
+            (vec!["éé"], "ééé", "[redacted]"),
+            (vec!["", "xx"], "xx!xx", "[redacted]![redacted]"),
+            (vec!["fixture", "redacted"], "fixture", ""),
+            (vec!["fixture", "]tail"], "fixturetail", ""),
+        ] {
+            let known = values
+                .into_iter()
+                .map(|s| zeroize::Zeroizing::new(s.to_owned()))
+                .collect::<Vec<_>>();
+            assert_eq!(redact_known_text(text, &known), expected);
+        }
+    }
+
+    #[test]
+    fn redaction_covers_nested_values_and_object_keys() {
+        let known = vec![zeroize::Zeroizing::new("synthetic-s3cret".to_string())];
+        let mut value = json!({
+            "synthetic-s3cret": 1,
+            "content": [{"text": "a synthetic-s3cret b"}, 7, null, true],
+        });
+        redact_known_value(&mut value, &known, 0);
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(!text.contains("synthetic-s3cret"), "{text}");
+        assert_eq!(value["content"][1], json!(7));
+        assert_eq!(value["content"][0]["text"], json!("a [redacted] b"));
     }
 
     #[test]

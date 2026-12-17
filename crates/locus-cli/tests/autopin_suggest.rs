@@ -2,6 +2,9 @@
 //! the history off switch, the control-capability gate on `--apply`, the
 //! atomic `.locus.toml` write, and that the raw remote URL never leaks.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::text;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -92,14 +95,6 @@ fn seed_history(home: &Path, pins: &[(&str, usize)]) {
             pin_history::append(home, &e, 2000).unwrap();
         }
     }
-}
-
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
 }
 
 fn assert_no_raw_url(s: &str) {

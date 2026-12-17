@@ -31,7 +31,7 @@ Copy this folder when adding a new built-in provider adapter to Locus.
 
 5. **Expose at least** `myprovider.scope` (identity dump, no secrets).
 
-6. **Add tests** (freeze deny + happy path) in the module or `adapters/mod.rs`.
+6. **Add tests** (freeze deny + happy path) in the module or `crates/locus-core/src/adapters/mod.rs`.
 
 7. **Catalog** the provider in `adapters/manifest.toml` (a drift test checks it matches `known_providers()`).
 

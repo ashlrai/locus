@@ -25,13 +25,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocusConfig {
     #[serde(default)]
-    pub daemon: DaemonConfig,
-    #[serde(default)]
     pub clients: ClientsConfig,
-    #[serde(default)]
-    pub credential: CredentialConfig,
-    #[serde(default)]
-    pub audit: AuditConfig,
     /// Opt-in git-remote → binding auto-pin rules.
     #[serde(default)]
     pub autopin: AutopinConfig,
@@ -74,7 +68,6 @@ impl Default for HistoryConfig {
     }
 }
 
-/// Serde `default = ...` for fields that default to `true` (shared crate-wide).
 pub(crate) fn default_true() -> bool {
     true
 }
@@ -186,18 +179,6 @@ pub struct NotifyConfig {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DaemonConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_start: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_ttl: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_can_pin: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_timeout: Option<String>,
-}
-
 /// Client / shell pin behaviour.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClientsConfig {
@@ -205,21 +186,6 @@ pub struct ClientsConfig {
     /// Used by shell hooks / `LOCUS_AUTO_ENTER` guidance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_pin: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CredentialConfig {
-    /// `phantom` | `keychain` — preference only; resolution still uses CredentialRefs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub preferred: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct AuditConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
 }
 
 /// `[autopin]` — git remote substring → binding alias (opt-in).
@@ -276,10 +242,14 @@ impl LocusConfig {
     }
 }
 
+/// `$LOCUS_HOME/config.toml` — the one place the config file name lives.
+pub fn config_path(home: &Path) -> PathBuf {
+    home.join("config.toml")
+}
+
 /// Load `$LOCUS_HOME/config.toml`, or defaults if missing/corrupt.
 pub fn load_config(home: &Path) -> LocusConfig {
-    let path = home.join("config.toml");
-    match fs::read_to_string(&path) {
+    match fs::read_to_string(config_path(home)) {
         Ok(raw) => LocusConfig::parse(&raw).unwrap_or_default(),
         Err(_) => LocusConfig::default(),
     }
@@ -287,12 +257,33 @@ pub fn load_config(home: &Path) -> LocusConfig {
 
 /// Write config (creates parent dirs as needed).
 pub(crate) fn save_config(home: &Path, cfg: &LocusConfig) -> Result<PathBuf> {
-    let path = home.join("config.toml");
+    let path = config_path(home);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::write(&path, cfg.to_toml()?)?;
     Ok(path)
+}
+
+/// Parse a boolean environment-variable string (`1`/`true`/`yes`/`on` vs
+/// `0`/`false`/`no`/`off`, ASCII case-insensitive, whitespace trimmed).
+/// Returns `None` for empty or unrecognized values.
+pub fn parse_env_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Read `key` from the process environment and parse it with [`parse_env_bool`].
+pub fn env_bool(key: &str) -> Option<bool> {
+    std::env::var(key).ok().as_deref().and_then(parse_env_bool)
+}
+
+/// True when `key` is set in the process environment to a truthy boolean value.
+pub fn env_truthy(key: &str) -> bool {
+    env_bool(key) == Some(true)
 }
 
 /// Autopin / auto_pin slice for doctor / status surfaces.
@@ -410,9 +401,38 @@ binding = "acme"
 "#;
         let cfg = LocusConfig::parse(raw).unwrap();
         assert_eq!(cfg.clients.auto_pin.as_deref(), Some("cwd"));
-        assert_eq!(cfg.daemon.default_ttl.as_deref(), Some("8h"));
         assert!(cfg.autopin.enabled);
         assert_eq!(cfg.autopin.remotes[0].binding, "acme");
+    }
+
+    /// `[daemon]`, `[credential]` and `[audit]` were never read and are gone.
+    /// Older config files that still carry them must keep loading, and a
+    /// rewrite (`locus notify on`) drops them.
+    #[test]
+    fn retired_tables_still_parse_and_are_dropped_on_rewrite() {
+        let raw = r#"
+[daemon]
+auto_start = true
+default_ttl = "8h"
+agent_can_pin = true
+approval_timeout = "5m"
+
+[credential]
+preferred = "keychain"
+
+[audit]
+enabled = true
+path = "/tmp/audit.jsonl"
+
+[notify]
+enabled = true
+"#;
+        let cfg = LocusConfig::parse(raw).unwrap();
+        assert!(cfg.notify.enabled);
+        let rewritten = cfg.to_toml().unwrap();
+        for gone in ["daemon", "agent_can_pin", "preferred", "[audit]"] {
+            assert!(!rewritten.contains(gone), "{gone} survived: {rewritten}");
+        }
     }
 
     #[test]
@@ -457,5 +477,32 @@ binding = "acme"
         let s = cfg.to_toml().unwrap();
         let parsed = LocusConfig::parse(&s).unwrap();
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn load_and_save_share_config_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        assert_eq!(config_path(&home), home.join("config.toml"));
+        assert_eq!(load_config(&home), LocusConfig::default());
+        let mut cfg = LocusConfig::default();
+        cfg.notify.enabled = true;
+        assert_eq!(save_config(&home, &cfg).unwrap(), config_path(&home));
+        assert!(load_config(&home).notify.enabled);
+        fs::write(config_path(&home), "not = [valid").unwrap();
+        assert_eq!(load_config(&home), LocusConfig::default());
+    }
+
+    #[test]
+    fn parse_env_bool_accepts_standard_truthy_and_falsy_tokens() {
+        for raw in ["1", "true", "TRUE", " yes ", "ON"] {
+            assert_eq!(parse_env_bool(raw), Some(true), "raw={raw:?}");
+        }
+        for raw in ["0", "false", "FALSE", " no ", "OFF"] {
+            assert_eq!(parse_env_bool(raw), Some(false), "raw={raw:?}");
+        }
+        for raw in ["", "   ", "maybe", "2", "cwd"] {
+            assert_eq!(parse_env_bool(raw), None, "raw={raw:?}");
+        }
     }
 }

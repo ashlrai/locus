@@ -222,9 +222,15 @@ impl Plan {
 /// home, its subdirectories and the seal key, which a dry run must not do.
 pub(crate) fn existing_store() -> Result<Store> {
     let home = locus_core::locus_home()?;
-    Store::open_existing(&home).map_err(|_| {
+    Store::open_existing(&home).map_err(|e| {
+        // A seal key that is there but refused (loose mode, symlink, corrupt)
+        // carries its own fix; `locus init` would not repair it.
+        if std::fs::symlink_metadata(home.join("daemon.key")).is_ok() {
+            return e.into();
+        }
         anyhow!(
-            "{} is not initialized — nothing to plan against (preview setup with `locus init --dry-run`)",
+            "{} is not initialized: there is no Locus home to plan against — \
+             run `locus init` first (preview it with `locus init --dry-run`)",
             home.display()
         )
     })

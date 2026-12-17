@@ -299,15 +299,6 @@ pub fn resolve(cfg: &GatewayConfig) -> GatewayChild {
     }
 }
 
-/// `[gateway]` from `$LOCUS_HOME/config.toml` (or `~/.locus`). Unreadable home
-/// or config means defaults, which is off.
-pub fn resolve_from_home() -> GatewayChild {
-    match crate::store::locus_home() {
-        Ok(home) => resolve(&crate::config::load_config(&home).gateway),
-        Err(_) => GatewayChild::Off,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
