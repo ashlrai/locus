@@ -838,7 +838,8 @@ fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
     };
     let metadata = file.metadata().map_err(|_| unsafe_file())?;
     if !metadata.file_type().is_file()
-        || metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        || metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            != 0
     {
         return Err(unsafe_file());
     }
