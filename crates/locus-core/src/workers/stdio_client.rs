@@ -205,10 +205,17 @@ impl McpStdioClient {
             .lock()
             .map_err(|_| LocusError::msg("stdin lock poisoned"))?;
         let line = serde_json::to_string(msg)?;
-        writeln!(stdin, "{line}").map_err(|e| LocusError::msg(format!("write mcp: {e}")))?;
-        stdin
-            .flush()
-            .map_err(|e| LocusError::msg(format!("flush mcp: {e}")))?;
+        // A child that exited before reading closes the pipe: report it as the
+        // same EOF the reader would, not a bare "Broken pipe".
+        let pipe_err = |what: &str, e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                LocusError::msg(CHILD_EOF_MSG)
+            } else {
+                LocusError::msg(format!("{what} mcp: {e}"))
+            }
+        };
+        writeln!(stdin, "{line}").map_err(|e| pipe_err("write", e))?;
+        stdin.flush().map_err(|e| pipe_err("flush", e))?;
         Ok(())
     }
 
