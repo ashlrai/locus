@@ -170,6 +170,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stray generated files at the repo root (`results.json`, `RESULT.md`,
   `eco-prune-20261124.md`). `/results.json`, the output of
   `eval/env-reachability/redteam.py`, is now git-ignored.
+- The `integrations/ashlr-hub/` compatibility copy, kept since the 0.5.1
+  ashlr-hub to Phantom rename. Its five files differed from
+  `integrations/phantom/` only in the hub's name and their own paths, and no
+  doc linked to them. Copy the drop-in from `integrations/phantom/` instead.
 
 ## [0.7.2] - 2026-12-14
 
@@ -1626,7 +1630,7 @@ now also anchored per MCP session (`pin_changed`).
   legacy bindings.
 - **Hub drop-in watch/verify session heartbeat** — port pure + shell helpers from hub
   [PR #273](https://github.com/ashlrai/ashlr-hub/pull/273) into
-  [`integrations/ashlr-hub/locus.ts`](./integrations/ashlr-hub/locus.ts):
+  [`integrations/ashlr-hub/locus.ts`](./integrations/phantom/locus.ts):
   `parseWatchHeartbeat`, `parseSessionVerificationPack`, `locusVerifySession`,
   `locusWatchOnce`, `locusSoftWatchHeartbeat` (soft annotation under `LOCUS_ENFORCE=warn`
   only — never a hard blocker alone). Firm onboard soft-offer remains hub CLI-only (#274).
@@ -1713,14 +1717,14 @@ now also anchored per MCP session (`pin_changed`).
   (doctor/readiness only: enrolled&gt;0 + locus available + `locus.firm` false →
   non-blocking `locus-firm` warn; **never hard-blocks mutate**; monorepo firm
   default stays off). Hub-only `checkLocusFirm` contract sketch; do **not** port
-  into [`integrations/ashlr-hub/locus.ts`](./integrations/ashlr-hub/locus.ts).
+  into [`integrations/ashlr-hub/locus.ts`](./integrations/phantom/locus.ts).
   GOALS M4 marks #277 landed; always-on firm default remains open. GOALS M5 notes
   cross-process HTTP session resume landed ([#31](https://github.com/ashlrai/locus/pull/31));
   still open only multi-tenant remote multiplexor. Docs:
   [GOALS.md](./GOALS.md), [docs/hub-integration.md](./docs/hub-integration.md),
-  [integrations/ashlr-hub/doctor-check.md](./integrations/ashlr-hub/doctor-check.md),
-  [integrations/ashlr-hub/README.md](./integrations/ashlr-hub/README.md),
-  [integrations/ashlr-hub/fleet-preflight.md](./integrations/ashlr-hub/fleet-preflight.md).
+  [integrations/ashlr-hub/doctor-check.md](./integrations/phantom/doctor-check.md),
+  [integrations/ashlr-hub/README.md](./integrations/phantom/README.md),
+  [integrations/ashlr-hub/fleet-preflight.md](./integrations/phantom/fleet-preflight.md).
 
 ### Fixed
 
@@ -1862,7 +1866,7 @@ upstream recipes, and faster doctor probes. **Wrong account, still impossible.**
 
 - **`locus goal status [--json]`** — northstar progress from [`GOALS.md`](./GOALS.md) or embedded milestones
 - **[GOALS.md](./GOALS.md)** — vision, goal tree, milestone checklist, success metrics
-- Hub drop-in [`integrations/ashlr-hub/`](./integrations/ashlr-hub/) — `locus.ts` (attested parent-broker gate, env-free `withLocusSession`, `registerLocusInMcpConfig`, pure parse helpers), gateway snippet, doctor-check, [`fleet-preflight.md`](./integrations/ashlr-hub/fleet-preflight.md)
+- Hub drop-in [`integrations/ashlr-hub/`](./integrations/phantom/) — `locus.ts` (attested parent-broker gate, env-free `withLocusSession`, `registerLocusInMcpConfig`, pure parse helpers), gateway snippet, doctor-check, [`fleet-preflight.md`](./integrations/phantom/fleet-preflight.md)
 - Schemas: [`schema/agent-report.schema.json`](./schema/agent-report.schema.json), [`schema/doctor.schema.json`](./schema/doctor.schema.json), [`schema/hub-gate.schema.json`](./schema/hub-gate.schema.json)
 - [`scripts/hub-smoke.sh`](./scripts/hub-smoke.sh) + [`scripts/hub-integration-test.sh`](./scripts/hub-integration-test.sh) composition smoke
 

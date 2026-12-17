@@ -137,7 +137,6 @@ test('GOALS, SECURITY, and integration READMEs: every link resolves', async () =
     'GOALS.md',
     'SECURITY.md',
     'integrations/phantom/README.md',
-    'integrations/ashlr-hub/README.md',
   ]) {
     assert.deepEqual(await checkMarkdown(join(repository, rel)), { failures: [], warnings: [] }, rel);
   }
