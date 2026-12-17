@@ -10,7 +10,7 @@ use super::sandbox::{
 };
 use super::stdio_client::UpstreamTool;
 use super::synthetic::SyntheticBackend;
-use super::{WorkerBackend, WorkerKey, WorkerManager, WorkerSlot, WorkerState, WorkerToolResult};
+use super::{WorkerBackend, WorkerKey, WorkerManager, WorkerSlot, WorkerToolResult};
 use crate::adapters::{self, AdapterTool};
 use crate::binding::{Binding, UpstreamSpec};
 use crate::error::{LocusError, Result};
@@ -492,21 +492,13 @@ impl WorkerManager for CompositeWorkerManager {
             self.rss_restarts.insert(key.clone(), attempts);
         }
         if let Some(existing) = self.slots.get(&key) {
-            if matches!(
-                existing.state,
-                WorkerState::Ready | WorkerState::Running | WorkerState::Pending
-            ) {
-                // A cached community worker must retain the currently authorized source key.
-                if let (Some(backend), Some(pb)) = (self.mcp.get(&key), binding.provider(provider))
-                {
-                    backend.validate_community_worker_contract(existing, binding, pb)?;
-                }
-                let out = existing.clone();
-                self.touch(&key);
-                return Ok(out);
+            // A cached community worker must retain the currently authorized source key.
+            if let (Some(backend), Some(pb)) = (self.mcp.get(&key), binding.provider(provider)) {
+                backend.validate_community_worker_contract(existing, binding, pb)?;
             }
-            // Stopped / Failed — tear down before recreating.
-            let _ = self.teardown(&key);
+            let out = existing.clone();
+            self.touch(&key);
+            return Ok(out);
         }
 
         let pb = binding.provider(provider).ok_or_else(|| {
@@ -627,6 +619,7 @@ mod tests {
         assert!(msg.contains("`locus mcp --supervised`"), "{msg}");
     }
 
+    use super::super::WorkerState;
     use super::*;
     use crate::binding::{BindingBody, Policy, ProviderBinding, Scope};
     use crate::seal::SealKey;

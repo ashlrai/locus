@@ -226,20 +226,6 @@ impl LocusConfig {
         let raw = fs::read_to_string(path)?;
         Ok(Some(Self::parse(&raw)?))
     }
-
-    /// Example config with disabled autopin sample rule.
-    pub fn example() -> Self {
-        Self {
-            autopin: AutopinConfig {
-                enabled: false,
-                remotes: vec![AutopinRemote {
-                    match_pattern: "github.com/acme-corp".into(),
-                    binding: "acme".into(),
-                }],
-            },
-            ..Default::default()
-        }
-    }
 }
 
 /// `$LOCUS_HOME/config.toml` — the one place the config file name lives.
@@ -403,6 +389,7 @@ binding = "acme"
         assert_eq!(cfg.clients.auto_pin.as_deref(), Some("cwd"));
         assert!(cfg.autopin.enabled);
         assert_eq!(cfg.autopin.remotes[0].binding, "acme");
+        assert_eq!(LocusConfig::parse(&cfg.to_toml().unwrap()).unwrap(), cfg);
     }
 
     /// `[daemon]`, `[credential]` and `[audit]` were never read and are gone.
@@ -469,14 +456,6 @@ enabled = true
         };
         let st = AutopinStatus::from_config(&path, Some(&cfg));
         assert!(!st.ok);
-    }
-
-    #[test]
-    fn example_roundtrip() {
-        let cfg = LocusConfig::example();
-        let s = cfg.to_toml().unwrap();
-        let parsed = LocusConfig::parse(&s).unwrap();
-        assert_eq!(parsed, cfg);
     }
 
     #[test]
