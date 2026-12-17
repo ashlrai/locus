@@ -134,7 +134,7 @@ enum ControlOperation {
     Retire,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum AnchorRequest {
     Ping,
@@ -916,7 +916,7 @@ fn ensure_broker(home: &Path, auth: &RequestAuth) -> Result<AuthorityAnchorEndpo
 }
 
 fn ping(home: &Path, endpoint: &AuthorityAnchorEndpoint, auth: &RequestAuth) -> Result<()> {
-    validate_endpoint_shape(home, endpoint)?;
+    endpoint_shape_checked(home, endpoint)?;
     let response = request(endpoint, &AnchorRequest::Ping, auth)?;
     if response.ok && response.epoch.as_deref() == Some(endpoint.epoch.as_str()) {
         Ok(())
@@ -1749,7 +1749,7 @@ fn request(
         version: AUTHORITY_ENDPOINT_VERSION,
         nonce: nonce.clone(),
         credential: auth.credential.clone(),
-        request: serde_json::from_value(serde_json::to_value(request)?)?,
+        request: request.clone(),
         mac: request_mac(&auth.key, &nonce, &auth.credential, request)?,
     };
     let encoded = serde_json::to_vec(&envelope)?;
@@ -1823,9 +1823,7 @@ fn authenticate_server(
 ) -> Result<()> {
     let peer = connection_peer_identity(connection)?;
     let current_uid = platform::current_user_identity()?;
-    let expected_executable = fs::canonicalize(&endpoint.owner_executable).map_err(|_| {
-        LocusError::AuthorityAnchorUnavailable("broker owner executable is unavailable".into())
-    })?;
+    let expected_executable = endpoint_expected_executable(endpoint)?;
     // The peer normally reports the very path the broker recorded; resolving
     // one string twice cannot disagree, so only a differently spelled peer
     // path pays its own realpath (once per broker request).
@@ -1938,9 +1936,80 @@ fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Res
     Ok(())
 }
 
+/// `read_endpoint` callers are serialized through `request` — `locus exec`
+/// reads it three times and every supervised `tools/call` reads it again.
+/// The record itself is still re-read and re-parsed per call (a re-pin or a
+/// broker retirement rewrites it), but the shape + liveness sweep
+/// (canonicalize, derived-address SHA-256, socket-parent sweep, supervisor
+/// probe) is memoized per process while the stored record is identical to
+/// the last fully validated one. A broker that dies mid-window still fails
+/// closed at `connect`, and any changed record revalidates in full.
+static LAST_VALIDATED_ENDPOINT: Mutex<Option<ValidatedEndpoint>> = Mutex::new(None);
+
+struct ValidatedEndpoint {
+    home: PathBuf,
+    endpoint: AuthorityAnchorEndpoint,
+    expected_executable: PathBuf,
+}
+
+/// [`validate_endpoint_shape`] memoized per process: the *shape* checks
+/// (canonicalize, derived-address SHA-256, socket-parent sweep) are constant
+/// for an identical endpoint record and run once per record per process;
+/// the record is still re-read and re-parsed per [`read_endpoint`]. The
+/// *liveness* half is NOT memoized: the supervisor probe is what turns a
+/// dead broker into "supervisor is no longer current" (the precise re-pin
+/// error) instead of a generic socket failure — and `connect` fails closed
+/// anyway.
+fn endpoint_shape_checked(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
+    {
+        let cache = LAST_VALIDATED_ENDPOINT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.as_ref() {
+            if cached.home == home && cached.endpoint == *endpoint {
+                return supervisor_current(endpoint);
+            }
+        }
+    }
+    validate_endpoint_shape(home, endpoint)?;
+    let expected_executable = canonical_owner_executable(endpoint)?;
+    *LAST_VALIDATED_ENDPOINT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(ValidatedEndpoint {
+        home: home.to_path_buf(),
+        endpoint: endpoint.clone(),
+        expected_executable,
+    });
+    Ok(())
+}
+
+fn canonical_owner_executable(endpoint: &AuthorityAnchorEndpoint) -> Result<PathBuf> {
+    fs::canonicalize(&endpoint.owner_executable).map_err(|_| {
+        LocusError::AuthorityAnchorUnavailable("broker owner executable is unavailable".into())
+    })
+}
+
+/// The broker owner path resolved once per validated endpoint: a request
+/// authenticates the same recorded owner several times per `locus exec`, and
+/// the inode-level check in `executable_metadata_matches` still runs on every
+/// connection, so a swapped binary cannot ride this cache.
+fn endpoint_expected_executable(endpoint: &AuthorityAnchorEndpoint) -> Result<PathBuf> {
+    {
+        let cache = LAST_VALIDATED_ENDPOINT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.as_ref() {
+            if cached.endpoint == *endpoint {
+                return Ok(cached.expected_executable.clone());
+            }
+        }
+    }
+    canonical_owner_executable(endpoint)
+}
+
 fn read_endpoint(home: &Path) -> Result<AuthorityAnchorEndpoint> {
     let endpoint = read_endpoint_file(home)?;
-    validate_endpoint_shape(home, &endpoint)?;
+    endpoint_shape_checked(home, &endpoint)?;
     Ok(endpoint)
 }
 
@@ -2018,6 +2087,14 @@ fn validate_endpoint_shape(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> R
         ));
     }
     platform::validate_address(&home, &endpoint.address)?;
+    supervisor_current(endpoint)?;
+    Ok(())
+}
+
+/// The recorded supervising process still exists and matches its start
+/// identity — the live half of [`validate_endpoint_shape`], run on every
+/// endpoint read even when the shape sweep hits the per-process memo.
+fn supervisor_current(endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
     if let Some(reason) = platform::supervisor_loss_reason(&endpoint.supervisor) {
         return Err(LocusError::AuthorityAnchorUnavailable(format!(
             "authority supervisor is no longer current: {reason}"
@@ -3393,8 +3470,12 @@ mod platform {
         accept(listener)
     }
 
+    /// `endpoint` must come from [`read_endpoint`] (or `ping`'s own shape
+    /// validation): its address is already bound to the canonical home+epoch
+    /// and the socket parent already passed `secure_socket_parent`, so the
+    /// sweep is not repeated per connection — every caller connects right
+    /// after validating, several times per `locus exec`.
     pub fn connect(endpoint: &AuthorityAnchorEndpoint, _timeout: Duration) -> Result<Connection> {
-        validate_address(Path::new("/"), &endpoint.address)?;
         UnixStream::connect(&endpoint.address).map_err(|error| {
             LocusError::AuthorityAnchorUnavailable(format!(
                 "local authority socket unavailable: {error}"

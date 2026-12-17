@@ -33,6 +33,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
 
 /// Home directory permissions (unix): [`Store::open`] creates a missing
 /// `$LOCUS_HOME` with mode 0700. An existing home that is a real directory
@@ -877,13 +878,18 @@ impl Store {
         // Prefer alias filename (alias charset validated on save; still constrain join)
         let bindings_lock = self.lock_bindings_for_read()?;
         let by_alias = self.bindings_dir().join(format!("{alias_or_id}.toml"));
-        if by_alias.exists() {
-            ensure_under_dir(&self.bindings_dir(), &by_alias)?;
-            let raw =
-                fs::read_to_string(&by_alias).map_err(|_| binding_unreadable_error(alias_or_id))?;
-            let binding = parse_binding_safely(&raw, alias_or_id)?;
-            validate_loaded_binding(&binding, alias_or_id)?;
-            return Ok(binding);
+        // `ensure_under_dir`'s canonicalize is the existence probe; a separate
+        // `exists()` stat only duplicated it. The symlink check still runs
+        // before the open so an out-of-store link is refused, never read.
+        ensure_under_dir(&self.bindings_dir(), &by_alias)?;
+        match fs::read_to_string(&by_alias) {
+            Ok(raw) => {
+                let binding = parse_binding_safely(&raw, alias_or_id)?;
+                validate_loaded_binding(&binding, alias_or_id)?;
+                return Ok(binding);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(binding_unreadable_error(alias_or_id)),
         }
         drop(bindings_lock);
         // Scan for id match
@@ -3890,8 +3896,12 @@ pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) ->
         return Err(refused());
     }
     // Compare canonical prefixes. Canonicalizing is itself the existence
-    // probe (NotFound = absent), so no separate stat per path.
-    let Some(base_c) = canonicalize_if_exists(base)? else {
+    // probe (NotFound = absent), so no separate stat per path. The base side
+    // (a store dir under the canonical home) is memoized per process: a
+    // same-spelling recreate yields the same canonical path, and a mid-
+    // process symlink swap is caught anyway by the *path-side* canonicalize
+    // failing the cached-prefix test — refusal, never a wrong-account read.
+    let Some(base_c) = canonical_base(base)? else {
         return Ok(());
     };
     if let Some(path_c) = canonicalize_if_exists(path)? {
@@ -3907,6 +3917,27 @@ pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) ->
         }
     }
     Ok(())
+}
+
+/// `canonicalize_if_exists` for the *base* side of [`ensure_under_dir_labeled`],
+/// memoized per process. Bases are store dirs (`bindings`, `sessions`,
+/// `approvals`, ...) under the canonical home — a bounded set — and every
+/// path check still canonicalizes the file side, so an injected symlink is
+/// refused by the cached-prefix comparison rather than followed.
+fn canonical_base(base: &Path) -> Result<Option<PathBuf>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(base) {
+        return Ok(Some(hit.clone()));
+    }
+    let resolved = canonicalize_if_exists(base)?;
+    if let Some(c) = &resolved {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(base.to_path_buf(), c.clone());
+    }
+    Ok(resolved)
 }
 
 /// `fs::canonicalize`, mapping NotFound to `None` (replaces `exists()` +
