@@ -1385,26 +1385,40 @@ fn error_text(e: &anyhow::Error) -> String {
     }
 }
 
-fn raw_error_hint(e: &anyhow::Error) -> Option<&'static str> {
+fn raw_error_hint(e: &anyhow::Error) -> Option<String> {
     use std::io::ErrorKind;
-    match e.downcast_ref::<locus_core::LocusError>()? {
+    let hint = match e.downcast_ref::<locus_core::LocusError>()? {
+        // A delegated-session variable makes Locus look only for that session;
+        // "no active pin" alone sends the operator to re-pin, which cannot help.
+        locus_core::LocusError::NotPinned => {
+            let id = std::env::var("LOCUS_SESSION_ID").ok()?;
+            let id = id.trim();
+            if id.is_empty() {
+                return None;
+            }
+            return Some(format!(
+                "LOCUS_SESSION_ID={id} is set in this shell, so Locus ignores your `locus enter` pin and looks \
+                 for that one session, which no longer exists (expired, or removed); run `unset LOCUS_SESSION_ID` to use your pin"
+            ));
+        }
         locus_core::LocusError::Io(io) => match io.kind() {
-            ErrorKind::NotFound => Some(
-                "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup",
-            ),
-            ErrorKind::PermissionDenied => Some(
-                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`",
-            ),
-            _ => None,
+            ErrorKind::NotFound => {
+                "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup"
+            }
+            ErrorKind::PermissionDenied => {
+                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`"
+            }
+            _ => return None,
         },
-        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => Some(
-            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`",
-        ),
-        locus_core::LocusError::Json(_) => Some(
-            "a JSON state file is unreadable; run `locus doctor` to find it",
-        ),
-        _ => None,
-    }
+        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => {
+            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`"
+        }
+        locus_core::LocusError::Json(_) => {
+            "a JSON state file is unreadable; run `locus doctor` to find it"
+        }
+        _ => return None,
+    };
+    Some(hint.to_string())
 }
 
 /// Machine-readable form of a top-level CLI error, matching the `ok` field the
@@ -2045,11 +2059,12 @@ fn agent_contract_topic(json: bool) -> Result<()> {
     );
     println!("read-only commands accept it and change nothing; exec, run, ci run, mcp,");
     println!("serve and dashboard do not take it: they fail as before the flag existed");
-    println!("(exec: exit 1, its own argument check; the others: clap usage error, exit 2).");
+    println!("(exec, run and ci run: exit 1 when placed where the child command begins;");
+    println!("other placements and mcp/serve/dashboard: clap usage error, exit 2).");
     println!();
     println!("Non-interactive: prompts only when stdin is a terminal, --json is off,");
     println!(
-        "and {} is unset. Otherwise missing input fails closed.",
+        "and {} is unset, empty or 0. Otherwise missing input fails closed.",
         dry_run::NON_INTERACTIVE_ENV
     );
     println!("Machine form: locus topic agent-contract --json   Docs: docs/agent-contract.md");
@@ -2090,14 +2105,15 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
         ),
         (
             "serve",
-            "HTTP server for the local identity dashboard + JSON API.\n\
-             Binds 127.0.0.1 only. Blocks until Ctrl-C.\n\n\
+            "HTTP server for the local identity dashboard + JSON API, or a grant-scoped\n\
+             swarm MCP broker (`--swarm`). Binds 127.0.0.1 only. Blocks until Ctrl-C.\n\n\
              Commands:\n\
                locus serve [--port 8750] [--token …] [--open]\n\
+               locus serve --swarm <graph.json> [--port 8750] [--mcp-bin PATH]\n\
                locus dashboard   # serve + open browser (use --no-open to skip)\n\n\
              Health probe:\n\
                curl -s http://127.0.0.1:8750/api/health\n\n\
-             See also: locus topic dashboard",
+             See also: locus topic dashboard · docs/swarm-broker.md",
         ),
         (
             "goal",
@@ -2153,13 +2169,19 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
             "mcp",
             "locus-mcp multiplexor — tools hard-scoped to the active pin.\n\n\
              Stdio (default for Claude Code / Cursor):\n\
-               locus mcp --supervised   # pinned provider tools (needs pin + control capability)\n\
-               locus mcp                # control tools only\n\
+               locus mcp --supervised        # pinned provider tools (needs pin + control capability)\n\
+               locus mcp --route <provider>  # supervised, only selected pinned upstreams\n\
+               locus mcp                     # control tools only\n\
                locus-mcp\n\
                locus setup --client claude|cursor|codex|grok|gemini|generic\n\
                locus agent setup --apply\n\n\
+             Multi-tenant HTTP grants:\n\
+               locus mcp mint --binding <alias> [--ttl 1h] [--label …]\n\
+               locus mcp list\n\
+               locus mcp revoke <grant_id>   # or --binding <alias> | --all\n\n\
              HTTP (CI / remote agents, loopback by default):\n\
                LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742\n\
+               LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742 --multi-tenant\n\
                LOCUS_MCP_HTTP=1 LOCUS_MCP_HTTP_TOKEN=… locus-mcp\n\
                GET /health · GET /mcp (capabilities) · POST /mcp (JSON-RPC)\n\n\
              Upstream recipes (per-provider MCP children):\n\
@@ -2196,7 +2218,11 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
                locus adapter trust list [--json]\n\
                locus adapter trust add --id root --ed25519-pub <b64> [--json]\n\
                locus adapter registry export [--out FILE] [--sign --key <keyfile>] [--key-id ID]\n\
-               locus adapter verify-manifest <file> [--allow-unsigned] [--json]\n\n\
+               locus adapter verify-manifest <file> [--allow-unsigned] [--json]\n\
+               locus adapter search <query> [--json]\n\
+               locus adapter install <name> [--yes] [--json]\n\
+               locus adapter uninstall <name> [--yes] [--json]\n\
+               locus adapter registry index add|list|remove\n\n\
              Catalog source: adapters/manifest.toml (embedded).\n\
              Schema:         schema/adapter-manifest.schema.json\n\
              Trust store:    $LOCUS_HOME/trust/adapter-keys.toml (mode 0600)\n\n\
@@ -2216,7 +2242,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
              `verify-manifest` is fail closed: trusted signature required (unless\n\
              --allow-unsigned) AND this binary's adapter set must match exactly.\n\
              Not a plugin loader — in-tree ProviderAdapter registration is still manual.\n\
-             Docs: docs/adapter-sdk.md · docs/registry-trust.md · sibling: locus upstream (recipes)",
+             Docs: docs/adapter-sdk.md · docs/adapters.md · docs/registry-trust.md · sibling: locus upstream (recipes)",
         ),
         (
             "http",
@@ -3179,7 +3205,7 @@ fn cmd_enter(
                 "tenant": session.tenant,
                 "session_id": session.session_id,
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "ttl_capped": ttl_capped,
                 "providers": providers_n,
                 "prompt": format!("[locus:{}:{}]", session.binding_alias, session.tenant),
@@ -3340,7 +3366,7 @@ fn cmd_switch(
                 "tenant": session.tenant,
                 "session_id": session.session_id,
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "ttl_capped": out.ttl_capped,
                 "providers": out.providers_n,
                 "prompt": format!("[locus:{}:{}]", session.binding_alias, session.tenant),
@@ -3490,12 +3516,7 @@ fn cmd_pin(
                     "providers": providers_n,
                 }),
             );
-            obj.insert(
-                "expires_in_secs".into(),
-                json!((session.expires_at - chrono::Utc::now())
-                    .num_seconds()
-                    .max(0)),
-            );
+            obj.insert("expires_in_secs".into(), json!(session.expires_in_secs()));
             obj.insert("ttl_capped".into(), json!(ttl_capped));
         }
         println!("{}", serde_json::to_string_pretty(&v)?);
@@ -3835,7 +3856,7 @@ fn cmd_renew(json: bool, dry_run: bool) -> Result<()> {
                 "pinned_at": session.pinned_at.to_rfc3339(),
                 "previous_expires_at": out.previous_expires_at.to_rfc3339(),
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "lifetime_ends_at": out.lifetime_ends_at.to_rfc3339(),
                 "capped_by": out.capped_by,
             })
@@ -5750,7 +5771,7 @@ fn cmd_mcp_revoke(grant_id: Option<String>, binding: Option<String>, all: bool) 
                 );
             }
             None => println!(
-                "{} unknown grant `{id}` (already revoked?)",
+                "{} unknown grant `{id}` (already revoked?); `locus mcp list` shows the live grant ids",
                 "warn".yellow()
             ),
         }
@@ -7847,7 +7868,7 @@ fn cmd_workspace(
     println!("{} wrote {}", "ok".green().bold(), written.path.display());
     for alias in &missing {
         eprintln!(
-            "{} binding '{alias}' does not exist yet; `locus enter {alias}` will fail until you add it: locus binding add {alias} --provider <provider> --account <label> --credential-ref phm:NAME",
+            "{} binding '{alias}' does not exist yet; `locus enter {alias}` will fail until you add it: locus binding add {alias} --tenant <tenant> --provider github --account <account> --credential-ref env:VAR",
             "warning:".yellow().bold(),
         );
     }
@@ -10954,9 +10975,11 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                     ApprovalStatus::Approved => {
                         if !rec.is_valid_grant() {
                             bail!(
-                                "approval {} is not authoritative: {}",
-                                rec.id,
-                                locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER
+                                "approval {id} is marked approved but is not a usable grant ({}): this release \
+                                 records local advisory grants only and cannot verify an approval it did not record — \
+                                 inspect it with `locus approve status {id}`, or re-run the tool call to open a new request",
+                                locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
+                                id = rec.id
                             );
                         }
                         if json {
@@ -11197,9 +11220,11 @@ fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value
 
 #[cfg(test)]
 mod setup_merge_tests {
+    #[cfg(unix)]
+    use super::{claude_user_scope_register, claude_user_scope_verify};
     use super::{
-        claude_user_scope_register, claude_user_scope_verify, mcp_verify_failures, merge_codex_mcp,
-        merge_mcp_json, resolve_mcp_bin_with_fallback, validate_explicit_mcp_bin,
+        mcp_verify_failures, merge_codex_mcp, merge_mcp_json, resolve_mcp_bin_with_fallback,
+        validate_explicit_mcp_bin,
     };
     use locus_core::McpRegistered;
     use serde_json::json;

@@ -399,7 +399,21 @@ fn forensics_json_without_out_prints_the_full_pack_and_writes_nothing() {
     let body = stdout(&out);
     assert_no_secrets(&env, &body, "stdout pack");
     let pack: Value = serde_json::from_str(&body).expect("pack JSON");
-    locus_core::forensics_pack_json_has_stable_keys(&pack).expect("stable pack keys");
+    for k in [
+        "pack_version",
+        "locus_version",
+        "exported_at",
+        "home",
+        "bindings",
+        "audit_events",
+        "audit_event_count",
+        "doctor",
+        "pending_approvals",
+        "near_miss",
+        "chain_tip",
+    ] {
+        assert!(pack.get(k).is_some(), "missing key {k}");
+    }
 
     assert_eq!(pack["pack_version"], 1);
     assert_eq!(pack["pin"]["binding_alias"], "personal");
@@ -431,7 +445,21 @@ fn forensics_default_writes_pack_json_in_the_working_directory() {
     let body = std::fs::read_to_string(env.cwd().join("pack.json")).expect("pack.json written");
     assert_no_secrets(&env, &body, "pack.json");
     let pack: Value = serde_json::from_str(&body).unwrap();
-    locus_core::forensics_pack_json_has_stable_keys(&pack).expect("stable pack keys");
+    for k in [
+        "pack_version",
+        "locus_version",
+        "exported_at",
+        "home",
+        "bindings",
+        "audit_events",
+        "audit_event_count",
+        "doctor",
+        "pending_approvals",
+        "near_miss",
+        "chain_tip",
+    ] {
+        assert!(pack.get(k).is_some(), "missing key {k}");
+    }
 }
 
 #[test]

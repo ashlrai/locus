@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use composite::{
-    idle_timeout_from_env, mcp_config_from_upstream, namespace_upstream_tool,
-    provider_from_tool_name, CompositeWorkerManager, ENV_WORKER_IDLE_SECS,
+    mcp_config_from_upstream, namespace_upstream_tool, provider_from_tool_name,
+    CompositeWorkerManager, ENV_WORKER_IDLE_SECS,
 };
 pub use mcp_stdio::{McpStdioBackend, McpStdioConfig};
 pub use process_guard::ProcessGuard;

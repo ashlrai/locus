@@ -12,10 +12,12 @@ test('smoke preserves a spaced, glob-like TMPDIR and cleans its own resources', 
   const root = mkdtempSync('/tmp/lhs-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scratch = join(root, 'a [*] b');
+  const home = join(root, 'home');
   const record = join(root, 'created');
-  const marker = join(root, 'resources-observed');
+  const marker = join(root, 'resources-used');
   const hook = join(root, 'hook.sh');
   mkdirSync(scratch);
+  mkdirSync(home);
   writeFileSync(join(scratch, 'locus-hub-smoke.unrelated'), 'keep');
   writeFileSync(hook, `mktemp() {
   case "\${1:-}" in
@@ -30,32 +32,40 @@ test('smoke preserves a spaced, glob-like TMPDIR and cleans its own resources', 
 cargo() { return 0; }
 jq() { cat >/dev/null; printf '%s\\n' grant; }
 locus() {
-  if [[ "\${1:-}" == init ]]; then
-    local path count=0
-    while IFS= read -r path; do
-      [[ -e "$path" && "\${path%/*}" == "$TMPDIR" ]] || return 72
-      count=$((count + 1))
-    done < "$SMOKE_RECORD"
-    [[ $count -eq 3 ]] || return 72
-    : > "$SMOKE_MARKER"
-  fi
-  if [[ "\${1:-}" == status && "\${2:-}" == --oneline ]]; then
-    printf '%s\\n' personal:tenant
-  else
-    printf '%s\\n' '{}'
-  fi
+  case "$*" in
+    'init --with-samples')
+      {
+        IFS= read -r smoke_home && IFS= read -r smoke_proj && IFS= read -r smoke_err
+      } < "$SMOKE_RECORD" || return 72
+      [[ "$LOCUS_HOME" == "$smoke_home" && -d "$smoke_home" ]] || return 72
+      ;;
+    'pin personal')
+      printf '%s\\n' 'pin stderr fixture' >&2
+      ;;
+    'agent report --json')
+      [[ "$PWD" -ef "$smoke_proj" && -f .mcp.json && -f "$smoke_err" ]] || return 72
+      [[ $(<"$smoke_err") == 'pin stderr fixture' ]] || return 72
+      : > "$SMOKE_MARKER"
+      ;;
+    'status --oneline')
+      printf '%s\\n' personal:tenant
+      return
+      ;;
+  esac
+  printf '%s\\n' '{}'
 }
 `);
   const result = spawnSync('bash', [script], {
-    env: { ...process.env, BASH_ENV: hook, TMPDIR: scratch, SMOKE_RECORD: record, SMOKE_MARKER: marker },
+    env: { PATH: '/usr/bin:/bin', HOME: home, BASH_ENV: hook, TMPDIR: scratch, SMOKE_RECORD: record, SMOKE_MARKER: marker },
     encoding: 'utf8',
+    timeout: 10_000,
   });
   assert.equal(result.error, undefined);
   assert.equal(result.signal, null);
   assert.equal(result.status, 0);
   assert.match(result.stdout, /^== hub-smoke OK ==$/m);
   assert.doesNotMatch(result.stdout, /^skip\s/m);
-  assert.ok(existsSync(marker), 'all resources must exist during initialization');
+  assert.ok(existsSync(marker), 'smoke must use the allocated home, project directory, and stderr file');
   const paths = readFileSync(record, 'utf8').trim().split('\n');
   assert.equal(paths.length, 3);
   for (const [index, prefix] of ['locus-hub-smoke.', 'locus-hub-proj.', 'locus-hub-smoke-err.'].entries()) {

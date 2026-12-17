@@ -267,12 +267,14 @@ fn append_locked(p: &Path, entry: &HistoryEntry, max_entries: usize) -> std::io:
 }
 
 /// Atomic log replacement under the writer lock (see [`crate::fs_atomic`]).
+/// Not fsynced: the log only feeds `autopin suggest`, `parse` skips damaged
+/// lines, and a crash costs at most the newest entries.
 fn rewrite_locked(p: &Path, lines: &[String]) -> std::io::Result<()> {
     let mut buf = lines.join("\n");
     if !lines.is_empty() {
         buf.push('\n');
     }
-    crate::fs_atomic::write_private(p, buf.as_bytes())
+    crate::fs_atomic::write_private_unsynced(p, buf.as_bytes())
 }
 
 /// Remove every entry naming `alias` (as the pinned or the expected alias).

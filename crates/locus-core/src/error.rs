@@ -135,6 +135,51 @@ impl LocusError {
     }
 }
 
+impl LocusError {
+    /// A state file Locus owns that failed to read or parse. Names the file,
+    /// says what is wrong without echoing any of its content (serde errors can
+    /// quote values), and gives the command that recovers. `err` is a
+    /// `serde_json` error for the parse case, `None` for an unreadable file.
+    pub fn damaged_state(
+        what: &str,
+        path: &Path,
+        read_err: Option<&std::io::Error>,
+        parse_err: Option<&serde_json::Error>,
+        fix: &str,
+    ) -> Self {
+        let why = match (read_err, parse_err) {
+            (Some(io), _) => format!("could not be read: {}", io_reason(io)),
+            (None, Some(e)) if e.is_eof() => format!(
+                "is cut off (JSON ends early at line {}, column {})",
+                e.line(),
+                e.column()
+            ),
+            (None, Some(e)) if e.is_data() => {
+                "has the wrong fields or values for this release".to_string()
+            }
+            (None, Some(e)) => format!(
+                "is not valid JSON (line {}, column {})",
+                e.line(),
+                e.column()
+            ),
+            (None, None) => "is unreadable".to_string(),
+        };
+        Self::msg(format!(
+            "{what} {} {why}; Locus fails closed on it — {fix}",
+            path.display()
+        ))
+    }
+}
+
+/// `Permission denied`, not `Permission denied (os error 13)`.
+fn io_reason(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.split_once(" (os error") {
+        Some((head, _)) => head.to_string(),
+        None => s,
+    }
+}
+
 fn allowed_list(allowed: &[String]) -> String {
     if allowed.is_empty() {
         "none".into()
@@ -159,6 +204,42 @@ mod tests {
             "binding `personal` is not allowed in this workspace (/w/.locus.toml allows: acme, acme-ro); \
              enter an allowed binding, add `personal` to allowed_bindings in /w/.locus.toml, or pass --force"
         );
+    }
+
+    #[test]
+    fn damaged_state_names_file_and_fix_without_quoting_content() {
+        let bad = serde_json::from_str::<serde_json::Value>("{\"secret-ish\": nope}").unwrap_err();
+        let err = LocusError::damaged_state(
+            "session file",
+            Path::new("/h/sessions/active.json"),
+            None,
+            Some(&bad),
+            "run `locus leave --force`",
+        )
+        .to_string();
+        assert!(
+            err.contains("session file /h/sessions/active.json is not valid JSON (line 1, column"),
+            "{err}"
+        );
+        assert!(err.contains("run `locus leave --force`"), "{err}");
+        assert!(
+            !err.contains("secret-ish") && !err.contains("nope"),
+            "{err}"
+        );
+
+        let cut = serde_json::from_str::<serde_json::Value>("{\"a\":").unwrap_err();
+        let err =
+            LocusError::damaged_state("x", Path::new("/p"), None, Some(&cut), "fix").to_string();
+        assert!(err.contains("is cut off"), "{err}");
+
+        let io = std::io::Error::from_raw_os_error(13);
+        let err =
+            LocusError::damaged_state("x", Path::new("/p"), Some(&io), None, "fix").to_string();
+        assert!(
+            err.contains("could not be read: Permission denied;"),
+            "{err}"
+        );
+        assert!(!err.contains("os error"), "{err}");
     }
 
     #[test]

@@ -39,8 +39,7 @@ jq() { : > "$SMOKE_MARKER"; return 1; }
 
   writeFileSync(join(bin, 'mktemp'), `#!/usr/bin/env bash
 printf '%s\n' "\${!#}" >> "$ATTEMPTS"
-attempt="$(wc -l < "$ATTEMPTS" | tr -d ' ')"
-if [[ "$attempt" == 3 ]]; then exit 1; fi
+if [[ "\${!#}" == "$TMPDIR"/locus-hub-smoke-err.XXXXXX ]]; then exit 1; fi
 path="$("$REAL_MKTEMP" "$@")" || exit 1
 [[ "$1" == -d && -d "$path" ]] || exit 1
 mkdir "$path/nested"
@@ -63,10 +62,10 @@ printf '%s\n' "$path"
   assert.equal(result.stderr.trim(), diagnostic);
   assert.equal(existsSync(marker), false, 'smoke commands must not run after allocation failure');
 
-  assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n').map((path) => path.slice(scratch.length + 1)), [
-    'locus-hub-smoke.XXXXXX',
-    'locus-hub-proj.XXXXXX',
-    'locus-hub-smoke-err.XXXXXX',
+  assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'), [
+    join(scratch, 'locus-hub-smoke.XXXXXX'),
+    join(scratch, 'locus-hub-proj.XXXXXX'),
+    join(scratch, 'locus-hub-smoke-err.XXXXXX'),
   ]);
 
   const paths = readFileSync(created, 'utf8').trim().split('\n');

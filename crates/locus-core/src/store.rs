@@ -6,7 +6,7 @@ use crate::approval::{
 };
 use crate::authority_anchor::{self, ValidationMode};
 use crate::autopin::{self, AutoPinTarget};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::autopin_write::write_default_binding_with_sync;
 use crate::autopin_write::{read_locus_toml_nofollow, write_default_binding};
 use crate::binding::{validate_name_component, Binding, BindingSummary, ProviderBinding};
@@ -74,6 +74,18 @@ fn local_control_required(operation: &str) -> LocusError {
         "{operation} requires an authenticated local-control session: the active pin was minted \
          for a CI, run, or delegated session, which cannot drive the control plane — \
          human re-pin required: `locus leave --force`, then `locus enter <alias>` from an operator shell"
+    ))
+}
+
+/// The seal key file exists but does not hold a key. Pins sealed with the lost
+/// key cannot be verified again, so the fix mints a new one and re-pins. The
+/// text never quotes the file (a hex parse error would echo a key character).
+fn seal_key_corrupt(path: &Path) -> LocusError {
+    let p = path.display();
+    LocusError::msg(format!(
+        "seal key {p} is corrupt (expected 64 hex characters): it was edited or truncated, so \
+         existing pins can no longer be verified — move it aside with `mv {p} {p}.bad`, run \
+         `locus init` to mint a new key, then `locus enter <alias>`"
     ))
 }
 
@@ -403,7 +415,7 @@ impl Store {
         let path = self.seal_key_path();
         let key = if path.exists() {
             let hex = fs::read_to_string(&path)?;
-            SealKey::from_hex(hex.trim())?
+            SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))?
         } else {
             let key = SealKey::generate();
             crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
@@ -421,7 +433,24 @@ impl Store {
     pub fn seal_key_existing(&self) -> Result<SealKey> {
         use std::io::Read as _;
         let path = self.seal_key_path();
-        let refused = |why: &str| LocusError::msg(format!("seal key {}: {why}", path.display()));
+        let p = path.display();
+        // Each refusal says what is wrong with the key file and the command
+        // that fixes it; none of them echoes key material.
+        let refused =
+            |what: &str, fix: &str| LocusError::msg(format!("seal key {p} {what} — {fix}"));
+        let unopenable = |e: &std::io::Error| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                refused(
+                    "is missing: this Locus home is not initialized",
+                    "run `locus quickstart` (or `locus init`) to create it",
+                )
+            } else {
+                refused(
+                    &format!("is unreadable: {e}"),
+                    &format!("it must be a file you own with mode 0600; check it with `ls -l {p}`"),
+                )
+            }
+        };
         #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -431,30 +460,41 @@ impl Store {
                 .open(&path)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(libc::ELOOP) {
-                        refused("is a symlink; refusing")
+                        refused(
+                            "is a symlink: Locus never follows a symlinked seal key",
+                            &format!("see where it points with `ls -l {p}`, then replace the link with the real key file"),
+                        )
                     } else {
-                        refused("missing or unreadable (store not initialized)")
+                        unopenable(&e)
                     }
                 })?;
             let meta = file.metadata()?;
             if !meta.file_type().is_file() {
-                return Err(refused("is not a regular file"));
+                return Err(refused(
+                    "is not a regular file",
+                    &format!("inspect it with `ls -l {p}`, move it aside, then run `locus init` and `locus enter <alias>`"),
+                ));
             }
             // SAFETY: geteuid has no preconditions and cannot fail.
             if meta.uid() != unsafe { libc::geteuid() } {
-                return Err(refused("is not owned by the current user"));
+                return Err(refused(
+                    "is not owned by the current user: Locus only trusts a key you own",
+                    &format!("check the owner with `ls -l {p}`, then run locus as that user or take the file over with `sudo chown \"$(id -un)\" {p}`"),
+                ));
             }
             if meta.mode() & 0o077 != 0 {
-                return Err(refused("must be mode 0600 (group/other access found)"));
+                return Err(refused(
+                    "is readable by group or others (it must be mode 0600)",
+                    &format!("fix it with `chmod 600 {p}`"),
+                ));
             }
             file
         };
         #[cfg(not(unix))]
-        let mut file = fs::File::open(&path)
-            .map_err(|_| refused("missing or unreadable (store not initialized)"))?;
+        let mut file = fs::File::open(&path).map_err(|e| unopenable(&e))?;
         let mut hex = String::new();
         file.by_ref().take(4096).read_to_string(&mut hex)?;
-        SealKey::from_hex(hex.trim())
+        SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))
     }
 
     fn issue_session_authority(
@@ -769,7 +809,7 @@ impl Store {
             return Ok(false);
         }
         let raw =
-            fs::read_to_string(&path).map_err(|_| binding_unreadable_error(&binding.alias))?;
+            fs::read_to_string(&path).map_err(|e| binding_unreadable_error(&binding.alias, &e))?;
         let existing = parse_binding_safely(&raw, &binding.alias)?;
         Ok(existing.to_toml()? == binding.to_toml()?)
     }
@@ -805,7 +845,7 @@ impl Store {
             }
             Ok(_) if !replace => {
                 let existing = fs::read_to_string(&path)
-                    .map_err(|_| binding_unreadable_error(&binding.alias))?;
+                    .map_err(|e| binding_unreadable_error(&binding.alias, &e))?;
                 let existing = parse_binding_safely(&existing, &binding.alias)?;
                 if existing.to_toml()? == binding.to_toml()? {
                     return Ok((path, false));
@@ -849,7 +889,7 @@ impl Store {
                 return Ok(binding);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(binding_unreadable_error(alias_or_id)),
+            Err(e) => return Err(binding_unreadable_error(alias_or_id, &e)),
         }
         drop(bindings_lock);
         // Scan for id match
@@ -890,7 +930,7 @@ impl Store {
                 .and_then(|s| s.to_str())
                 .filter(|s| validate_name_component("alias", s).is_ok())
                 .unwrap_or("unknown");
-            let raw = fs::read_to_string(&path).map_err(|_| binding_unreadable_error(label))?;
+            let raw = fs::read_to_string(&path).map_err(|e| binding_unreadable_error(label, &e))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
             out.push(binding);
@@ -1695,8 +1735,11 @@ impl Store {
         if let Some(tail) = session_id.strip_prefix("ses_") {
             let ci = self.ci_session_path(tail);
             if ci.exists() {
-                let raw = fs::read_to_string(&ci)?;
-                let s: Session = serde_json::from_str(&raw)?;
+                // Same checks, and the same named-file errors, as every other
+                // session read; the id comparison below is the only difference.
+                let s = self
+                    .read_session_resolved(&ci, SessionBackingType::Ci)?
+                    .session;
                 if s.session_id == session_id {
                     return Ok(Some(ci));
                 }
@@ -2039,8 +2082,18 @@ impl Store {
         backing_type: SessionBackingType,
     ) -> Result<ResolvedSession> {
         let canonical = self.canonical_session_path(path)?;
-        let raw = fs::read_to_string(&canonical)?;
-        let session: Session = serde_json::from_str(&raw)?;
+        let fix = match backing_type {
+            SessionBackingType::Active => {
+                "clear it with `locus leave --force`, then `locus enter <alias>`"
+            }
+            _ => "delete it and start a new session with `locus run` or `locus ci run`",
+        };
+        let raw = fs::read_to_string(&canonical).map_err(|e| {
+            LocusError::damaged_state("session file", &canonical, Some(&e), None, fix)
+        })?;
+        let session: Session = serde_json::from_str(&raw).map_err(|e| {
+            LocusError::damaged_state("session file", &canonical, None, Some(&e), fix)
+        })?;
         session.verify_backing(backing_type, &canonical)?;
         Ok(ResolvedSession {
             session,
@@ -2765,6 +2818,7 @@ impl Store {
     /// `session.binding_alias`'s — the pair is trusted as already proven.
     pub fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
         let backing = session.backing.as_ref().ok_or(LocusError::InvalidSeal)?;
+        let expires_in_secs = session.expires_in_secs();
         Ok(Whoami {
             session_id: session.session_id,
             binding_alias: session.binding_alias,
@@ -2773,7 +2827,7 @@ impl Store {
             principal: session.principal,
             providers: binding.providers.iter().map(ProviderView::from).collect(),
             expires_at: session.expires_at.to_rfc3339(),
-            expires_in_secs: (session.expires_at - Utc::now()).num_seconds().max(0),
+            expires_in_secs,
             worker_home: session.worker_home,
             seal_ok: true,
             seal: session.seal,
@@ -3366,8 +3420,15 @@ impl Store {
                  run `locus approve list` to see active approval ids"
             )));
         }
-        let raw = fs::read_to_string(&path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let fix = format!(
+            "inspect it with `cat {p}`, remove it with `rm {p}`, then re-run the tool call so a fresh approval is requested (`locus approve list`)",
+            p = path.display()
+        );
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            LocusError::damaged_state("approval record", &path, Some(&e), None, &fix)
+        })?;
+        serde_json::from_str(&raw)
+            .map_err(|e| LocusError::damaged_state("approval record", &path, None, Some(&e), &fix))
     }
 
     /// All approval records on disk (any status). Corrupt files are skipped.
@@ -3479,7 +3540,9 @@ impl Store {
         }
         if rec.status == ApprovalStatus::Approved {
             return Err(LocusError::msg(format!(
-                "approval {id} is marked approved but no peer-authenticated external authority verifier is available"
+                "approval {id} is already marked approved, so no further grant was recorded: this release \
+                 records local advisory grants only and cannot verify an approval it did not record — \
+                 inspect it with `locus approve status {id}`, or re-run the tool call to open a new request"
             )));
         }
 
@@ -3951,19 +4014,32 @@ pub struct CredentialRefMigration {
     pub recovered: bool,
 }
 
-fn binding_unreadable_error(label: &str) -> LocusError {
+fn binding_unreadable_error(label: &str, cause: &std::io::Error) -> LocusError {
     let safe = crate::recovery::alias_or_placeholder(label);
+    let reason = cause.kind().to_string();
     LocusError::msg(format!(
-        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` (fail closed) — \
-         check file permissions or diagnose with `locus doctor`"
+        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` ({reason}; fail closed) — \
+         restore access with `chmod 600 \"$LOCUS_HOME/bindings/{safe}.toml\"` (home defaults to ~/.locus), or diagnose with `locus doctor`"
     ))
 }
 
 fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
     let safe = crate::recovery::alias_or_placeholder(label);
     Binding::parse_toml(raw).map_err(|_| {
+        // Name the line for a syntax error, but never the toml error text: it
+        // quotes the offending source line, which may hold a credential ref.
+        let at = match raw.parse::<toml::Table>() {
+            Err(e) => match e.span() {
+                Some(span) => format!(
+                    "TOML syntax error on line {}",
+                    raw[..span.start.min(raw.len())].matches('\n').count() + 1
+                ),
+                None => "TOML syntax error".to_string(),
+            },
+            Ok(_) => "TOML is valid but its tables or fields are not a binding".to_string(),
+        };
         LocusError::msg(format!(
-            "binding '{label}' is malformed: TOML failed to parse and Locus fails closed rather than dropping scope rules — \
+            "binding '{label}' is malformed: {at}, and Locus fails closed rather than dropping scope rules — \
              run `locus doctor` to diagnose, fix `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with `locus binding add {safe} --force`"
         ))
     })
@@ -4688,13 +4764,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         super::Store::open(&home).unwrap();
-        let key = home.join("daemon.key");
+        // Errors name the key where it is read: under the canonical home.
+        let key = std::fs::canonicalize(&home).unwrap().join("daemon.key");
         assert!(super::Store::open_existing(&home).is_ok());
 
         // Group/other readable key is refused.
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
         let err = super::Store::open_existing(&home).unwrap_err().to_string();
-        assert!(err.contains("0600"), "{err}");
+        assert!(err.contains("readable by group or others"), "{err}");
+        assert!(
+            err.contains(&format!("`chmod 600 {}`", key.display())),
+            "{err}"
+        );
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         // Symlinked key is refused even when the target is a valid key.
@@ -4702,12 +4783,15 @@ mod tests {
         std::fs::rename(&key, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &key).unwrap();
         let err = super::Store::open_existing(&home).unwrap_err().to_string();
-        assert!(err.contains("symlink"), "{err}");
+        assert!(err.contains("is a symlink"), "{err}");
+        assert!(err.contains(&format!("`ls -l {}`", key.display())), "{err}");
         std::fs::remove_file(&key).unwrap();
 
         // Directory in place of the key is refused.
         std::fs::create_dir(&key).unwrap();
-        assert!(super::Store::open_existing(&home).is_err());
+        let err = super::Store::open_existing(&home).unwrap_err().to_string();
+        assert!(err.contains("is not a regular file"), "{err}");
+        assert!(err.contains("`locus init`"), "{err}");
         std::fs::remove_dir(&key).unwrap();
         std::fs::rename(&elsewhere, &key).unwrap();
 
@@ -4715,8 +4799,37 @@ mod tests {
         let s = super::Store::open_existing(&home).unwrap();
         std::fs::remove_file(&key).unwrap();
         assert!(s.seal_key().is_err());
-        assert!(s.seal_key_existing().is_err());
+        let err = s.seal_key_existing().err().unwrap().to_string();
+        assert!(err.contains("is missing"), "{err}");
+        assert!(err.contains("`locus quickstart`"), "{err}");
         assert!(!key.exists(), "read-only store minted a seal key");
+    }
+
+    #[test]
+    fn corrupt_seal_key_names_the_file_and_recovery_without_echoing_it() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        super::Store::open(&home).unwrap();
+        let key = std::fs::canonicalize(&home).unwrap().join("daemon.key");
+        // Not hex ('Q' must never be quoted back), then hex of the wrong length.
+        for body in ["Q".repeat(64), "ab".repeat(8)] {
+            crate::fs_atomic::write_private(&key, body.as_bytes()).unwrap();
+            for err in [
+                super::Store::open(&home).and_then(|s| s.seal_key()),
+                super::Store::open_existing(&home).and_then(|s| s.seal_key()),
+            ] {
+                let err = err.err().unwrap().to_string();
+                let p = key.display();
+                assert!(
+                    err.starts_with(&format!("seal key {p} is corrupt")),
+                    "{err}"
+                );
+                assert!(err.contains(&format!("`mv {p} {p}.bad`")), "{err}");
+                assert!(err.contains("`locus init`"), "{err}");
+                assert!(err.contains("`locus enter <alias>`"), "{err}");
+                assert!(!err.contains("'Q'") && !err.contains(&body), "{err}");
+            }
+        }
     }
 
     #[test]
@@ -5316,6 +5429,62 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .to_string();
         assert!(error.contains("edit it manually"));
         assert!(!error.contains("ghp_UNSAFE/CANARY"));
+    }
+
+    /// `scan_audit_ops` sees the same records at the same positions as
+    /// `scan_audit_events` over blank, corrupt, CRLF and detail-less lines,
+    /// and stops early the same way.
+    #[test]
+    fn scan_audit_ops_matches_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let log = concat!(
+            "{\"ts\":\"t1\",\"op\":\"a.deny\",\"binding\":\"x\",\"detail\":{\"exit\":3}}\n",
+            "\n",
+            "not json\n",
+            "{\"ts\":\"t2\",\"op\":\"b\",\"binding\":\"x\"}\r\n",
+            "{\"ts\":\"t3\",\"op\":\"c\"}\n",
+            "{\"ts\":\"t4\",\"op\":\"d\",\"binding\":\"y\",\"detail\":7}\n",
+            "{\"ts\":\"t5\",\"op\":\"e\",\"binding\":\"y\",\"detail\":{\"bad\":}\n",
+            "  {\"ts\":\"t6\",\"op\":\"f\",\"binding\":\"z\",\"detail\":null}",
+        );
+        fs::write(&path, log).unwrap();
+
+        let mut full = Vec::new();
+        let n_full = scan_audit_events(&path, |i, e| {
+            full.push((i, e.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let n_light = scan_audit_ops(&path, |i, op, line| {
+            assert!(serde_json::from_str::<AuditEvent>(line).is_ok(), "{line}");
+            light.push((i, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(n_full, Some(4));
+        assert_eq!(n_full, n_light);
+        assert_eq!(full, light);
+
+        let stop = |i: usize| {
+            if i == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        assert_eq!(
+            scan_audit_events(&path, |i, _| stop(i)).unwrap(),
+            scan_audit_ops(&path, |i, _, _| stop(i)).unwrap()
+        );
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("missing.jsonl"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -6763,6 +6932,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(runtime.issues.iter().any(|issue| issue == "invalid_seal"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_binding_never_writes_through_a_symlink() {
         let dir = tempdir().unwrap();
