@@ -41,7 +41,10 @@ impl EngagementMeta {
     }
 
     pub fn mark_closed(&mut self, archive_path: Option<String>) {
-        self.closed_at = Some(Utc::now().to_rfc3339());
+        // Closing twice must not move the original close time (audit trail).
+        if self.closed_at.is_none() {
+            self.closed_at = Some(Utc::now().to_rfc3339());
+        }
         self.status = "closed".into();
         if archive_path.is_some() {
             self.archive_path = archive_path;
@@ -253,6 +256,17 @@ mod tests {
     #[test]
     fn cred_suffix_normalizes_hyphen() {
         assert_eq!(cred_suffix("acme-ro"), "ACME_RO");
+    }
+
+    #[test]
+    fn mark_closed_twice_keeps_first_close_time_and_archive() {
+        let mut m = EngagementMeta::open("a", "t");
+        m.mark_closed(Some("/x/a.jsonl".into()));
+        let first = m.closed_at.clone();
+        m.mark_closed(None);
+        assert_eq!(m.closed_at, first);
+        assert_eq!(m.archive_path.as_deref(), Some("/x/a.jsonl"));
+        assert!(m.is_closed());
     }
 
     #[test]
