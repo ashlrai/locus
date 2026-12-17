@@ -2818,6 +2818,7 @@ impl Store {
     /// `session.binding_alias`'s — the pair is trusted as already proven.
     pub fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
         let backing = session.backing.as_ref().ok_or(LocusError::InvalidSeal)?;
+        let expires_in_secs = session.expires_in_secs();
         Ok(Whoami {
             session_id: session.session_id,
             binding_alias: session.binding_alias,
@@ -2826,7 +2827,7 @@ impl Store {
             principal: session.principal,
             providers: binding.providers.iter().map(ProviderView::from).collect(),
             expires_at: session.expires_at.to_rfc3339(),
-            expires_in_secs: (session.expires_at - Utc::now()).num_seconds().max(0),
+            expires_in_secs,
             worker_home: session.worker_home,
             seal_ok: true,
             seal: session.seal,
