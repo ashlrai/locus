@@ -3193,7 +3193,7 @@ fn cmd_enter(
                 "tenant": session.tenant,
                 "session_id": session.session_id,
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "ttl_capped": ttl_capped,
                 "providers": providers_n,
                 "prompt": format!("[locus:{}:{}]", session.binding_alias, session.tenant),
@@ -3354,7 +3354,7 @@ fn cmd_switch(
                 "tenant": session.tenant,
                 "session_id": session.session_id,
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "ttl_capped": out.ttl_capped,
                 "providers": out.providers_n,
                 "prompt": format!("[locus:{}:{}]", session.binding_alias, session.tenant),
@@ -3504,12 +3504,7 @@ fn cmd_pin(
                     "providers": providers_n,
                 }),
             );
-            obj.insert(
-                "expires_in_secs".into(),
-                json!((session.expires_at - chrono::Utc::now())
-                    .num_seconds()
-                    .max(0)),
-            );
+            obj.insert("expires_in_secs".into(), json!(session.expires_in_secs()));
             obj.insert("ttl_capped".into(), json!(ttl_capped));
         }
         println!("{}", serde_json::to_string_pretty(&v)?);
@@ -3849,7 +3844,7 @@ fn cmd_renew(json: bool, dry_run: bool) -> Result<()> {
                 "pinned_at": session.pinned_at.to_rfc3339(),
                 "previous_expires_at": out.previous_expires_at.to_rfc3339(),
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "lifetime_ends_at": out.lifetime_ends_at.to_rfc3339(),
                 "capped_by": out.capped_by,
             })

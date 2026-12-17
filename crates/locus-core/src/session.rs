@@ -341,6 +341,11 @@ impl Session {
         Utc::now() > self.expires_at
     }
 
+    /// Whole seconds until expiry, floored at 0 once expired.
+    pub fn expires_in_secs(&self) -> i64 {
+        (self.expires_at - Utc::now()).num_seconds().max(0)
+    }
+
     /// True when the seal is current-version, not legacy, and its HMAC
     /// verifies. Ignores expiry and frozen state, so an expired pin can be
     /// recognised as authentic (and therefore safely treated as absent).
@@ -852,6 +857,9 @@ mod tests {
 
         let wrong = SealKey::generate();
         assert!(!s.seal_authentic(&wrong));
+        assert_eq!(s.expires_in_secs(), 0, "expired pins floor at zero");
+        s.expires_at = Utc::now() + Duration::hours(1);
+        assert!((3590..=3600).contains(&s.expires_in_secs()));
     }
 
     #[test]
