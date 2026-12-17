@@ -7405,7 +7405,24 @@ fn scope_prompts(provider: &str) -> &'static [(&'static str, bool)] {
 fn binding_target_exists(path: &std::path::Path) -> Result<bool> {
     match path.symlink_metadata() {
         Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Windows reports a path through a regular file as not found
+            // (ERROR_PATH_NOT_FOUND) where Unix reports NotADirectory. Treat an
+            // existing non-directory ancestor as an inspection failure on every OS.
+            let blocked_by_file = path
+                .ancestors()
+                .skip(1)
+                .find_map(|ancestor| match ancestor.symlink_metadata() {
+                    Ok(metadata) => Some(!metadata.is_dir()),
+                    Err(_) => None,
+                })
+                .unwrap_or(false);
+            if blocked_by_file {
+                Err(error).with_context(|| format!("cannot inspect {}", path.display()))
+            } else {
+                Ok(false)
+            }
+        }
         Err(error) => Err(error).with_context(|| format!("cannot inspect {}", path.display())),
     }
 }
