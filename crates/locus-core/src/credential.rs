@@ -180,7 +180,11 @@ pub struct ResolvedBindingSecrets {
     pub issues: Vec<CredentialResolutionIssue>,
 }
 
-fn safe_provider_label(provider: &str) -> String {
+/// Normalize a provider name for diagnostics: lowercase `[A-Za-z0-9_-]{1,64}`,
+/// anything else becomes `unknown`. The single label used by every
+/// [`CredentialResolutionIssue::provider`] — callers that match issues back to
+/// bindings must normalize with this same function.
+pub fn safe_provider_label(provider: &str) -> String {
     if !provider.is_empty()
         && provider.len() <= 64
         && provider
