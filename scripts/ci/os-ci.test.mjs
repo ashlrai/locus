@@ -6,7 +6,7 @@ import test from "node:test";
 import { firstFailure } from "./fail-report.mjs";
 import { parseSha256Sidecar, releaseFromApiBody, releaseShipsArchive, sha256File, verifyBeforeExecute } from "./install-smoke.mjs";
 import { gateProblems } from "./os-gate.mjs";
-import { cargoArgs, cargoVerbs, selectPackages } from "./os-cargo.mjs";
+import { cargoArgs, cargoVerbs, runCargo, selectPackages } from "./os-cargo.mjs";
 import { isInstallerPath, plan } from "./os-path-gate.mjs";
 
 test("docs-only diffs skip windows and macos", () => {
@@ -191,4 +191,37 @@ test("only the default-branch Linux full job writes the shared test cache", () =
   assert.match(restore, /save-if: false/);
   assert.ok(save.includes("save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"));
   assert.doesNotMatch(ciJob("fast"), /shared-key: linux-tests/);
+});
+
+test("runCargo streams output live and resolves after exit even if a descendant holds stdio open", async () => {
+  const out = [];
+  const err = [];
+  const started = Date.now();
+  const result = await runCargo(
+    [
+      "--input-type=commonjs",
+      "-e",
+      [
+        'const { spawn } = require("node:child_process");',
+        'console.log("Running unit-tests");',
+        'console.error("warning: sample");',
+        'const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { stdio: ["ignore", 1, 2], detached: true });',
+        'holder.unref();',
+      ].join(" "),
+    ],
+    {
+      command: process.execPath,
+      stdout: { write: (chunk) => out.push(chunk.toString("utf8")) },
+      stderr: { write: (chunk) => err.push(chunk.toString("utf8")) },
+      drainMs: 100,
+    },
+  );
+  const elapsedMs = Date.now() - started;
+  assert.equal(result.status, 0, result.output);
+  assert.equal(result.error, undefined);
+  assert.ok(elapsedMs < 2000, `expected exit-driven resolution before descendant exited, took ${elapsedMs}ms`);
+  assert.match(out.join(""), /Running unit-tests/);
+  assert.match(err.join(""), /warning: sample/);
+  assert.match(result.output, /Running unit-tests/);
+  assert.match(result.output, /warning: sample/);
 });
