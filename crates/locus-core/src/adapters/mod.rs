@@ -4,12 +4,11 @@
 //! exposes **safe read-only identity tools** that report the pinned scope
 //! and never call remote APIs with ambient credentials.
 
-mod anthropic;
 pub(crate) mod aws;
 mod cli;
 mod cloudflare;
 mod github;
-mod openai;
+mod model_api;
 mod resend;
 mod stripe;
 mod supabase;
@@ -25,12 +24,11 @@ use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub use anthropic::AnthropicAdapter;
 pub use aws::AwsAdapter;
 pub use cli::CliRoute;
 pub use cloudflare::CloudflareAdapter;
 pub use github::GithubAdapter;
-pub use openai::OpenaiAdapter;
+pub use model_api::{AnthropicAdapter, OpenaiAdapter};
 pub use resend::ResendAdapter;
 pub use stripe::StripeAdapter;
 pub use supabase::SupabaseAdapter;
@@ -641,6 +639,16 @@ fn selector_alias_spellings(provider: &str) -> SelectorAliasSpellings {
     const PROJECT_GENERIC: &[&str] = &["projectRef", "project_id", "projectId"];
     const TEAM_GENERIC: &[&str] = &["teamId"];
     const ACCOUNT_GENERIC: &[&str] = &["accountId"];
+    // The model-API providers freeze `account_id` as the organization id.
+    const MODEL_API_ACCOUNT: &[&str] = &[
+        "accountId",
+        "org",
+        "org_id",
+        "orgId",
+        "organization",
+        "organization_id",
+        "organizationId",
+    ];
     match provider.to_ascii_lowercase().as_str() {
         "aws" => SelectorAliasSpellings {
             project_ref: PROJECT_GENERIC,
@@ -664,30 +672,14 @@ fn selector_alias_spellings(provider: &str) -> SelectorAliasSpellings {
                 "workspaceId",
             ],
             team_id: TEAM_GENERIC,
-            account_id: &[
-                "accountId",
-                "org",
-                "org_id",
-                "orgId",
-                "organization",
-                "organization_id",
-                "organizationId",
-            ],
+            account_id: MODEL_API_ACCOUNT,
         },
         "openai" => SelectorAliasSpellings {
             // account_id freezes the OpenAI org id; project_ref freezes the
             // project id (per-tenant model-API spend isolation).
             project_ref: &["projectRef", "project", "project_id", "projectId"],
             team_id: TEAM_GENERIC,
-            account_id: &[
-                "accountId",
-                "org",
-                "org_id",
-                "orgId",
-                "organization",
-                "organization_id",
-                "organizationId",
-            ],
+            account_id: MODEL_API_ACCOUNT,
         },
         _ => SelectorAliasSpellings {
             project_ref: PROJECT_GENERIC,
