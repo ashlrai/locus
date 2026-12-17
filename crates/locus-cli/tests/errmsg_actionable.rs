@@ -1875,3 +1875,157 @@ fn unsafe_and_corrupt_seal_keys_name_the_file_and_the_recovery_works() {
     let enter = run(&["enter", "personal"]);
     assert!(enter.status.success(), "{enter:?}");
 }
+
+#[test]
+fn damaged_state_files_stale_session_env_and_bad_inputs_name_the_fix() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), env, args))
+    };
+
+    // A corrupt approval record names the file and never quotes its content.
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    std::fs::write(approvals.join("appr_bad.json"), r#"{"tok-leak": nope}"#).unwrap();
+    for args in [
+        &["approve", "status", "appr_bad"][..],
+        &["approve", "grant", "appr_bad", "--as", "me"][..],
+    ] {
+        let err = run(&[], args);
+        assert!(err.contains("approval record "), "{err}");
+        assert!(
+            err.contains("appr_bad.json is not valid JSON (line 1, column"),
+            "{err}"
+        );
+        assert!(err.contains("`rm "), "{err}");
+        assert!(err.contains("`locus approve list`"), "{err}");
+        assert!(!err.contains("tok-leak") && !err.contains("json:"), "{err}");
+    }
+
+    // A corrupt engagement record.
+    let eng = home.path().join("engagements");
+    std::fs::create_dir_all(&eng).unwrap();
+    std::fs::write(eng.join("personal.json"), "{\"a\":").unwrap();
+    let err = run(&[], &["engagement", "close", "personal"]);
+    assert!(err.contains("engagement record "), "{err}");
+    assert!(err.contains("is cut off"), "{err}");
+    assert!(
+        err.contains("`locus engagement init personal --tenant <tenant> --force`"),
+        "{err}"
+    );
+
+    // A binding with a TOML syntax error names the line, not the content.
+    std::fs::write(
+        home.path().join("bindings").join("broken.toml"),
+        "alias = \"broken\"\ncredential_ref = [oops-secret\n",
+    )
+    .unwrap();
+    let err = run(&[], &["binding", "show", "broken"]);
+    assert!(err.contains("TOML syntax error on line 2"), "{err}");
+    assert!(!err.contains("oops-secret"), "{err}");
+    // Valid TOML that is not a binding says so instead of "failed to parse".
+    std::fs::write(home.path().join("bindings").join("broken.toml"), "x = 1\n").unwrap();
+    let err = run(&[], &["binding", "show", "broken"]);
+    assert!(
+        err.contains("valid but its tables or fields are not a binding"),
+        "{err}"
+    );
+    std::fs::remove_file(home.path().join("bindings").join("broken.toml")).unwrap();
+
+    // A bad registry trust key says what a good one looks like.
+    let err = run(
+        &[],
+        &[
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "r",
+            "--ed25519-pub",
+            "zz",
+        ],
+    );
+    assert!(
+        err.contains("registry trust key `r` is not valid base64"),
+        "{err}"
+    );
+    assert!(
+        err.contains("32-byte ed25519 public key as standard base64"),
+        "{err}"
+    );
+    let short = "AAAA"; // valid base64, 3 bytes
+    let err = run(
+        &[],
+        &[
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "r",
+            "--ed25519-pub",
+            short,
+        ],
+    );
+    assert!(
+        err.contains("decodes to 3 bytes but an ed25519 public key is 32"),
+        "{err}"
+    );
+
+    // Unknown grant points at the list; workspace warning gives a command that works.
+    let ok = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["mcp", "revoke", "grant_nope"],
+    );
+    assert!(
+        String::from_utf8_lossy(&ok.stdout).contains("`locus mcp list`"),
+        "{ok:?}"
+    );
+    let ws = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["workspace", "--default", "ghost"],
+    );
+    let ws_err = String::from_utf8_lossy(&ws.stderr);
+    assert!(
+        ws_err.contains(
+            "--tenant <tenant> --provider github --account <account> --credential-ref env:VAR"
+        ),
+        "{ws_err}"
+    );
+    assert!(!ws_err.contains("phm:"), "{ws_err}");
+    std::fs::remove_file(cwd.path().join(".locus.toml")).unwrap();
+
+    // A corrupt pin file names the file; a stale LOCUS_SESSION_ID says unset it.
+    let pinned = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["enter", "personal"],
+    );
+    assert!(pinned.status.success(), "{pinned:?}");
+    let stale = run(&[("LOCUS_SESSION_ID", "ses_gone")], &["whoami"]);
+    assert!(stale.contains("no active pin"), "{stale}");
+    assert!(
+        stale.contains("LOCUS_SESSION_ID=ses_gone is set"),
+        "{stale}"
+    );
+    assert!(stale.contains("`unset LOCUS_SESSION_ID`"), "{stale}");
+    let active = home.path().join("sessions").join("active.json");
+    std::fs::write(&active, "{bad").unwrap();
+    let err = run(&[], &["whoami"]);
+    assert!(err.contains("session file "), "{err}");
+    assert!(err.contains("active.json is not valid JSON"), "{err}");
+    assert!(
+        err.contains("`locus leave --force`, then `locus enter <alias>`"),
+        "{err}"
+    );
+    assert!(!err.contains("json:"), "{err}");
+}

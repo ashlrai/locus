@@ -195,8 +195,16 @@ pub fn read_meta(dir: &Path, alias: &str) -> Result<Option<EngagementMeta>> {
         return Ok(None);
     }
     crate::store::ensure_under_dir_labeled(dir, &path, "engagements")?;
-    let raw = fs::read_to_string(&path)?;
-    Ok(Some(serde_json::from_str(&raw)?))
+    let fix = format!(
+        "move it aside with `mv {p} {p}.bad`, then rerun `locus engagement init {alias} --tenant <tenant> --force` to write a fresh one",
+        p = path.display()
+    );
+    let raw = fs::read_to_string(&path).map_err(|e| {
+        crate::LocusError::damaged_state("engagement record", &path, Some(&e), None, &fix)
+    })?;
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        crate::LocusError::damaged_state("engagement record", &path, None, Some(&e), &fix)
+    })
 }
 
 /// Default offboard checklist (manual provider steps — Locus does not delete vault secrets).
