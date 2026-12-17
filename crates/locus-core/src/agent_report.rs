@@ -177,39 +177,6 @@ pub const AGENT_REPORT_JSON_KEYS: &[&str] = &[
     "mcp_command",
 ];
 
-/// Validate a serialized agent report has the hub contract keys.
-pub fn agent_report_json_has_stable_keys(value: &serde_json::Value) -> Result<(), Vec<String>> {
-    let obj = match value.as_object() {
-        Some(o) => o,
-        None => return Err(vec!["root is not an object".into()]),
-    };
-    let mut missing = Vec::new();
-    for k in AGENT_REPORT_JSON_KEYS {
-        if !obj.contains_key(*k) {
-            missing.push((*k).to_string());
-        }
-    }
-    if let Some(mcp) = obj.get("mcp_registered") {
-        for k in ["claude", "cursor", "codex", "grok"] {
-            if mcp.get(k).is_none() {
-                missing.push(format!("mcp_registered.{k}"));
-            }
-        }
-    }
-    if let Some(cmds) = obj.get("commands") {
-        for k in ["enter", "whoami"] {
-            if cmds.get(k).is_none() {
-                missing.push(format!("commands.{k}"));
-            }
-        }
-    }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
-}
-
 /// Inputs beyond the doctor report (filesystem probes).
 #[derive(Debug, Clone, Default)]
 pub struct AgentReportOptions {
@@ -482,7 +449,8 @@ pub enum ClientMcpConfig {
 /// config (`generic`, or an unknown name).
 ///
 /// Claude's user scope (`~/.claude.json`) is CLI-managed and never written by
-/// Locus, so it is not listed here; the probe reads it separately.
+/// setup, so it is not listed here; the probe reads it separately. Only the
+/// opt-in `locus pin --rewrite-configs` edits an existing entry in that file.
 pub fn client_mcp_config(
     client: &str,
     project_dir: &Path,
@@ -515,7 +483,7 @@ pub fn client_mcp_config(
 ///   add --scope user` manages), **or** local-scope `~/.claude.json` →
 ///   `projects.<cwd>.mcpServers.locus` (what `claude mcp add` writes by
 ///   default) for the current project dir. The probe only reads
-///   `~/.claude.json`; Locus never writes it. `claude_scope` reports which
+///   `~/.claude.json`; setup never writes it. `claude_scope` reports which
 ///   scope matched (`both` when more than one).
 /// - Cursor: project `.cursor/mcp.json` or `~/.cursor/mcp.json`
 /// - Codex: `~/.codex/config.toml` → `[mcp_servers.locus]`
@@ -541,7 +509,7 @@ pub fn probe_mcp_registered_with_grok(
     // top-level mcpServers — same JSON shape), and local scope (the default
     // `claude mcp add` target: ~/.claude.json `projects.<cwd>.mcpServers`
     // for the CURRENT project dir). Read-only probe: ~/.claude.json is
-    // owned by Claude Code and Locus never writes it.
+    // owned by Claude Code and setup never writes it.
     let registered = |client: &str| {
         client_mcp_config(client, project_dir, user_home).is_some_and(|config| match config {
             ClientMcpConfig::Json { project, user } => {
@@ -736,12 +704,6 @@ pub fn agent_md_path(project_dir: &Path) -> PathBuf {
 /// Whether project has agent guidance file.
 pub fn agent_md_present(project_dir: &Path) -> bool {
     agent_md_path(project_dir).is_file()
-}
-
-/// Whether a workspace config is found from project_dir.
-/// Default options probed from the filesystem for a project dir.
-pub fn workspace_present(project_dir: &Path) -> bool {
-    matches!(find_workspace(project_dir), Ok(Some(_)))
 }
 
 /// Default options probed from the filesystem for a project dir.
@@ -1141,7 +1103,6 @@ mod tests {
         assert_eq!(report.exit_code, 1);
         assert!(report.commands.whoami.contains("whoami"));
         let v = serde_json::to_value(&report).unwrap();
-        agent_report_json_has_stable_keys(&v).expect("stable keys");
         assert!(v.get("version").is_some());
         assert!(v.get("ready").is_some());
         assert_eq!(v["status"], "protected");
@@ -1182,7 +1143,6 @@ mod tests {
         assert!(!report.mcp_registered.any());
 
         let json = serde_json::to_value(&report).unwrap();
-        agent_report_json_has_stable_keys(&json).expect("stable keys");
         assert!(json.get("pin").is_none());
         let decoded: AgentReport = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), json);
@@ -1204,7 +1164,6 @@ mod tests {
         assert!(json.get("findings").is_none());
         assert!(json.get("next_steps").is_none());
         assert_eq!(json["required_servers"], serde_json::json!([]));
-        agent_report_json_has_stable_keys(&json).expect("stable keys");
         let decoded: AgentReport = serde_json::from_value(json.clone()).unwrap();
         assert!(decoded.findings.is_empty());
         assert!(decoded.next_steps.is_empty());

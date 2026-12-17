@@ -257,13 +257,12 @@ pub fn inventory(store: &Store, alias: &str) -> Result<OffboardInventory> {
             .filter_map(|e| e.ok())
             .collect();
         entries.sort_by_key(|e| e.file_name());
-        let prefix = format!("{alias}-");
         for ent in entries {
             let path = ent.path();
             let matches = path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".jsonl"));
+                .is_some_and(|n| is_archive_for(n, alias));
             if matches {
                 kept_archives.push(path);
             }
@@ -316,9 +315,12 @@ pub fn apply(store: &Store, alias: &str) -> Result<OffboardOutcome> {
             Err(strict) => match store.force_leave("client offboard", false) {
                 Ok(outcome) => outcome.cleared,
                 Err(force) => {
+                    let safe_alias = crate::recovery::alias_or_placeholder(alias);
                     return Err(LocusError::msg(format!(
-                        "cannot drop the active pin for {alias}: {force} (strict leave: {strict})"
-                    )))
+                        "cannot drop the active pin for {alias}: {force} (strict leave: {strict}) — \
+                         run `eval \"$(locus hook bash)\"` in your operator shell, clear the pin with `locus leave --force`, \
+                         then retry `locus offboard {safe_alias} --apply`"
+                    )));
                 }
             },
         }
@@ -396,6 +398,17 @@ pub fn apply(store: &Store, alias: &str) -> Result<OffboardOutcome> {
         kept_workspace_templates: inv.kept_workspace_templates,
         kept_archives: inv.kept_archives,
     })
+}
+
+/// `<alias>-<YYYYMMDD>.jsonl`, the name `Store::archive_audit_for_binding`
+/// writes. Aliases may contain `-`, so a bare `<alias>-` prefix would claim
+/// client `acme-corp`'s evidence while offboarding `acme`.
+fn is_archive_for(file_name: &str, alias: &str) -> bool {
+    file_name
+        .strip_prefix(alias)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_suffix(".jsonl"))
+        .is_some_and(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Delete a file that may have vanished since the inventory; `Ok(1)` when
@@ -591,6 +604,113 @@ mod tests {
             apply(&store, "ghost"),
             Err(LocusError::BindingNotFound(_))
         ));
+    }
+
+    #[test]
+    fn kept_archives_are_the_clients_own_and_survive_apply() {
+        let (_home, store) = fixture();
+        fs::create_dir_all(store.archives_dir()).unwrap();
+        let own = store.archives_dir().join("acme-20261216.jsonl");
+        // `acme-corp` is a different client whose alias shares the prefix.
+        let neighbour = store.archives_dir().join("acme-corp-20261216.jsonl");
+        let stray = store.archives_dir().join("acme-notes.jsonl");
+        for path in [&own, &neighbour, &stray] {
+            fs::write(path, "{}\n").unwrap();
+        }
+
+        let inv = inventory(&store, "acme").unwrap();
+        assert_eq!(inv.kept_archives, vec![own.clone()]);
+        // Evidence alone is not removable state.
+        let only_archive = inventory(&store, "acme-corp").unwrap();
+        assert_eq!(only_archive.kept_archives, vec![neighbour.clone()]);
+        assert!(only_archive.is_empty());
+
+        let out = apply(&store, "acme").unwrap();
+        assert_eq!(out.kept_archives, vec![own.clone()]);
+        for path in [&own, &neighbour, &stray] {
+            assert_eq!(fs::read_to_string(path).unwrap(), "{}\n", "{path:?}");
+        }
+    }
+
+    #[test]
+    fn workspace_templates_are_listed_and_never_edited() {
+        let (_home, store) = fixture();
+        fs::create_dir_all(store.workspaces_dir()).unwrap();
+        let named = [
+            ("default", "default_binding = \"acme\"\n"),
+            ("allow", "allowed_bindings = [\"beta\", \"acme\"]\n"),
+            ("other", "default_binding = \"beta\"\n"),
+        ];
+        for (name, body) in named {
+            fs::write(store.workspaces_dir().join(format!("{name}.toml")), body).unwrap();
+        }
+
+        let inv = inventory(&store, "acme").unwrap();
+        assert_eq!(inv.kept_workspace_templates, ["allow", "default"]);
+
+        let out = apply(&store, "acme").unwrap();
+        assert_eq!(out.kept_workspace_templates, ["allow", "default"]);
+        for (name, body) in named {
+            let path = store.workspaces_dir().join(format!("{name}.toml"));
+            assert_eq!(fs::read_to_string(path).unwrap(), body, "{name}");
+        }
+    }
+
+    #[test]
+    fn another_clients_namespaced_session_is_not_dragged_in() {
+        let (_home, store) = fixture();
+        // A beta-owned namespaced session that also mounts acme.
+        let path = write_session(&store, "beta", "run-beta-ns.json", "w-beta-ns");
+        let mut session: crate::session::Session =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        session.mode = crate::session::SessionMode::Namespaced;
+        session.namespaces = vec!["acme".into()];
+        session.namespace_fps = vec!["fp".into()];
+        fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let inv = inventory(&store, "acme").unwrap();
+        assert!(inv.sessions.is_empty());
+        assert!(!inv.active_pin);
+
+        let out = apply(&store, "acme").unwrap();
+        assert_eq!(out.removed_sessions, 0);
+        assert!(!out.left_active_pin);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(store.home().join("workers/w-beta-ns").exists());
+    }
+
+    #[test]
+    fn a_corrupt_binding_file_is_still_offboardable() {
+        let (_home, store) = fixture();
+        let path = store.bindings_dir().join("acme.toml");
+        fs::write(&path, "this is not = [valid toml").unwrap();
+
+        let inv = inventory(&store, "acme").unwrap();
+        let listed = inv.binding.as_ref().expect("unparseable file still listed");
+        assert_eq!(listed.path, path);
+        assert!(listed.tenant.is_none());
+        assert!(listed.providers.is_empty());
+
+        assert!(apply(&store, "acme").unwrap().removed_binding);
+        assert!(!path.exists());
+        assert!(store.bindings_dir().join("beta.toml").exists());
+    }
+
+    #[test]
+    fn is_archive_for_matches_only_the_written_name_shape() {
+        assert!(is_archive_for("acme-20261216.jsonl", "acme"));
+        for (name, alias) in [
+            ("acme-corp-20261216.jsonl", "acme"),
+            ("acme-2026121.jsonl", "acme"),
+            ("acme-202612160.jsonl", "acme"),
+            ("acme-2026121x.jsonl", "acme"),
+            ("acme-20261216.json", "acme"),
+            ("acme20261216.jsonl", "acme"),
+            ("xacme-20261216.jsonl", "acme"),
+        ] {
+            assert!(!is_archive_for(name, alias), "{name} for {alias}");
+        }
     }
 
     #[test]

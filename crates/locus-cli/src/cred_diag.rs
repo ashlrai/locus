@@ -14,7 +14,7 @@
 //! Values never leave [`locus_core::resolve`]'s `Zeroizing` buffer here, and
 //! locator names never appear in any output (only provider/source/code).
 
-use locus_core::{CredentialRef, CredentialResolutionIssue, Store};
+use locus_core::{safe_provider_label, CredentialRef, CredentialResolutionIssue, Store};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -49,19 +49,16 @@ fn phm_refs_needing_probe(
     store: &Store,
     already_unresolved: &[CredentialResolutionIssue],
 ) -> Vec<(String, String)> {
-    let Ok(summaries) = store.list_bindings() else {
+    let Ok(bindings) = store.load_bindings() else {
         return Vec::new();
     };
     let mut needed: Vec<(String, String)> = Vec::new();
-    for sum in summaries {
-        let Ok(binding) = store.load_binding(&sum.alias) else {
-            continue;
-        };
+    for binding in bindings {
         for p in &binding.providers {
             let CredentialRef::Phantom { name } = CredentialRef::parse(&p.credential_ref) else {
                 continue;
             };
-            let provider = provider_label(&p.provider);
+            let provider = safe_provider_label(&p.provider);
             let flagged = already_unresolved
                 .iter()
                 .any(|i| i.source == "phantom" && i.provider == provider);
@@ -147,20 +144,6 @@ fn cached_reveal_failure(name: &str) -> Option<&'static str> {
     outcome
 }
 
-/// Same normalization core applies to `CredentialResolutionIssue::provider`.
-fn provider_label(provider: &str) -> String {
-    if !provider.is_empty()
-        && provider.len() <= 64
-        && provider
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        provider.to_ascii_lowercase()
-    } else {
-        "unknown".into()
-    }
-}
-
 /// Human cause for one issue. `phantom_on_path` disambiguates the generic
 /// `unavailable` code that the `phantom list` check and exec resolution share.
 pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) -> &'static str {
@@ -232,7 +215,7 @@ pub(crate) fn describe_unresolved(
             for p in binding
                 .providers
                 .iter()
-                .filter(|p| provider_label(&p.provider) == issue.provider)
+                .filter(|p| safe_provider_label(&p.provider) == issue.provider)
             {
                 for key in
                     locus_core::credential::inject_keys_for_binding_provider(p).unwrap_or_default()
@@ -253,7 +236,7 @@ pub(crate) fn describe_unresolved(
                 if binding
                     .providers
                     .iter()
-                    .any(|p| provider_label(&p.provider) == issue.provider)
+                    .any(|p| safe_provider_label(&p.provider) == issue.provider)
                 {
                     issue.provider.as_str()
                 } else {
@@ -415,6 +398,116 @@ mod tests {
             assert!(lines.contains("source=unknown code=unavailable"));
             assert!(lines.contains("env=GH_TOKEN,GITHUB_TOKEN"));
         }
+    }
+
+    fn store_with_bindings(bindings: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, Store) {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(home.path()).unwrap();
+        for (alias, providers) in bindings {
+            let mut toml = format!(
+                "[binding]\nid = \"bnd_{alias}\"\nalias = \"{alias}\"\ntenant = \"{alias}\"\n"
+            );
+            for (provider, credential_ref) in *providers {
+                toml.push_str(&format!(
+                    "\n[[binding.providers]]\nprovider = \"{provider}\"\naccount = \"{alias}\"\n\
+                     credential_ref = \"{credential_ref}\"\n"
+                ));
+            }
+            std::fs::write(store.bindings_dir().join(format!("{alias}.toml")), toml).unwrap();
+        }
+        (home, store)
+    }
+
+    #[test]
+    fn probe_targets_listed_phm_refs_once_and_skips_env_and_flagged() {
+        let (_home, store) = store_with_bindings(&[
+            (
+                "acme",
+                &[("github", "phm:GH_SHARED"), ("vercel", "env:VERCEL_ACME")],
+            ),
+            (
+                "beta",
+                &[("GitHub", "phm:GH_SHARED"), ("supabase", "phm:SB_BETA")],
+            ),
+        ]);
+        // `phantom list` already flagged supabase; an environment issue for
+        // github is a different source and must not suppress the probe.
+        let flagged = [
+            issue("supabase", "phantom", "unavailable"),
+            issue("github", "environment", "unavailable"),
+        ];
+        assert_eq!(
+            phm_refs_needing_probe(&store, &flagged),
+            vec![("github".to_string(), "GH_SHARED".to_string())],
+            "one probe per (provider, name), provider case folded, env refs never revealed"
+        );
+        // A provider flagged under any spelling is not probed again.
+        assert!(phm_refs_needing_probe(
+            &store,
+            &[
+                issue("github", "phantom", "unavailable"),
+                issue("supabase", "phantom", "unavailable"),
+            ]
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn no_reveal_is_attempted_when_phantom_is_off_path_or_store_is_empty() {
+        let (_home, store) = store_with_bindings(&[("acme", &[("github", "phm:GH_ACME")])]);
+        assert!(probe_phm_reveal(&store, false, &[]).is_empty());
+        let (_empty_home, empty) = store_with_bindings(&[]);
+        assert!(phm_refs_needing_probe(&empty, &[]).is_empty());
+    }
+
+    #[test]
+    fn exec_issues_without_a_phantom_failure_pass_through_unchanged() {
+        let (_home, store) = store_with_bindings(&[("acme", &[("github", "env:GH_ACME")])]);
+        let issues = vec![
+            issue("github", "environment", "unavailable"),
+            issue("vercel", "phantom", "unsupported-integration"),
+        ];
+        let (refined, phantom_known) = refine_exec_issues(&store, &issues);
+        assert_eq!(refined, issues);
+        assert!(
+            phantom_known,
+            "no phantom lookup needed, so no PATH verdict"
+        );
+    }
+
+    #[test]
+    fn describe_matches_providers_case_insensitively() {
+        let binding = locus_core::Binding::parse_toml(
+            r#"
+[binding]
+id = "bnd_acme"
+alias = "acme"
+tenant = "acme"
+
+[[binding.providers]]
+provider = "GitHub"
+account = "acme"
+credential_ref = "env:GH_ACME"
+"#,
+        )
+        .unwrap();
+        let lines = describe_unresolved(
+            &binding,
+            &[issue("github", "environment", "unavailable")],
+            true,
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("binding=acme provider=github source=environment"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("env=GH_TOKEN,GITHUB_TOKEN"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].ends_with("supply the value for the env:VAR reference"));
     }
 
     #[test]

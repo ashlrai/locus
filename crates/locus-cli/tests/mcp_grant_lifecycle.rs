@@ -10,6 +10,9 @@
 //!   by id or by binding; repeating a revoke is a harmless warning;
 //! - every grant command requires operator control authority.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::stderr;
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -81,10 +84,6 @@ impl Env {
             .unwrap()
             .clone()
     }
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 fn grant_id(grant: &Value) -> &str {

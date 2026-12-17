@@ -97,9 +97,12 @@ pub fn find_workspace(start: &Path) -> Result<Option<(PathBuf, WorkspaceConfig)>
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
+                let dir = candidate.parent().unwrap_or(&cur);
                 return Err(LocusError::msg(format!(
-                    "workspace policy discovery failed at {}: {e}",
-                    candidate.display()
+                    "workspace policy discovery failed at {}: {e} — \
+                     Locus fails closed when `.locus.toml` cannot be inspected; check permissions with `ls -la {}`",
+                    candidate.display(),
+                    dir.display()
                 )));
             }
         }
@@ -133,7 +136,14 @@ impl StagedFile {
     /// destination is replaced itself; its target is never written.
     pub fn commit(mut self) -> Result<PathBuf> {
         fs::rename(&self.tmp, &self.target).map_err(|e| {
-            LocusError::msg(format!("could not write {}: {e}", self.target.display()))
+            LocusError::msg(format!(
+                "could not write {}: {e}; check the directory is writable (`ls -ld {}`) and re-run",
+                self.target.display(),
+                self.target
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .display()
+            ))
         })?;
         self.committed = true;
         Ok(self.target.clone())
@@ -160,14 +170,15 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         Ok(m) if m.is_file() || m.file_type().is_symlink() => {}
         Ok(_) => {
             return Err(LocusError::msg(format!(
-                "{} exists and is not a regular file; refusing to replace it",
+                "{} exists and is not a regular file; refusing to replace it — \
+                 remove or move it aside, then re-run `locus workspace --default <alias>`",
                 target.display()
             )));
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(LocusError::msg(format!(
-                "could not inspect {}: {e}",
+                "could not inspect {}: {e}; check its permissions, or remove it and re-run",
                 target.display()
             )));
         }
@@ -190,7 +201,14 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .map_err(|e| LocusError::msg(format!("could not write in {}: {e}", dir.display())))?;
+        .map_err(|e| {
+            LocusError::msg(format!(
+                "could not write in {}: {e}; nothing was changed — check the directory is \
+                 writable (`ls -ld {}`) and re-run",
+                dir.display(),
+                dir.display()
+            ))
+        })?;
     let staged = StagedFile {
         tmp,
         target: target.to_path_buf(),
@@ -390,6 +408,36 @@ require_pin = true
 
         let err = find_workspace(&nested).unwrap_err().to_string();
         assert!(err.contains("unreadable"), "{err}");
+    }
+
+    #[test]
+    fn stage_file_replace_on_directory_names_fix_command() {
+        let dir = tempdir().unwrap();
+        let target = dir.path().join(".locus.toml");
+        fs::create_dir(&target).unwrap();
+        let err = stage_file_replace(&target, b"version = 1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
+    }
+
+    #[test]
+    fn stage_file_replace_in_a_missing_directory_names_the_check() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("gone");
+        let err = stage_file_replace(&gone.join(".locus.toml"), b"version = 1\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with(&format!("could not write in {}: ", gone.display())),
+            "{err}"
+        );
+        assert!(err.contains("nothing was changed"), "{err}");
+        assert!(
+            err.contains(&format!("`ls -ld {}`", gone.display())),
+            "{err}"
+        );
     }
 }
 

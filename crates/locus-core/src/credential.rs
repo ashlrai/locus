@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::process::{Command, Stdio};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -180,7 +180,11 @@ pub struct ResolvedBindingSecrets {
     pub issues: Vec<CredentialResolutionIssue>,
 }
 
-fn safe_provider_label(provider: &str) -> String {
+/// Normalize a provider name for diagnostics: lowercase `[A-Za-z0-9_-]{1,64}`,
+/// anything else becomes `unknown`. The single label used by every
+/// [`CredentialResolutionIssue::provider`] — callers that match issues back to
+/// bindings must normalize with this same function.
+pub fn safe_provider_label(provider: &str) -> String {
     if !provider.is_empty()
         && provider.len() <= 64
         && provider
@@ -332,11 +336,7 @@ pub fn collect_unresolved_phm_refs(
     _phantom_on_path: bool,
 ) -> Result<Vec<CredentialResolutionIssue>> {
     let mut unresolved = Vec::new();
-    for summary in store.list_bindings()? {
-        let binding = match store.load_binding(&summary.alias) {
-            Ok(binding) => binding,
-            Err(_) => continue,
-        };
+    for binding in store.load_bindings()? {
         for provider in binding.providers {
             if matches!(
                 CredentialRef::parse(&provider.credential_ref),
@@ -386,7 +386,7 @@ impl Drop for ReaderSlot {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn live_reader_count() -> usize {
     LIVE_READERS.load(std::sync::atomic::Ordering::SeqCst)
 }

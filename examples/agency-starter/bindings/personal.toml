@@ -1,6 +1,7 @@
 # Personal surface — side projects only.
 # Copy: cp examples/agency-starter/bindings/personal.toml ~/.locus/bindings/personal.toml
-# Never put raw secrets here; use phm: or env: refs.
+# Never put raw secrets here; use env: refs. phm: refs parse but fail closed
+# until a scoped Phantom bridge exists (docs/credential-compatibility.md).
 
 [binding]
 id = "bnd_personal"

@@ -6,7 +6,6 @@ use crate::binding::Binding;
 use crate::error::{LocusError, Result};
 use crate::seal::{seal_material, SealKey};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
@@ -208,17 +207,6 @@ impl Session {
         session
     }
 
-    pub fn with_mode(mut self, mode: SessionMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    pub fn with_namespaces(mut self, namespaces: Vec<String>, fps: Vec<String>) -> Self {
-        self.namespaces = namespaces;
-        self.namespace_fps = fps;
-        self
-    }
-
     /// All binding aliases in this session (primary first).
     pub fn all_aliases(&self) -> Vec<String> {
         let mut out = vec![self.binding_alias.clone()];
@@ -353,6 +341,11 @@ impl Session {
         Utc::now() > self.expires_at
     }
 
+    /// Whole seconds until expiry, floored at 0 once expired.
+    pub fn expires_in_secs(&self) -> i64 {
+        (self.expires_at - Utc::now()).num_seconds().max(0)
+    }
+
     /// True when the seal is current-version, not legacy, and its HMAC
     /// verifies. Ignores expiry and frozen state, so an expired pin can be
     /// recognised as authentic (and therefore safely treated as absent).
@@ -464,9 +457,7 @@ pub fn binding_fingerprint(binding: &Binding) -> String {
 }
 
 fn mint_session_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("ses_{}", hex::encode(buf))
+    format!("ses_{}", crate::seal::random_hex(12))
 }
 
 /// Parse human TTL like "8h", "90m", "1d", "3600s".
@@ -715,7 +706,7 @@ mod tests {
     #[test]
     fn all_aliases_primary_first() {
         let key = SealKey::generate();
-        let s = Session::new(
+        let mut s = Session::new(
             "bnd_a",
             "acme",
             "acme-corp",
@@ -725,9 +716,10 @@ mod tests {
             Duration::hours(1),
             "/tmp/w".into(),
             &key,
-        )
-        .with_mode(SessionMode::Namespaced)
-        .with_namespaces(vec!["personal".into()], vec!["fp".into()]);
+        );
+        s.mode = SessionMode::Namespaced;
+        s.namespaces = vec!["personal".into()];
+        s.namespace_fps = vec!["fp".into()];
         assert_eq!(s.all_aliases(), vec!["acme", "personal"]);
         assert!(s.is_namespaced());
     }
@@ -865,6 +857,9 @@ mod tests {
 
         let wrong = SealKey::generate();
         assert!(!s.seal_authentic(&wrong));
+        assert_eq!(s.expires_in_secs(), 0, "expired pins floor at zero");
+        s.expires_at = Utc::now() + Duration::hours(1);
+        assert!((3590..=3600).contains(&s.expires_in_secs()));
     }
 
     #[test]

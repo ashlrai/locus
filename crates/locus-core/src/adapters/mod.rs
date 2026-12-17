@@ -4,12 +4,11 @@
 //! exposes **safe read-only identity tools** that report the pinned scope
 //! and never call remote APIs with ambient credentials.
 
-mod anthropic;
 pub(crate) mod aws;
 mod cli;
 mod cloudflare;
 mod github;
-mod openai;
+mod model_api;
 mod resend;
 mod stripe;
 mod supabase;
@@ -24,13 +23,13 @@ use crate::policy::{evaluate, Decision, PolicyVerdict};
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
-pub use anthropic::AnthropicAdapter;
 pub use aws::AwsAdapter;
 pub use cli::CliRoute;
 pub use cloudflare::CloudflareAdapter;
 pub use github::GithubAdapter;
-pub use openai::OpenaiAdapter;
+pub use model_api::{AnthropicAdapter, OpenaiAdapter};
 pub use resend::ResendAdapter;
 pub use stripe::StripeAdapter;
 pub use supabase::SupabaseAdapter;
@@ -92,12 +91,20 @@ pub trait ProviderAdapter: Send + Sync {
     ) -> Result<ToolCallResult>;
 }
 
+/// Next-step guidance shared by all scope-freeze refusals.
+const SCOPE_FREEZE_FIX: &str =
+    "inspect the pinned scope with `locus whoami` or ask a human to switch bindings with `locus enter <alias>`";
+
+pub(super) fn scope_freeze_error(detail: impl std::fmt::Display) -> LocusError {
+    LocusError::msg(format!("scope freeze: {detail} — {SCOPE_FREEZE_FIX}"))
+}
+
 /// Freeze: ignore model-supplied selectors that conflict with scope.
 pub fn freeze_string_arg(args: &Value, key: &str, frozen: Option<&str>) -> Result<Option<String>> {
     let model_val = args.get(key).and_then(|v| v.as_str());
     match (frozen, model_val) {
-        (Some(f), Some(m)) if m != f => Err(LocusError::msg(format!(
-            "scope freeze: refusing {key}={m:?}; binding freezes {key}={f:?}"
+        (Some(f), Some(m)) if m != f => Err(scope_freeze_error(format_args!(
+            "refusing {key}={m:?}; binding freezes {key}={f:?}"
         ))),
         (Some(f), _) => Ok(Some(f.to_string())),
         (None, Some(m)) => Ok(Some(m.to_string())),
@@ -109,8 +116,8 @@ pub fn freeze_string_arg(args: &Value, key: &str, frozen: Option<&str>) -> Resul
 pub fn freeze_bool_arg(args: &Value, key: &str, frozen: Option<bool>) -> Result<Option<bool>> {
     let model_val = args.get(key).and_then(|v| v.as_bool());
     match (frozen, model_val) {
-        (Some(f), Some(m)) if m != f => Err(LocusError::msg(format!(
-            "scope freeze: refusing {key}={m}; binding freezes {key}={f}"
+        (Some(f), Some(m)) if m != f => Err(scope_freeze_error(format_args!(
+            "refusing {key}={m}; binding freezes {key}={f}"
         ))),
         (Some(f), _) => Ok(Some(f)),
         (None, Some(m)) => Ok(Some(m)),
@@ -543,8 +550,8 @@ fn enforce_read_only_scope(binding: &Binding, tool_name: &str) -> Option<ToolCal
 fn preflight_scope_freeze(binding: &Binding, tool_name: &str, args: &Value) -> Result<()> {
     let provider_name = tool_name.split('.').next().unwrap_or("");
     let Some(p) = binding.provider(provider_name) else {
-        return Err(LocusError::msg(format!(
-            "scope freeze: provider `{provider_name}` is not part of the pinned binding (tool `{tool_name}`); denied fail closed"
+        return Err(scope_freeze_error(format_args!(
+            "provider `{provider_name}` is not part of the pinned binding (tool `{tool_name}`); denied fail closed"
         )));
     };
     freeze_string_arg(args, "project_ref", p.scope.project_ref.as_deref())?;
@@ -586,8 +593,8 @@ fn preflight_scope_freeze(binding: &Binding, tool_name: &str, args: &Value) -> R
             match v {
                 Value::Bool(m) if *m == fl => Ok(()),
                 Value::Null => Ok(()),
-                other => Err(LocusError::msg(format!(
-                    "scope freeze: refusing livemode={other}; binding freezes livemode={fl}"
+                other => Err(scope_freeze_error(format_args!(
+                    "refusing livemode={other}; binding freezes livemode={fl}"
                 ))),
             }
         };
@@ -633,6 +640,16 @@ fn selector_alias_spellings(provider: &str) -> SelectorAliasSpellings {
     const PROJECT_GENERIC: &[&str] = &["projectRef", "project_id", "projectId"];
     const TEAM_GENERIC: &[&str] = &["teamId"];
     const ACCOUNT_GENERIC: &[&str] = &["accountId"];
+    // The model-API providers freeze `account_id` as the organization id.
+    const MODEL_API_ACCOUNT: &[&str] = &[
+        "accountId",
+        "org",
+        "org_id",
+        "orgId",
+        "organization",
+        "organization_id",
+        "organizationId",
+    ];
     match provider.to_ascii_lowercase().as_str() {
         "aws" => SelectorAliasSpellings {
             project_ref: PROJECT_GENERIC,
@@ -656,30 +673,14 @@ fn selector_alias_spellings(provider: &str) -> SelectorAliasSpellings {
                 "workspaceId",
             ],
             team_id: TEAM_GENERIC,
-            account_id: &[
-                "accountId",
-                "org",
-                "org_id",
-                "orgId",
-                "organization",
-                "organization_id",
-                "organizationId",
-            ],
+            account_id: MODEL_API_ACCOUNT,
         },
         "openai" => SelectorAliasSpellings {
             // account_id freezes the OpenAI org id; project_ref freezes the
             // project id (per-tenant model-API spend isolation).
             project_ref: &["projectRef", "project", "project_id", "projectId"],
             team_id: TEAM_GENERIC,
-            account_id: &[
-                "accountId",
-                "org",
-                "org_id",
-                "orgId",
-                "organization",
-                "organization_id",
-                "organizationId",
-            ],
+            account_id: MODEL_API_ACCOUNT,
         },
         _ => SelectorAliasSpellings {
             project_ref: PROJECT_GENERIC,
@@ -761,11 +762,11 @@ fn freeze_selector_aliases(
         match v {
             Value::String(m) if m.as_str() == f => Ok(()),
             Value::Null => Ok(()),
-            Value::String(m) => Err(LocusError::msg(format!(
-                "scope freeze: refusing {key}={m:?}; binding freezes {canonical}={f:?}"
+            Value::String(m) => Err(scope_freeze_error(format_args!(
+                "refusing {key}={m:?}; binding freezes {canonical}={f:?}"
             ))),
-            other => Err(LocusError::msg(format!(
-                "scope freeze: refusing non-string {key} ({}); binding freezes {canonical}={f:?}",
+            other => Err(scope_freeze_error(format_args!(
+                "refusing non-string {key} ({}); binding freezes {canonical}={f:?}",
                 json_type_name(other)
             ))),
         }
@@ -788,11 +789,11 @@ fn freeze_org_selector_aliases(args: &Value, orgs: &[String]) -> Result<()> {
         match v {
             Value::String(m) if orgs.iter().any(|o| o == m) => Ok(()),
             Value::Null => Ok(()),
-            Value::String(m) => Err(LocusError::msg(format!(
-                "scope freeze: refusing {key}={m:?}; binding freezes orgs={orgs:?}"
+            Value::String(m) => Err(scope_freeze_error(format_args!(
+                "refusing {key}={m:?}; binding freezes orgs={orgs:?}"
             ))),
-            other => Err(LocusError::msg(format!(
-                "scope freeze: refusing non-string {key} ({}); binding freezes orgs={orgs:?}",
+            other => Err(scope_freeze_error(format_args!(
+                "refusing non-string {key} ({}); binding freezes orgs={orgs:?}",
                 json_type_name(other)
             ))),
         }
@@ -1018,6 +1019,20 @@ pub fn control_tools(pinned: bool) -> Vec<AdapterTool> {
     tools
 }
 
+/// One tool from the control catalog, built once per process. `tools/call`
+/// validates a control tool's closed schema on every request; rebuilding all
+/// ~10 [`control_tools`] entries — each with a `json!` schema — was
+/// measurable per call. The catalog is pure data, so the memoized lookup is
+/// identical to re-scanning a fresh build.
+pub fn control_tool(tool_name: &str, pinned: bool) -> Option<&'static AdapterTool> {
+    static PINNED: OnceLock<Vec<AdapterTool>> = OnceLock::new();
+    static UNPINNED: OnceLock<Vec<AdapterTool>> = OnceLock::new();
+    let cell = if pinned { &PINNED } else { &UNPINNED };
+    cell.get_or_init(|| control_tools(pinned))
+        .iter()
+        .find(|t| t.name == tool_name)
+}
+
 /// Check `locus_*` control-tool arguments against the advertised closed
 /// schema: arguments must be a JSON object (absent or `null` counts as `{}`),
 /// every key must be a declared property, and declared string properties must
@@ -1025,8 +1040,7 @@ pub fn control_tools(pinned: bool) -> Vec<AdapterTool> {
 /// (`binding` for `alias`) is refused instead of silently ignored. Unknown
 /// tool names pass (the caller answers those).
 pub fn validate_control_args(tool_name: &str, args: &Value) -> Result<()> {
-    let tools = control_tools(true);
-    let Some(tool) = tools.iter().find(|t| t.name == tool_name) else {
+    let Some(tool) = control_tool(tool_name, true) else {
         return Ok(());
     };
     let declared = tool
@@ -2469,5 +2483,31 @@ mod tests {
                 t.name
             );
         }
+    }
+
+    #[test]
+    fn scope_freeze_errors_include_actionable_next_step() {
+        let s_err = freeze_string_arg(
+            &json!({"project_ref": "other"}),
+            "project_ref",
+            Some("acme"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            s_err.contains("scope freeze: refusing project_ref=\"other\""),
+            "{s_err}"
+        );
+        assert!(s_err.contains("`locus whoami`"), "{s_err}");
+        assert!(s_err.contains("`locus enter <alias>`"), "{s_err}");
+
+        let b_err = freeze_bool_arg(&json!({"livemode": true}), "livemode", Some(false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            b_err.contains("scope freeze: refusing livemode=true"),
+            "{b_err}"
+        );
+        assert!(b_err.contains("`locus whoami`"), "{b_err}");
     }
 }

@@ -13,8 +13,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use locus_core::{
-    build_doctor_report, external_approval_authority_enabled, filter_audit_events, find_workspace,
-    parse_ttl, phantom_on_path, DoctorExternal, Store, VERSION,
+    build_doctor_report, external_approval_authority_enabled, find_workspace, parse_ttl,
+    phantom_on_path, DoctorExternal, Store, VERSION,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -48,6 +48,26 @@ pub(crate) fn port_zero_msg(swarm: bool) -> String {
     )
 }
 
+/// Format a dashboard `TcpListener::bind` error with what happened, why, and
+/// the exact command to pick another port.
+pub(crate) fn format_bind_error(addr: SocketAddr, err: &std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::AddrInUse => format!(
+            "cannot bind dashboard on {addr}: port {} is already in use by another process — \
+             stop the existing listener or pick another port with `locus serve --port <port>`",
+            addr.port()
+        ),
+        std::io::ErrorKind::PermissionDenied => format!(
+            "cannot bind dashboard on {addr}: permission denied binding port {} — \
+             pick an unprivileged port (>= 1024), for example `locus serve --port {DEFAULT_PORT}`",
+            addr.port()
+        ),
+        _ => format!(
+            "cannot bind dashboard on {addr}: {err} — try another port with `locus serve --port <port>`"
+        ),
+    }
+}
+
 /// Run the local dashboard HTTP server (blocks until Ctrl-C / fatal error).
 pub async fn run_serve(port: u16, token: Option<String>, open_browser: bool) -> Result<()> {
     if port == 0 {
@@ -66,7 +86,7 @@ pub async fn run_serve(port: u16, token: Option<String>, open_browser: bool) -> 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .with_context(|| format!("bind {addr}"))?;
+        .map_err(|err| anyhow::anyhow!("{}", format_bind_error(addr, &err)))?;
     let bound = listener.local_addr().unwrap_or(addr);
 
     let url = format!("http://127.0.0.1:{}", bound.port());
@@ -403,7 +423,7 @@ async fn api_doctor(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
-    let _ = s.check_drift_and_freeze();
+    // build_doctor_report runs the drift check itself.
     let report = gather_doctor(&s).map_err(store_err)?;
     let v = serde_json::to_value(&report).map_err(|e| {
         (
@@ -431,9 +451,10 @@ async fn api_events(
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
-    let all = s.read_audit_events().map_err(store_err)?;
     let last = q.last.clamp(1, 500);
-    let events = filter_audit_events(&all, last, q.op.as_deref(), q.binding.as_deref());
+    let events = s
+        .tail_audit_events(last, q.op.as_deref(), q.binding.as_deref())
+        .map_err(store_err)?;
     Ok(Json(json!({ "events": events, "last": last })))
 }
 
@@ -1293,5 +1314,26 @@ mod tests {
         assert!(super::urlencoding_decode("tok%2").is_ok());
         assert!(super::urlencoding_decode("tok%zz").is_err());
         assert!(super::urlencoding_decode("tok%ff").is_err()); // invalid UTF-8
+    }
+
+    #[test]
+    fn format_bind_error_explains_cause_and_names_port_flag() {
+        let addr: SocketAddr = format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap();
+        let in_use = super::format_bind_error(
+            addr,
+            &std::io::Error::new(std::io::ErrorKind::AddrInUse, "in use"),
+        );
+        assert!(in_use.contains("already in use"), "{in_use}");
+        assert!(in_use.contains("`locus serve --port <port>`"), "{in_use}");
+
+        let denied = super::format_bind_error(
+            "127.0.0.1:80".parse().unwrap(),
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        assert!(denied.contains("permission denied"), "{denied}");
+        assert!(
+            denied.contains(&format!("`locus serve --port {DEFAULT_PORT}`")),
+            "{denied}"
+        );
     }
 }

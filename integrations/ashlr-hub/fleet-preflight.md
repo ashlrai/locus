@@ -49,7 +49,7 @@ export LOCUS_QUIET=1
 
 Resolution: env `LOCUS_ENFORCE` (if set) → `locus.enforce` → `locus.firm === true` → `off`. Never always-on; firm defaults false.
 
-**Observational (not a preflight gate):** hub doctor/readiness soft-warns via hub-only `checkLocusFirm` when enrolled&gt;0 + locus available + `locus.firm` not true (hub [#277](https://github.com/ashlrai/ashlr-hub/pull/277), warning id `locus-firm`). That warn is **annotation only** — it must not appear in `blockers[]`, must not flip `allowDispatch`, and must not cause `applyLocusPreMutateGate` to deny. See [doctor-check.md](./doctor-check.md) and hub `docs/LOCUS-FIRM-FLEET.md`.
+**Observational (not a preflight gate):** hub doctor/readiness soft-warns via hub-only `checkLocusFirm` when enrolled&gt;0 + locus available + `locus.firm` not true (hub [#277](https://github.com/ashlrai/phantom/pull/277), warning id `locus-firm`). That warn is **annotation only** — it must not appear in `blockers[]`, must not flip `allowDispatch`, and must not cause `applyLocusPreMutateGate` to deny. See [doctor-check.md](./doctor-check.md) and hub `docs/LOCUS-FIRM-FLEET.md`.
 
 ### 1. CLI present
 

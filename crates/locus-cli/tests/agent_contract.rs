@@ -241,7 +241,7 @@ fn docs_agent_contract_one_line_and_pretty_json_claims_match_binary() {
     let env = Env::new();
     let docs = read_repo("docs/agent-contract.md");
     assert!(
-        docs.contains("`locus status`, `locus watch`, `locus version`, `locus capability status`,\n  `locus notify status` and the four `fleet-*` commands print one line"),
+        docs.contains("`locus status`, `locus watch`, `locus version`, `locus capability status`,\n  `locus notify status`, `locus --ashlr-handshake` and the four `fleet-*` commands print one line"),
         "docs/agent-contract.md one-line JSON list changed unexpectedly"
     );
 
@@ -258,6 +258,7 @@ fn docs_agent_contract_one_line_and_pretty_json_claims_match_binary() {
             &["notify", "status", "--json"][..],
             "locus.notify.status.v1",
         ),
+        (&["--ashlr-handshake"][..], "locus.ashlr.handshake.v1"),
         (&["fleet-feed"][..], "locus.fleet_feed.v1"),
         (&["fleet-denials"][..], "locus.fleet_denials.v1"),
         (&["fleet-preflight"][..], "locus.fleet_preflight.v1"),

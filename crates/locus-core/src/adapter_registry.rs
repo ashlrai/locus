@@ -82,6 +82,17 @@ pub struct RegistryTrustKey {
     pub key: RegistryKeyMaterial,
 }
 
+/// Base64 failure without the decoder's `Invalid byte 45, offset 3`, which
+/// quotes a byte of the pasted key.
+fn b64_reason(e: &base64::DecodeError) -> &'static str {
+    match e {
+        base64::DecodeError::InvalidLength(_) | base64::DecodeError::InvalidLastSymbol(..) => {
+            "wrong length or padding"
+        }
+        _ => "unexpected character",
+    }
+}
+
 impl RegistryTrustKey {
     /// Construct an HMAC-SHA256 trust key (`secret_hex` = 64 hex chars).
     pub fn hmac_sha256(id: impl Into<String>, secret_hex: impl Into<String>) -> Self {
@@ -166,20 +177,21 @@ impl RegistryTrustKey {
             RegistryKeyMaterial::Ed25519Public { public_key_b64 } => {
                 let bytes = B64.decode(public_key_b64.trim()).map_err(|e| {
                     LocusError::msg(format!(
-                        "registry trust key `{}` ed25519 public base64: {e}",
-                        self.id
+                        "registry trust key `{}` is not valid base64 ({}) — pass the registry operator's 32-byte ed25519 public key as standard base64 (44 characters), e.g. `locus adapter trust add --id <id> --ed25519-pub <base64-key>`",
+                        self.id,
+                        b64_reason(&e)
                     ))
                 })?;
                 let arr = bytes.try_into().map_err(|bytes: Vec<u8>| {
                     LocusError::msg(format!(
-                        "registry trust key `{}` ed25519 public must be 32 bytes, got {}",
+                        "registry trust key `{}` decodes to {} bytes but an ed25519 public key is 32 — pass the registry operator's 32-byte ed25519 public key as standard base64 (44 characters), e.g. `locus adapter trust add --id <id> --ed25519-pub <base64-key>`",
                         self.id,
                         bytes.len()
                     ))
                 })?;
                 let key = VerifyingKey::from_bytes(&arr).map_err(|e| {
                     LocusError::msg(format!(
-                        "registry trust key `{}` invalid ed25519 public key: {e}",
+                        "registry trust key `{}` is not a valid ed25519 public key ({e}) — pass the registry operator's 32-byte ed25519 public key as standard base64 (44 characters), e.g. `locus adapter trust add --id <id> --ed25519-pub <base64-key>`",
                         self.id
                     ))
                 })?;
@@ -196,13 +208,6 @@ impl RegistryTrustKey {
             ))),
         }
     }
-}
-
-/// Process-wide trust keys (optional; production default is empty unless file/env set).
-static TRUST_KEYS: OnceLock<Vec<RegistryTrustKey>> = OnceLock::new();
-
-fn trust_keys() -> &'static [RegistryTrustKey] {
-    TRUST_KEYS.get_or_init(crate::adapter_trust::load_merged_trust_keys_default)
 }
 
 /// Parse `LOCUS_ADAPTER_TRUST_KEYS` value into trust keys.
@@ -482,11 +487,6 @@ pub fn sign_entry_material(material: &str, key: &RegistryTrustKey) -> Result<Str
     Ok(format!("{SIG_SCHEME_HMAC_SHA256}:{}", hex::encode(result)))
 }
 
-/// Sign a full entry with an HMAC trust key (uses [`canonical_entry_material`]).
-pub fn sign_entry(entry: &AdapterManifestEntry, key: &RegistryTrustKey) -> Result<String> {
-    sign_entry_material(&canonical_entry_material(entry), key)
-}
-
 /// Sign entry material with an ed25519 signing key → `ed25519:<base64>`.
 pub fn sign_entry_material_ed25519(material: &str, signing_key: &SigningKey) -> String {
     let signature: Signature = signing_key.sign(material.as_bytes());
@@ -624,15 +624,10 @@ pub(crate) fn verify_material_signature(
     }
 }
 
-/// Verify an entire manifest.
+/// Verify an entire manifest with an explicit trust key set.
 ///
 /// When `require_signed` is true, any non-`Valid` entry makes `ok = false`
 /// and populates `errors` (fail closed).
-pub fn verify_manifest(manifest: &AdapterManifest, require_signed: bool) -> ManifestVerifyReport {
-    verify_manifest_with_keys(manifest, require_signed, trust_keys())
-}
-
-/// Verify with an explicit trust key set.
 pub fn verify_manifest_with_keys(
     manifest: &AdapterManifest,
     require_signed: bool,
@@ -1170,6 +1165,10 @@ mod tests {
         (signing, trust)
     }
 
+    fn sign_entry(entry: &AdapterManifestEntry, key: &RegistryTrustKey) -> Result<String> {
+        sign_entry_material(&canonical_entry_material(entry), key)
+    }
+
     #[test]
     fn builtin_manifest_parses() {
         let m = builtin_manifest().expect("builtin manifest");
@@ -1498,7 +1497,7 @@ name = "Empty"
     #[test]
     fn builtin_verify_soft_ok_when_unsigned() {
         // Built-in catalog ships unsigned; soft verify must pass.
-        let report = verify_manifest(&builtin_manifest().unwrap(), false);
+        let report = verify_manifest_with_keys(&builtin_manifest().unwrap(), false, &[]);
         assert!(report.ok, "builtin soft verify failed: {:?}", report.errors);
         assert_eq!(report.failed, 0);
     }
@@ -1535,7 +1534,7 @@ name = "Empty"
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["version"], 1);
         assert!(v["providers"].as_array().unwrap().len() >= 5);
-        let report = verify_manifest(&m, false);
+        let report = verify_manifest_with_keys(&m, false, &[]);
         let rv = serde_json::to_value(&report).unwrap();
         assert!(rv["ok"].as_bool().unwrap());
         assert!(rv["provider_count"].as_u64().unwrap() >= 5);

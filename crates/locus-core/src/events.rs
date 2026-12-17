@@ -243,7 +243,8 @@ pub fn assert_export_body_no_secrets(body: &str) -> crate::Result<()> {
         Ok(())
     } else {
         Err(crate::LocusError::msg(format!(
-            "refusing audit export: body failed secret scan ({})",
+            "refusing audit export: body failed secret scan ({}) — \
+             Locus blocks export when secret-like patterns appear; inspect recent entries with `locus events --last 20` and redact the source before retrying",
             issues.join("; ")
         )))
     }
@@ -264,7 +265,8 @@ pub fn post_audit_webhook(
     let host = webhook_url_safe_label(url);
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(crate::LocusError::msg(format!(
-            "webhook URL must be http(s):// ({host})"
+            "webhook URL must be http(s):// ({host}): only http:// and https:// endpoints are supported — \
+             pass `locus events export --sink webhook --url https://<host>/...` (or `--sink local` to write to stdout)"
         )));
     }
 
@@ -282,9 +284,7 @@ pub fn post_audit_webhook(
 
     let status = resp.status();
     if !(200..300).contains(&status) {
-        return Err(crate::LocusError::msg(format!(
-            "webhook post to {host} returned HTTP {status}"
-        )));
+        return Err(webhook_status_error(&host, status));
     }
 
     Ok(WebhookPostResult {
@@ -294,18 +294,25 @@ pub fn post_audit_webhook(
     })
 }
 
+fn webhook_status_error(host: &str, status: u16) -> crate::LocusError {
+    crate::LocusError::msg(format!(
+        "webhook post to {host} returned HTTP {status}: the endpoint rejected the export — \
+         verify the webhook URL and auth, then retry (or run `locus events export --sink local` to export to stdout)"
+    ))
+}
+
 /// A webhook failure named by host and status or transport kind only.
 ///
 /// `ureq::Error`'s Display starts with the full request URL, including any
 /// user name, password, path token or query token, so it is never used here.
 fn webhook_error(host: &str, e: ureq::Error) -> crate::LocusError {
     match e {
-        ureq::Error::Status(status, _) => {
-            crate::LocusError::msg(format!("webhook post to {host} returned HTTP {status}"))
-        }
-        ureq::Error::Transport(t) => {
-            crate::LocusError::msg(format!("webhook post to {host} failed: {}", t.kind()))
-        }
+        ureq::Error::Status(status, _) => webhook_status_error(host, status),
+        ureq::Error::Transport(t) => crate::LocusError::msg(format!(
+            "webhook post to {host} failed: {} — check network connectivity and the webhook URL, \
+             then retry (or run `locus events export --sink local` to export to stdout)",
+            t.kind()
+        )),
     }
 }
 
@@ -834,6 +841,37 @@ mod tests {
         assert_eq!(
             export_content_type(EventsExportFormat::Otlp),
             "application/json"
+        );
+    }
+
+    #[test]
+    fn webhook_and_secret_scan_errors_are_actionable_without_leaking_tokens() {
+        let scan_err = assert_export_body_no_secrets(r#"{"api_key":"placeholder"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(scan_err.contains("`locus events --last 20`"), "{scan_err}");
+
+        let scheme_err = post_audit_webhook(
+            "ftp://hooks.example.com/in?token=query-placeholder",
+            "{}",
+            "application/json",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            scheme_err.contains("`locus events export --sink webhook --url https://<host>/...`"),
+            "{scheme_err}"
+        );
+        assert!(
+            !scheme_err.contains("query-placeholder"),
+            "URL query token leaked: {scheme_err}"
+        );
+
+        let status_err = webhook_status_error("hooks.example.com", 403).to_string();
+        assert!(status_err.contains("HTTP 403"), "{status_err}");
+        assert!(
+            status_err.contains("`locus events export --sink local`"),
+            "{status_err}"
         );
     }
 }

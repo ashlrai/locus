@@ -12,10 +12,9 @@ use serde_json::{json, Value};
 
 pub const FLAG: &str = "--ashlr-handshake";
 
-pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
+fn build_body(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
     let status = if home_initialized { "ok" } else { "degraded" };
     json!({
-        "schema": crate::json_out::ASHLR_HANDSHAKE,
         "kind": "ashlr.handshake",
         "schema_version": 1,
         "name": "locus",
@@ -40,17 +39,31 @@ pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Va
                 { "id": "phantom-on-path", "status": if phantom_on_path { "ok" } else { "absent" } }
             ]
         },
+        // Every fixed path a command may write (`init`, `workspace`,
+        // `setup` / `agent setup`, `pin --rewrite-configs`). A test below
+        // holds the client entries to the paths those commands use.
         "edits": [
             "~/.locus/",
             ".locus.toml",
+            ".locus/AGENT.md",
             ".mcp.json",
+            ".cursor/mcp.json",
+            ".gemini/settings.json",
             "~/.cursor/mcp.json",
+            "~/.gemini/settings.json",
             "~/.codex/config.toml",
             "~/.grok/config.toml",
-            "~/.gemini/settings.json"
+            "~/.claude.json"
         ],
         "receipts": []
     })
+}
+
+#[cfg(test)]
+pub fn build(version: &str, home_initialized: bool, phantom_on_path: bool) -> Value {
+    let body = build_body(version, home_initialized, phantom_on_path);
+    crate::json_out::stamp(crate::json_out::ASHLR_HANDSHAKE, &body)
+        .expect("handshake body is an object without schema")
 }
 
 /// Print the handshake when `args` (without argv[0]) contain the flag.
@@ -58,9 +71,10 @@ pub fn answer_if_requested(args: &[String], version: &str) -> bool {
     if !args.iter().any(|a| a == FLAG) {
         return false;
     }
-    let home = locus_core::locus_home().is_ok_and(|h| h.join("seal.key").exists() || h.is_dir());
+    let home = locus_core::locus_home().is_ok_and(|h| h.join("daemon.key").exists() || h.is_dir());
     let phantom = locus_core::find_on_path("phantom").is_some();
-    println!("{}", build(version, home, phantom));
+    let body = build_body(version, home, phantom);
+    let _ = crate::json_out::print_line(crate::json_out::ASHLR_HANDSHAKE, &body);
     true
 }
 
@@ -108,6 +122,43 @@ mod tests {
         }
         for e in h["edits"].as_array().unwrap() {
             assert!(!e.as_str().unwrap().starts_with('/'));
+        }
+    }
+
+    /// `edits` is what a companion shows before it lets Locus touch a
+    /// machine, so it must name every client config the writers can reach.
+    #[test]
+    fn edits_name_every_config_the_setup_commands_write() {
+        use locus_core::ClientMcpConfig;
+        use std::path::Path;
+        let h = build("1", true, true);
+        let edits: Vec<&str> = h["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_str().unwrap())
+            .collect();
+        let shown = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let mut written = vec![shown(&locus_core::agent_md_path(Path::new("")))];
+        for client in ["claude", "cursor", "codex", "grok", "gemini"] {
+            match locus_core::client_mcp_config(client, Path::new(""), Some(Path::new("~"))) {
+                Some(ClientMcpConfig::Json { project, user }) => {
+                    written.push(shown(&project));
+                    written.extend(user.as_deref().map(shown));
+                }
+                Some(ClientMcpConfig::Toml { user }) => {
+                    written.extend(user.as_deref().map(shown));
+                }
+                None => panic!("{client} has no config location"),
+            }
+        }
+        written.extend(
+            crate::config_rewrite::HOME_CONFIGS
+                .iter()
+                .map(|(relative, _)| format!("~/{relative}")),
+        );
+        for path in written {
+            assert!(edits.contains(&path.as_str()), "edits omits {path}");
         }
     }
 
