@@ -64,7 +64,9 @@ if run_dropins "$d4" >/dev/null; then fail "exit step did not fail the run"; fi
 
 # 4. empty or missing directory is a no-op.
 d5="$tmp/empty"; mkdir "$d5"
-run_dropins "$d5" | grep -q DROPINS_DONE || fail "empty dir should pass"
-run_dropins "$tmp/missing" | grep -q DROPINS_DONE || fail "missing dir should pass"
+out="$(run_dropins "$d5")" || fail "empty dir should pass"
+grep -q DROPINS_DONE <<<"$out" || fail "empty dir should pass"
+out="$(run_dropins "$tmp/missing")" || fail "missing dir should pass"
+grep -q DROPINS_DONE <<<"$out" || fail "missing dir should pass"
 
 printf 'e2e drop-in check PASS\n'

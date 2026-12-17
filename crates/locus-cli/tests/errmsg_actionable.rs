@@ -1707,3 +1707,42 @@ fn graph_passphrase_and_mistyped_command_errors_name_the_command_to_type() {
         );
     }
 }
+
+#[test]
+fn dry_run_plan_refusals_name_the_exact_fix_command() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let _cap = init_samples(home.path(), cwd.path());
+
+    let trust = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        None,
+        &[],
+        &[
+            "--dry-run",
+            "adapter",
+            "trust",
+            "add",
+            "--id",
+            "a:b",
+            "--ed25519-pub",
+            "x",
+        ],
+    ));
+    assert!(trust.contains("invalid trust key id"), "{trust}");
+    assert!(
+        trust.contains("`locus adapter trust add --id acme-publisher --ed25519-pub"),
+        "{trust}"
+    );
+
+    let renew = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        None,
+        &[("LOCUS_SESSION_ID", "abc")],
+        &["--dry-run", "renew"],
+    ));
+    assert!(renew.contains("delegated session"), "{renew}");
+    assert!(renew.contains("`unset LOCUS_SESSION_ID`"), "{renew}");
+}
