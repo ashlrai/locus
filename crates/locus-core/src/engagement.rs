@@ -266,7 +266,7 @@ mod tests {
         m.mark_closed(None);
         assert_eq!(m.closed_at, first);
         assert_eq!(m.archive_path.as_deref(), Some("/x/a.jsonl"));
-        assert!(m.is_closed());
+        assert_eq!(m.status, "closed");
     }
 
     #[test]
