@@ -146,6 +146,82 @@ mod tests {
     }
 
     #[test]
+    fn insert_accepts_only_canonical_provider_names() {
+        let mut routes = Routes::default();
+        for valid in ["a", "github", "a-b_c9", &"p".repeat(64)] {
+            routes
+                .insert(valid)
+                .unwrap_or_else(|e| panic!("{valid}: {e}"));
+        }
+        // Selector grammar: lowercase ASCII letter first, then letters,
+        // digits, `_` and `-`; never the `__` namespace separator, dots, or
+        // more than 64 bytes. Errors stay value-free by contract.
+        for invalid in [
+            "",
+            "9github",
+            "_github",
+            "-x",
+            "GitHub",
+            "GITHUB",
+            "github.com",
+            "a__b",
+            "g h",
+            "gh/../x",
+            "g\u{fc}n",
+            &"p".repeat(65),
+        ] {
+            let e = routes.insert(invalid).unwrap_err().to_string();
+            assert!(
+                e.contains("--route requires a lowercase provider name"),
+                "{invalid}: {e}"
+            );
+            assert!(
+                !e.contains(invalid) || invalid.is_empty(),
+                "error echoes input: {e}"
+            );
+        }
+        // Re-inserting is idempotent.
+        routes.insert("github").unwrap();
+        routes.insert("github").unwrap();
+    }
+
+    #[test]
+    fn allows_tool_is_allow_all_until_a_route_is_selected() {
+        let mut routes = Routes::default();
+        assert!(!routes.is_enabled());
+        // With no --route the catalog is unfiltered, even for names that are
+        // not provider tools (locus.peers.*, control calls take other paths).
+        for tool in ["github.scope", "anything", "x", "locus.peers.list", ""] {
+            assert!(routes.allows_tool(tool), "{tool}");
+        }
+
+        routes.insert("github").unwrap();
+        routes.insert("supabase").unwrap();
+        assert!(routes.is_enabled());
+        for tool in [
+            "github.scope",
+            "github.create_pr",
+            "github.a.b",
+            "supabase.table.delete",
+        ] {
+            assert!(routes.allows_tool(tool), "{tool}");
+        }
+        for tool in [
+            // Unrouted provider.
+            "vercel.scope",
+            // Prefix games: routed == exact provider name before the first dot.
+            "githubx.scope",
+            "github-actions.scope",
+            "GITHUB.scope",
+            // Every provider tool is `provider.tool`; a bare name is not.
+            "github",
+            "",
+        ] {
+            assert!(!routes.allows_tool(tool), "{tool}");
+        }
+    }
+
+    #[test]
     fn routes_require_one_exclusive_binding_and_a_pinned_upstream() {
         let (mut binding, session) = fixture();
         let bindings = vec![(binding.alias.clone(), binding.clone())];
