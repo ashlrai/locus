@@ -247,7 +247,13 @@ pub fn resolve(cred: &CredentialRef) -> Result<Zeroizing<String>> {
         }
         CredentialRef::Test { value } => {
             if !cfg!(test) {
-                return Err(LocusError::msg("credential source unsupported"));
+                return Err(LocusError::msg(
+                    "credential source unsupported: `test:` references only exist inside \
+                     compiled unit tests and production binaries reject them — replace \
+                     it with a supported `env:VAR` reference (`locus binding show <alias>` \
+                     to inspect, then edit $LOCUS_HOME/bindings/<alias>.toml or re-run \
+                     `locus binding add <alias> --credential-ref env:VAR --force`)",
+                ));
             }
             Ok(Zeroizing::new(value.clone()))
         }
@@ -321,7 +327,13 @@ pub fn inject_keys_for_binding_provider(
         || key.starts_with("LOCUS_")
         || !supported_source
     {
-        return Err(LocusError::msg("community credential mapping requires a provider-local key and supported env reference"));
+        return Err(LocusError::msg(
+            "community credential mapping requires a provider-local key and supported env \
+             reference — the adapter's credential_env must be an all-caps `<PROVIDER>_API_KEY|\
+             TOKEN|ACCESS_TOKEN|SECRET_KEY` name that is not a reserved LOCUS_* variable, and \
+             the binding's credential_ref must be `env:VAR`; inspect both with \
+             `locus binding show <alias>` and `locus adapter verify`",
+        ));
     }
     Ok(vec![key.to_string()])
 }

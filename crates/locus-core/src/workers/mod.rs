@@ -291,6 +291,98 @@ mod tests {
     }
 
     #[test]
+    fn mcp_stdio_unresolved_upstream_secrets_name_the_fix() {
+        let dir = tempdir().unwrap();
+        let worker_home = dir.path().join("worker");
+        std::fs::create_dir_all(&worker_home).unwrap();
+        let session = sample_session(&worker_home.display().to_string());
+        let mut binding = sample_binding();
+        binding.providers[1].credential_ref = "env:LOCUS_TEST_UNSET_WORKER_SECRET".into();
+        let pb = binding.provider("github").unwrap();
+        let work_dir = worker_home.join("slots").join("github");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::env::remove_var("LOCUS_TEST_UNSET_WORKER_SECRET");
+
+        let backend = McpStdioBackend::new(McpStdioConfig {
+            command: "synthetic-worker".into(),
+            args: vec![],
+            spawn: false,
+            resolve_secrets: true,
+            extra_env: BTreeMap::new(),
+            sandbox: false,
+            sandbox_no_network: false,
+            sandbox_incompatibility: None,
+        });
+        let err = backend
+            .build_command(&session, &binding, pb, &work_dir)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("upstream credential resolution failed"),
+            "{err}"
+        );
+        assert!(err.contains("`locus binding show <alias>`"), "{err}");
+        assert!(err.contains("`locus doctor`"), "{err}");
+    }
+
+    #[test]
+    fn mcp_stdio_spawn_failure_names_the_fix() {
+        let dir = tempdir().unwrap();
+        let worker_home = dir.path().join("worker");
+        std::fs::create_dir_all(&worker_home).unwrap();
+        let session = sample_session(&worker_home.display().to_string());
+        let binding = sample_binding();
+        let pb = binding.provider("github").unwrap();
+        let work_dir = worker_home.join("slots").join("github");
+
+        let backend = McpStdioBackend::new(McpStdioConfig {
+            command: "locus-definitely-not-a-real-worker-xyz".into(),
+            args: vec![],
+            spawn: true,
+            resolve_secrets: false,
+            extra_env: BTreeMap::new(),
+            sandbox: false,
+            sandbox_no_network: false,
+            sandbox_incompatibility: None,
+        });
+        let err = backend
+            .ensure(&session, &binding, pb, &work_dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("failed to spawn mcp_stdio worker"), "{err}");
+        assert!(err.contains("exists on PATH"), "{err}");
+        assert!(err.contains("`locus upstream list`"), "{err}");
+    }
+
+    #[test]
+    fn mcp_stdio_empty_spawn_command_names_the_fix() {
+        let dir = tempdir().unwrap();
+        let worker_home = dir.path().join("worker");
+        std::fs::create_dir_all(&worker_home).unwrap();
+        let session = sample_session(&worker_home.display().to_string());
+        let binding = sample_binding();
+        let pb = binding.provider("github").unwrap();
+        let work_dir = worker_home.join("slots").join("github");
+
+        let backend = McpStdioBackend::new(McpStdioConfig {
+            command: String::new(),
+            args: vec![],
+            spawn: true,
+            resolve_secrets: false,
+            extra_env: BTreeMap::new(),
+            sandbox: false,
+            sandbox_no_network: false,
+            sandbox_incompatibility: None,
+        });
+        let err = backend
+            .ensure(&session, &binding, pb, &work_dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("command is empty"), "{err}");
+        assert!(err.contains("`locus binding show <alias>`"), "{err}");
+    }
+
+    #[test]
     fn mcp_stdio_sandbox_requires_real_backend_and_private_temp() {
         let dir = tempdir().unwrap();
         let worker_home = dir
