@@ -971,18 +971,15 @@ fn start_broker(
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
     }
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Drain stderr so a chatty failure cannot block on a full pipe, and so
         // timeout errors can include a short diagnostic snip.
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            LocusError::AuthorityAnchorUnavailable(format!(
-                "cannot start authority broker: {error}"
-            ))
-        })?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_broker_command(&mut command).map_err(|error| {
+        LocusError::AuthorityAnchorUnavailable(format!("cannot start authority broker: {error}"))
+    })?;
     let mut stdin = child.stdin.take().ok_or_else(|| {
         LocusError::AuthorityAnchorUnavailable("broker startup pipe unavailable".into())
     })?;
@@ -1035,6 +1032,55 @@ fn start_broker(
         }
         Err(_) => retry_current_endpoint(home, auth, may_restart),
     }
+}
+
+#[cfg(windows)]
+fn spawn_broker_command(command: &mut Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE,
+    };
+
+    // When a caller captures our stdout/stderr via Command::output(), our std
+    // handles are inheritable pipes. Clearing HANDLE_FLAG_INHERIT around spawn
+    // prevents the detached background broker from inheriting the caller's
+    // pipes and blocking Command::output() until the broker exits.
+    static STDIO_INHERIT_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = STDIO_INHERIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let handles: [HANDLE; 3] = [
+        std::io::stdin().as_raw_handle() as HANDLE,
+        std::io::stdout().as_raw_handle() as HANDLE,
+        std::io::stderr().as_raw_handle() as HANDLE,
+    ];
+    let mut restore: Vec<HANDLE> = Vec::with_capacity(3);
+    for handle in handles {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        let mut flags: u32 = 0;
+        // SAFETY: `handle` is one of this process's standard handles.
+        if unsafe { GetHandleInformation(handle, &mut flags) } != 0
+            && (flags & HANDLE_FLAG_INHERIT) != 0
+            && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0
+        {
+            restore.push(handle);
+        }
+    }
+    let spawned = command.spawn();
+    for handle in restore {
+        // SAFETY: restores the exact inherit bit cleared above on the same handle.
+        let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    }
+    spawned
+}
+
+#[cfg(not(windows))]
+fn spawn_broker_command(command: &mut Command) -> std::io::Result<std::process::Child> {
+    command.spawn()
 }
 
 /// Wait for the broker that owns this home to publish a current endpoint.
