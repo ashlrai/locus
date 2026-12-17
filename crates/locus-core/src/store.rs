@@ -6,7 +6,7 @@ use crate::approval::{
 };
 use crate::authority_anchor::{self, ValidationMode};
 use crate::autopin::{self, AutoPinTarget};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::autopin_write::write_default_binding_with_sync;
 use crate::autopin_write::{read_locus_toml_nofollow, write_default_binding};
 use crate::binding::{validate_name_component, Binding, BindingSummary, ProviderBinding};
@@ -5431,6 +5431,62 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(!error.contains("ghp_UNSAFE/CANARY"));
     }
 
+    /// `scan_audit_ops` sees the same records at the same positions as
+    /// `scan_audit_events` over blank, corrupt, CRLF and detail-less lines,
+    /// and stops early the same way.
+    #[test]
+    fn scan_audit_ops_matches_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let log = concat!(
+            "{\"ts\":\"t1\",\"op\":\"a.deny\",\"binding\":\"x\",\"detail\":{\"exit\":3}}\n",
+            "\n",
+            "not json\n",
+            "{\"ts\":\"t2\",\"op\":\"b\",\"binding\":\"x\"}\r\n",
+            "{\"ts\":\"t3\",\"op\":\"c\"}\n",
+            "{\"ts\":\"t4\",\"op\":\"d\",\"binding\":\"y\",\"detail\":7}\n",
+            "{\"ts\":\"t5\",\"op\":\"e\",\"binding\":\"y\",\"detail\":{\"bad\":}\n",
+            "  {\"ts\":\"t6\",\"op\":\"f\",\"binding\":\"z\",\"detail\":null}",
+        );
+        fs::write(&path, log).unwrap();
+
+        let mut full = Vec::new();
+        let n_full = scan_audit_events(&path, |i, e| {
+            full.push((i, e.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let n_light = scan_audit_ops(&path, |i, op, line| {
+            assert!(serde_json::from_str::<AuditEvent>(line).is_ok(), "{line}");
+            light.push((i, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(n_full, Some(4));
+        assert_eq!(n_full, n_light);
+        assert_eq!(full, light);
+
+        let stop = |i: usize| {
+            if i == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        assert_eq!(
+            scan_audit_events(&path, |i, _| stop(i)).unwrap(),
+            scan_audit_ops(&path, |i, _, _| stop(i)).unwrap()
+        );
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("missing.jsonl"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn audit_redacts_locator_keys_and_values_recursively() {
         let dir = tempdir().unwrap();
@@ -6876,6 +6932,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(runtime.issues.iter().any(|issue| issue == "invalid_seal"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_binding_never_writes_through_a_symlink() {
         let dir = tempdir().unwrap();

@@ -14,7 +14,7 @@
 //! Values never leave [`locus_core::resolve`]'s `Zeroizing` buffer here, and
 //! locator names never appear in any output (only provider/source/code).
 
-use locus_core::{CredentialRef, CredentialResolutionIssue, Store};
+use locus_core::{safe_provider_label, CredentialRef, CredentialResolutionIssue, Store};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -58,7 +58,7 @@ fn phm_refs_needing_probe(
             let CredentialRef::Phantom { name } = CredentialRef::parse(&p.credential_ref) else {
                 continue;
             };
-            let provider = provider_label(&p.provider);
+            let provider = safe_provider_label(&p.provider);
             let flagged = already_unresolved
                 .iter()
                 .any(|i| i.source == "phantom" && i.provider == provider);
@@ -144,20 +144,6 @@ fn cached_reveal_failure(name: &str) -> Option<&'static str> {
     outcome
 }
 
-/// Same normalization core applies to `CredentialResolutionIssue::provider`.
-fn provider_label(provider: &str) -> String {
-    if !provider.is_empty()
-        && provider.len() <= 64
-        && provider
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        provider.to_ascii_lowercase()
-    } else {
-        "unknown".into()
-    }
-}
-
 /// Human cause for one issue. `phantom_on_path` disambiguates the generic
 /// `unavailable` code that the `phantom list` check and exec resolution share.
 pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) -> &'static str {
@@ -229,7 +215,7 @@ pub(crate) fn describe_unresolved(
             for p in binding
                 .providers
                 .iter()
-                .filter(|p| provider_label(&p.provider) == issue.provider)
+                .filter(|p| safe_provider_label(&p.provider) == issue.provider)
             {
                 for key in
                     locus_core::credential::inject_keys_for_binding_provider(p).unwrap_or_default()
@@ -250,7 +236,7 @@ pub(crate) fn describe_unresolved(
                 if binding
                     .providers
                     .iter()
-                    .any(|p| provider_label(&p.provider) == issue.provider)
+                    .any(|p| safe_provider_label(&p.provider) == issue.provider)
                 {
                     issue.provider.as_str()
                 } else {

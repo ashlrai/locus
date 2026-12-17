@@ -117,7 +117,7 @@ pub use config::{
 pub use credential::{
     collect_unresolved_phm_refs, credential_metadata, inject_keys_for_provider,
     migrate_legacy_phantom_ref, phantom_on_path, resolve, resolve_binding_secrets,
-    CredentialMetadata, CredentialRef, CredentialResolutionIssue,
+    safe_provider_label, CredentialMetadata, CredentialRef, CredentialResolutionIssue,
 };
 pub use doctor::{
     build_doctor_report, control_capability_findings, count_near_misses, filter_audit_events,
