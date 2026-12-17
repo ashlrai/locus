@@ -66,7 +66,7 @@ pub fn stale_pin_recovery_for_shell(alias: Option<&str>, shell: &str) -> String 
     format!(
         "{}; locus leave --force; locus enter {}",
         hook_eval_command(shell),
-        alias.filter(|a| is_plain_alias(a)).unwrap_or("<alias>")
+        opt_alias_or_placeholder(alias)
     )
 }
 
@@ -77,7 +77,7 @@ pub fn stale_pin_recovery_for_shell(alias: Option<&str>, shell: &str) -> String 
 /// enter failure cannot automatically trigger forced teardown. The line is
 /// valid shell for `shell`, so it can be run verbatim.
 pub fn dead_broker_recovery_for_shell(alias: Option<&str>, shell: &str) -> String {
-    let alias = alias.filter(|a| is_plain_alias(a)).unwrap_or("<alias>");
+    let alias = opt_alias_or_placeholder(alias);
     format!(
         "{}; locus enter {alias} # If enter refuses an invalid or unreadable pin, run: locus leave --force && locus enter {alias}",
         hook_eval_command(shell)
@@ -119,6 +119,25 @@ pub fn is_plain_alias(alias: &str) -> bool {
         && alias
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// The token substituted where a string fails [`is_plain_alias`].
+pub const ALIAS_PLACEHOLDER: &str = "<alias>";
+
+/// `alias` verbatim when [`is_plain_alias`] holds, else [`ALIAS_PLACEHOLDER`],
+/// so hints and errors never interpolate shell metacharacters, empty or
+/// overlong strings.
+pub fn alias_or_placeholder(alias: &str) -> &str {
+    if is_plain_alias(alias) {
+        alias
+    } else {
+        ALIAS_PLACEHOLDER
+    }
+}
+
+/// [`alias_or_placeholder`] for an optional alias (`None` → placeholder).
+pub fn opt_alias_or_placeholder(alias: Option<&str>) -> &str {
+    alias.map_or(ALIAS_PLACEHOLDER, alias_or_placeholder)
 }
 
 /// One-line recovery for a stale or unverifiable pin, for the user's `$SHELL`.
@@ -203,6 +222,17 @@ mod tests {
                 recovery_for_error(&e, Some("a")).contains("locus leave --force; locus enter a")
             );
         }
+    }
+
+    #[test]
+    fn alias_or_placeholder_guards_every_non_alias() {
+        for bad in ["", "a; rm -rf ~", "$(id)", "a b", "weird<", &"x".repeat(65)] {
+            assert_eq!(alias_or_placeholder(bad), ALIAS_PLACEHOLDER, "{bad:?}");
+            assert_eq!(opt_alias_or_placeholder(Some(bad)), ALIAS_PLACEHOLDER);
+        }
+        assert_eq!(alias_or_placeholder("acme-prod_1.x"), "acme-prod_1.x");
+        assert_eq!(opt_alias_or_placeholder(Some("acme")), "acme");
+        assert_eq!(opt_alias_or_placeholder(None), ALIAS_PLACEHOLDER);
     }
 
     #[test]

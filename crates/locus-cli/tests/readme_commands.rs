@@ -1,5 +1,5 @@
 //! Validate documentation against help only: never execute a documented command.
-use super::doc_facts::{code_spans, help_commands, locus_output};
+use super::doc_facts::{code_spans, help_commands, locus_output, read_doc, DOCS};
 use std::collections::BTreeMap;
 #[derive(Default)]
 struct Catalog(BTreeMap<Vec<String>, String>);
@@ -29,6 +29,15 @@ impl Catalog {
             let help = self.help(&path);
             if token.starts_with('-') {
                 let flag = token.split('=').next().unwrap();
+                if path.is_empty() && flag == "--ashlr-handshake" {
+                    break;
+                }
+                if path == ["events"] && flag == "--limit" {
+                    if !token.contains('=') {
+                        i += 1;
+                    }
+                    continue;
+                }
                 // Exec deliberately hides --dry-run: it rejects execution previews.
                 let help = if flag == "--dry-run" {
                     self.help(&[])
@@ -53,6 +62,13 @@ impl Catalog {
                 let children = help_commands(&help);
                 if children.is_empty() {
                     continue; // positional binding, filename, shell, etc.
+                }
+                // Skip placeholder command tokens such as `<command>` or `<form>`.
+                if token.starts_with('<') && token.ends_with('>') {
+                    break;
+                }
+                if token == "help" && path.is_empty() {
+                    break;
                 }
                 if !children.contains(token) {
                     return Err(format!(
@@ -82,6 +98,18 @@ fn expand(text: &str) -> Vec<String> {
     forms
 }
 fn audit(doc: &str) -> Vec<String> {
+    audit_named("README.md", doc, false)
+}
+/// `strict` is for docs other than the README: those mix TOML (`binding =`,
+/// `upstream = {…}`) and prose (`which locus locus-mcp`) into code spans, so
+/// only a fragment that starts with `locus ` (or follows a `-- ` runner, as in
+/// `claude mcp add locus -- locus mcp`) counts as an invocation.
+fn audit_named(name: &str, doc: &str, strict: bool) -> Vec<String> {
+    let (count, failures) = audit_named_with_count(name, doc, strict);
+    assert!(count > 0, "{name}: no documented invocations found");
+    failures
+}
+fn audit_named_with_count(name: &str, doc: &str, strict: bool) -> (usize, Vec<String>) {
     let mut catalog = Catalog::default();
     let root = help_commands(&catalog.help(&[]));
     let mut failures = Vec::new();
@@ -111,14 +139,28 @@ fn audit(doc: &str) -> Vec<String> {
             span
         };
         let shell = span.split('#').next().unwrap();
+        let shell = shell.split(" | ").next().unwrap();
+        let shell = shell.split(" > ").next().unwrap();
         for fragment in shell.split(['$', '(', ')', ';', '&']) {
             let fragment = fragment.trim();
             let command = if let Some((prefix, rest)) = fragment.rsplit_once("locus ") {
                 if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) {
                     continue;
                 }
+                if strict && !prefix.is_empty() && !prefix.ends_with("-- ") {
+                    continue;
+                }
+                // Diagnostic prefixes such as `locus installer: <reason>` are output text, not commands.
+                if strict
+                    && rest
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|word| word.ends_with(':'))
+                {
+                    continue;
+                }
                 rest
-            } else if root.contains(fragment.split_whitespace().next().unwrap_or("")) {
+            } else if !strict && root.contains(fragment.split_whitespace().next().unwrap_or("")) {
                 fragment
             } else {
                 continue;
@@ -137,14 +179,13 @@ fn audit(doc: &str) -> Vec<String> {
                             path.pop();
                             parent = path;
                         }
-                        Err(error) => failures.push(format!("README.md:{line}: {error} ({form})")),
+                        Err(error) => failures.push(format!("{name}:{line}: {error} ({form})")),
                     }
                 }
             }
         }
     }
-    assert!(count > 0, "no documented invocations found");
-    failures
+    (count, failures)
 }
 /// The README's "For agents" block must run as written on a host with no pin,
 /// and its promises must hold: the JSON `schema` key leads stdout, errors go
@@ -289,6 +330,166 @@ fn readme_commands_and_flags_exist() {
     let failures = audit(include_str!("../../../README.md"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+/// Every agent-facing doc (doc_facts::DOCS) gets the same subcommand and flag
+/// audit as the README, so a renamed flag cannot survive in docs/mcp.md or
+/// CLAUDE.md after the README is fixed.
+#[test]
+fn agent_docs_commands_and_flags_exist() {
+    let failures: Vec<String> = DOCS
+        .iter()
+        .flat_map(|name| audit_named(name, &read_doc(name), true))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+/// Operational guides beyond `doc_facts::DOCS` get the same CLI command and
+/// flag audit so a stale subcommand or removed option cannot linger in guides
+/// or examples.
+#[test]
+fn extended_operational_docs_commands_and_flags_exist() {
+    const EXTENDED: &[&str] = &[
+        "INTEGRATION.md",
+        "apps/dashboard/README.md",
+        "docs/README.md",
+        "docs/agent-contract.md",
+        "docs/adapter-sdk.md",
+        "docs/ashlr-handshake.md",
+        "docs/autopin-suggest-output.md",
+        "docs/broker-recovery-q8.md",
+        "docs/build-q8.md",
+        "docs/cli-routing.md",
+        "docs/credential-audit.md",
+        "docs/credential-compatibility.md",
+        "docs/doctor-fix.md",
+        "docs/dogfood-multi-account.md",
+        "docs/exit-codes.md",
+        "docs/gateway-base-url.md",
+        "docs/gateway-base-urls.md",
+        "docs/hub-integration.md",
+        "docs/installer.md",
+        "docs/MSRV.md",
+        "docs/observability.md",
+        "docs/peers.md",
+        "docs/PHANTOM-USAGE.md",
+        "docs/phantom-enrolled-repos.md",
+        "docs/phantom-preflight.md",
+        "docs/session-budget.md",
+        "docs/shell-completions.md",
+        "docs/swarm-broker.md",
+        "docs/verification-plane.md",
+        "examples/adapters/_template/README.md",
+        "examples/agency-starter/README.md",
+        "examples/recipes/README.md",
+        "examples/sample-exec-q8.md",
+    ];
+    let mut total_count = 0;
+    let mut failures = Vec::new();
+    for name in EXTENDED {
+        let (count, doc_failures) = audit_named_with_count(name, &read_doc(name), true);
+        total_count += count;
+        failures.extend(doc_failures);
+    }
+    assert!(
+        total_count > 0,
+        "no documented invocations found in EXTENDED"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+/// Built-in `locus topic <name>` help pages must not advertise stale
+/// subcommands or flags either.
+#[test]
+fn builtin_topic_commands_and_flags_exist() {
+    let top_help = locus_output(&["--help"]);
+    let topics_line = top_help
+        .lines()
+        .find(|l| l.contains("Topics:"))
+        .expect("`locus --help` lists Topics:");
+    let topics: Vec<&str> = topics_line
+        .split_once("Topics:")
+        .unwrap()
+        .1
+        .split('·')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert!(!topics.is_empty(), "parsed no topics from `locus --help`");
+
+    let mut failures = Vec::new();
+    for topic in topics {
+        let out = locus_output(&["topic", topic]);
+        assert!(
+            out.contains(&format!("topic {topic}")),
+            "`locus topic {topic}` failed:\n{out}"
+        );
+        // Wrap as fenced text so `audit_named` checks every `locus ...` line.
+        let fenced = format!("```text\n{out}\n```");
+        failures.extend(audit_named(&format!("topic:{topic}"), &fenced, true));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+/// Backticked repository file paths in contributor and adapter guides must
+/// resolve on disk, preventing stale paths such as `adapters/mod.rs` or
+/// pointing at stub files that moved.
+#[test]
+fn documented_repo_source_paths_exist() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    const PREFIXES: &[&str] = &[
+        "crates/",
+        "adapters/",
+        "scripts/",
+        "schema/",
+        "examples/",
+        "apps/",
+        "integrations/",
+        "docs/",
+    ];
+    let mut failures = Vec::new();
+    for rel in [
+        "CLAUDE.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "docs/adapters.md",
+        "docs/adapter-sdk.md",
+        "examples/adapters/_template/README.md",
+    ] {
+        for (line, span) in code_spans(&read_doc(rel)) {
+            let trimmed = span.trim().trim_end_matches('/');
+            if trimmed.contains(char::is_whitespace)
+                || !PREFIXES.iter().any(|p| trimmed.starts_with(p))
+            {
+                continue;
+            }
+            if ["<", ">", "*", "…", "...", "NN-", "myprovider"]
+                .iter()
+                .any(|pat| trimmed.contains(pat))
+            {
+                continue;
+            }
+            if !root.join(trimmed).exists() {
+                failures.push(format!("{rel}:{line}: `{trimmed}` does not exist on disk"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+/// `locus-cli` packages both `locus` and `locus-mcp`, so `cargo run -p locus-cli`
+/// without `--bin` fails. Verify documented `cargo run` snippets select `--bin`.
+#[test]
+fn documented_cargo_run_invocations_select_binary() {
+    let mut failures = Vec::new();
+    for rel in [
+        "CLAUDE.md",
+        "apps/dashboard/README.md",
+        "docs/registry-manifest-provenance.md",
+    ] {
+        for (line, span) in code_spans(&read_doc(rel)) {
+            if span.contains("cargo run") && span.contains("locus-cli") && !span.contains("--bin ")
+            {
+                failures.push(format!("{rel}:{line}: missing `--bin locus`: {span}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
 #[test]
 fn rejects_stale_commands_flags_and_compact_alternatives() {
     for sample in [
@@ -303,7 +504,18 @@ fn rejects_stale_commands_flags_and_compact_alternatives() {
         "`locus --json adapter --dry-run registry index nonexistent`",
     ] {
         assert!(!audit(sample).is_empty(), "accepted {sample}");
+        assert!(
+            !audit_named("doc.md", sample, true).is_empty(),
+            "strict accepted {sample}"
+        );
     }
+    // Strict mode ignores TOML keys, prose, and error-message prefixes that merely mention `locus`.
+    assert!(audit_named(
+        "doc.md",
+        "```toml\nbinding = \"acme\"\nupstream = { recipe = \"github-mcp\" }\n```\n`which locus locus-mcp`\n`locus installer: <reason>`\n`locus whoami --json`",
+        true,
+    )
+    .is_empty());
     assert!(audit(concat!(
         "`locus exec -- child --nonexistent`\n`locus exec --dry-run -- child`\n",
         "```sh\ncargo install --git https://github.com/ashlrai/locus locus-cli --locked\n",

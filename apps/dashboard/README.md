@@ -6,13 +6,13 @@ Local mission-control UI for the Locus identity plane.
 
 ```bash
 # Build CLI, then launch UI + API on 127.0.0.1:8750 and open a browser
-cargo run -p locus-cli -- dashboard
+cargo run -p locus-cli --bin locus -- dashboard
 
 # Serve and print the URL without opening a browser
-cargo run -p locus-cli -- dashboard --no-open
+cargo run -p locus-cli --bin locus -- dashboard --no-open
 
 # API only (no browser)
-cargo run -p locus-cli -- serve --port 8750
+cargo run -p locus-cli --bin locus -- serve --port 8750
 curl -s http://127.0.0.1:8750/api/health
 ```
 
@@ -34,7 +34,7 @@ All bind **127.0.0.1 only**. Responses never include resolved secrets — only a
 | GET | `/`, `/index.html` | Static dashboard |
 | GET | `/api/health` | Liveness: `ok`, `service`, `version`, `bind`. Never token-gated |
 | GET | `/api/status` | Active pin summary |
-| GET | `/api/whoami` | Whoami (CredentialRefs only) |
+| GET | `/api/whoami` | Whoami (credential presence/source metadata only; no locator names or secrets) |
 | GET | `/api/bindings` | Binding list |
 | GET | `/api/approvals` | Pending approvals |
 | GET | `/api/doctor` | Full doctor report |

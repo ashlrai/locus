@@ -115,6 +115,7 @@ impl UpstreamSpec {
     }
 
     /// Spec that expands a built-in recipe at validate / spawn time.
+    #[cfg(test)]
     pub fn from_recipe(recipe: impl Into<String>) -> Self {
         Self {
             recipe: Some(recipe.into()),
@@ -179,7 +180,8 @@ impl UpstreamSpec {
         let Some(name) = recipe_name else {
             if self.command.trim().is_empty() {
                 return Err(crate::LocusError::msg(
-                    "provider.upstream.command must be non-empty when upstream is set (or set recipe)",
+                    "provider.upstream.command must be non-empty when upstream is set (or set recipe) — \
+                     set `command = \"...\"` or `recipe = \"...\"` in `[binding.providers.upstream]` (see `locus topic upstream`)",
                 ));
             }
             return Ok(self.clone());
@@ -224,12 +226,7 @@ impl UpstreamSpec {
     }
 
     pub fn validate(&self) -> crate::Result<()> {
-        let expanded = self.expand()?;
-        if expanded.command.trim().is_empty() {
-            return Err(crate::LocusError::msg(
-                "provider.upstream.command must be non-empty when upstream is set",
-            ));
-        }
+        self.expand()?;
         Ok(())
     }
 }
@@ -692,18 +689,10 @@ impl Binding {
         self.providers.iter().map(|p| p.provider.as_str()).collect()
     }
 
-    pub fn validate(&self) -> crate::Result<()> {
-        if self.id.is_empty() || self.alias.is_empty() || self.tenant.is_empty() {
-            return Err(crate::LocusError::msg(
-                "binding id, alias, and tenant are required",
-            ));
-        }
-        validate_name_component("alias", &self.alias)?;
-        // id is also used in paths / seals — keep to the same charset
-        validate_name_component("id", &self.id)?;
-        if let Some(ref p) = self.principal {
-            validate_name_component("principal", p)?;
-        }
+    /// The policy fields checked by [`Binding::validate`]. Their errors echo
+    /// only policy values (never credential refs), so a loaded binding can
+    /// report them verbatim.
+    pub fn validate_policy(&self) -> crate::Result<()> {
         // Fail closed at save/load, not at tool-call time: an unrecognized
         // policy.default must never read as allow.
         if self.policy.normalized_default().is_none() {
@@ -728,6 +717,13 @@ impl Binding {
                 return Err(bad());
             }
         }
+        if let Some(ref v) = self.policy.max_ttl {
+            // Parsed at every pin; refuse at save/load so a typo names the
+            // field instead of surfacing as a bare "invalid ttl" at `enter`.
+            crate::session::parse_ttl(v).map_err(|_| {
+                crate::LocusError::msg(format!("invalid policy.max_ttl '{v}': use 30m / 8h / 1d"))
+            })?;
+        }
         if let Some(ref v) = self.policy.max_session_lifetime {
             let bad = || {
                 crate::LocusError::msg(format!(
@@ -742,15 +738,34 @@ impl Binding {
                 return Err(bad());
             }
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.id.is_empty() || self.alias.is_empty() || self.tenant.is_empty() {
+            return Err(crate::LocusError::msg(
+                "binding id, alias, and tenant are required: set `id`, `alias`, and `tenant` under `[binding]`, \
+                 or create a valid file with `locus binding add <alias>`",
+            ));
+        }
+        validate_name_component("alias", &self.alias)?;
+        // id is also used in paths / seals — keep to the same charset
+        validate_name_component("id", &self.id)?;
+        if let Some(ref p) = self.principal {
+            validate_name_component("principal", p)?;
+        }
+        self.validate_policy()?;
         if self.providers.is_empty() {
             return Err(crate::LocusError::msg(
-                "binding must declare at least one provider",
+                "binding must declare at least one provider: add a `[[binding.providers]]` table \
+                 or run `locus binding add <alias>`",
             ));
         }
         for p in &self.providers {
             if p.provider.is_empty() || p.account.is_empty() || p.credential_ref.is_empty() {
                 return Err(crate::LocusError::msg(
-                    "each provider needs provider, account, and credential_ref",
+                    "each provider needs provider, account, and credential_ref: set all three under \
+                     `[[binding.providers]]` (e.g. `credential_ref = \"env:GITHUB_TOKEN\"`) or run `locus binding add <alias>`",
                 ));
             }
             crate::credential::CredentialRef::validate(&p.credential_ref)?;
@@ -765,14 +780,15 @@ impl Binding {
 /// Safe name for path components and identity labels: ASCII alnum + `-` `_`.
 /// Rejects empty, path separators, `..`, and other punctuation (prompt / path injection).
 pub fn validate_name_component(field: &str, value: &str) -> crate::Result<()> {
+    const NAME_FIX: &str = "pick a plain name like `acme-prod` (letters, digits, '-', '_')";
     if value.is_empty() {
         return Err(crate::LocusError::msg(format!(
-            "invalid {field}: must not be empty"
+            "invalid {field}: must not be empty — {NAME_FIX}"
         )));
     }
     if value.contains('/') || value.contains('\\') || value.contains("..") || value.contains('\0') {
         return Err(crate::LocusError::msg(format!(
-            "invalid {field} '{value}': path separators and '..' are not allowed"
+            "invalid {field} '{value}': path separators and '..' are not allowed — {NAME_FIX}"
         )));
     }
     if !value
@@ -780,12 +796,12 @@ pub fn validate_name_component(field: &str, value: &str) -> crate::Result<()> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(crate::LocusError::msg(format!(
-            "invalid {field} '{value}': use letters, digits, '-', '_'"
+            "invalid {field} '{value}': use letters, digits, '-', '_' — {NAME_FIX}"
         )));
     }
     if value.len() > 128 {
         return Err(crate::LocusError::msg(format!(
-            "invalid {field}: exceeds maximum length (128)"
+            "invalid {field}: exceeds maximum length (128) — {NAME_FIX}"
         )));
     }
     Ok(())
@@ -885,6 +901,26 @@ scope = { orgs = ["acme-corp"] }
         let mut b = Binding::parse_toml(SAMPLE).unwrap();
         b.policy.default_ttl = Some("30m".into());
         b.validate().unwrap();
+    }
+
+    #[test]
+    fn validate_names_an_unparseable_max_ttl() {
+        for bad in ["8x", "1.5h", "soon"] {
+            let mut b = Binding::parse_toml(SAMPLE).unwrap();
+            b.policy.max_ttl = Some(bad.into());
+            let err = b.validate().unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!("invalid policy.max_ttl '{bad}': use 30m / 8h / 1d"),
+                "{bad}"
+            );
+        }
+        // Everything `parse_ttl` accepted before still validates.
+        for ok in ["8h", "90m", "1d", "12", ""] {
+            let mut b = Binding::parse_toml(SAMPLE).unwrap();
+            b.policy.max_ttl = Some(ok.into());
+            b.validate().unwrap();
+        }
     }
 
     #[test]
@@ -1378,5 +1414,50 @@ credential_ref = "phm:X"
         let short = vec!["acme".to_string(), "personal".to_string()];
         assert_eq!(nearest_alias("nope", &short), None);
         assert_eq!(nearest_alias("acmee", &short), Some("acme"));
+    }
+
+    #[test]
+    fn binding_validation_errors_are_actionable() {
+        let missing_core = Binding::from_body(BindingBody {
+            id: "".into(),
+            alias: "acme".into(),
+            tenant: "acme".into(),
+            principal: None,
+            description: None,
+            policy: Policy::default(),
+            providers: vec![],
+        });
+        let err = missing_core.validate().unwrap_err().to_string();
+        assert!(err.contains("`locus binding add <alias>`"), "{err}");
+
+        let no_providers = Binding::from_body(BindingBody {
+            id: "bnd_1".into(),
+            alias: "acme".into(),
+            tenant: "acme".into(),
+            principal: None,
+            description: None,
+            policy: Policy::default(),
+            providers: vec![],
+        });
+        let err = no_providers.validate().unwrap_err().to_string();
+        assert!(err.contains("[[binding.providers]]"), "{err}");
+        assert!(err.contains("`locus binding add <alias>`"), "{err}");
+
+        let bad_upstream = UpstreamSpec {
+            recipe: None,
+            command: "   ".into(),
+            args: vec![],
+            resolve_secrets: false,
+            sandbox: None,
+            sandbox_no_network: false,
+            community_adapter: None,
+        };
+        let err = bad_upstream.validate().unwrap_err().to_string();
+        assert!(err.contains("`locus topic upstream`"), "{err}");
+
+        let err = validate_name_component("alias", "bad/name")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`acme-prod`"), "{err}");
     }
 }

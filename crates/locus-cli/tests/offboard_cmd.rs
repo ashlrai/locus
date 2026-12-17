@@ -9,6 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{stderr, stdout};
+
 /// Synthetic control capability: 64 lowercase hex, matches no real operator.
 const CAP: &str = "cafecafecafecafecafecafecafecafecafecafecafecafecafecafecafecafe";
 /// Distinctive fixture strings that must never appear on stdout/stderr.
@@ -199,14 +203,6 @@ fn locus(fx: &Fixture, args: &[&str], cap: Option<&str>) -> Output {
         cmd.env("LOCUS_CONTROL_CAPABILITY", cap);
     }
     cmd.output().unwrap()
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 /// Preview or apply output must never carry a credential ref, a grant seal

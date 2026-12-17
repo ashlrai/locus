@@ -31,7 +31,7 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 <!-- fresh:begin release -->
 Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 ## Get started
@@ -64,7 +64,7 @@ What you should see:
 
 - **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict. A `phantom_missing` WARN is expected unless you use Phantom Secrets.
 - **Step 3:** a session ID and an expiry time.
-- **Step 4:** a line that starts with the pinned alias and `tenant=personal`, then the providers, then `ok`.
+- **Step 4:** a line with the pinned alias and `tenant=personal`, then the providers, then an `exec as personal` line and `ok`.
 - **Step 5:** `pin_mismatch: expected binding 'acme' but 'personal' is pinned; nothing was run.` and exit code 1.
 
 ### Details
@@ -99,7 +99,7 @@ On npm 11, allow the install scripts or the release binary is not linked until a
 
 Homebrew and Cargo are in [Install options](#install-options). npm tracks the latest release. The Homebrew tap can lag behind it, so check `locus --version` after `brew install`.
 
-Read state as JSON. The first key is `schema`. Failures on stderr use `locus.error.v1`. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
+Read state as JSON. The first key is `schema`. A failing command prints a `locus.error.v1` object on stderr, and on stdout too unless it already printed a report. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
 
 ```bash
 locus whoami --json
@@ -121,7 +121,7 @@ Gate on `session_ok` or `exec_ready`, respectively. See the
 `fleet-outcomes` was added in 0.7.2; check `locus --version` and `locus --help`
 on the installed binary.
 
-Print the MCP entries without writing a client config. Use one path: run `locus setup --client <name>` when Locus knows the client, or `locus setup --client generic` to get the paste-ready block for any other stdio MCP client.
+Print the MCP entries without writing a client config. For a known client, add `--print` to `locus setup --client <name>`. For any other stdio MCP client, run `locus setup --client generic` and paste the printed block into that client's MCP settings.
 
 ```bash
 locus setup --client claude --print

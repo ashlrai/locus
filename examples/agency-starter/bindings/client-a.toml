@@ -1,6 +1,8 @@
 # Client A — day-to-day write surface (preview + scoped write).
 # Copy: cp examples/agency-starter/bindings/client-a.toml ~/.locus/bindings/client-a.toml
 # Pair with client-a-ro for audit-only work.
+# Never put raw secrets here; use env: refs. phm: refs parse but fail closed
+# until a scoped Phantom bridge exists (docs/credential-compatibility.md).
 
 [binding]
 id = "bnd_client_a"

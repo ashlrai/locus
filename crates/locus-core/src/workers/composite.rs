@@ -20,6 +20,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The upstream worker hit its memory limit on every allowed restart (3).
+/// Tool calls stay refused for this worker until the MCP server restarts.
+const RSS_BUDGET_EXHAUSTED_MSG: &str = "upstream MCP worker restart budget exhausted: it \
+exceeded its memory (RSS) limit on all 3 allowed restarts; check the upstream server for a leak \
+or oversized request, then restart the MCP server (`locus mcp --supervised`) to reset the budget";
+
 /// Env var: idle seconds before upstream workers are torn down (0 / unset = never).
 pub const ENV_WORKER_IDLE_SECS: &str = "LOCUS_WORKER_IDLE_SECS";
 
@@ -83,11 +89,7 @@ pub fn namespace_upstream_tool(provider: &str, tool_name: &str) -> String {
 }
 
 /// Strip `provider.` prefix for upstream fan-out (case-insensitive provider).
-pub fn strip_provider_prefix(provider: &str, tool: &str) -> String {
-    strip_provider_prefix_ref(provider, tool).to_owned()
-}
-
-fn strip_provider_prefix_ref<'a>(provider: &str, tool: &'a str) -> &'a str {
+fn strip_provider_prefix<'a>(provider: &str, tool: &'a str) -> &'a str {
     if tool
         .get(..provider.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(provider))
@@ -157,19 +159,11 @@ impl CompositeWorkerManager {
         m
     }
 
-    pub fn idle_timeout(&self) -> Option<Duration> {
-        self.idle_timeout
-    }
-
     /// Enable multi-session mode (multi-tenant server): `ensure*` keeps other
     /// sessions' workers alive instead of focus-tearing them down. Set once at
     /// startup, before the manager serves requests.
     pub fn set_multi_session(&mut self, multi: bool) {
         self.multi_session = multi;
-    }
-
-    pub fn multi_session(&self) -> bool {
-        self.multi_session
     }
 
     /// Single-tenant pin switch: drop workers from other sessions. No-op in
@@ -443,7 +437,7 @@ impl CompositeWorkerManager {
             {
                 return self.synthetic.call_tool(&slot, binding, tool, args);
             }
-            let upstream_name = strip_provider_prefix_ref(provider, tool);
+            let upstream_name = strip_provider_prefix(provider, tool);
             return backend.call_tool(&slot, binding, upstream_name, &scoped_args);
         }
 
@@ -482,7 +476,7 @@ impl WorkerManager for CompositeWorkerManager {
         }
         let key = Self::worker_key(session, binding, provider);
         if !self.slots.contains_key(&key) && self.rss_restarts.get(&key).is_some_and(|n| *n >= 3) {
-            return Err(LocusError::msg("child RSS restart budget exhausted"));
+            return Err(LocusError::msg(RSS_BUDGET_EXHAUSTED_MSG));
         }
         if self
             .mcp
@@ -491,7 +485,7 @@ impl WorkerManager for CompositeWorkerManager {
         {
             let attempts = self.rss_restarts.get(&key).copied().unwrap_or(0);
             if attempts >= 3 {
-                return Err(LocusError::msg("child RSS restart budget exhausted"));
+                return Err(LocusError::msg(RSS_BUDGET_EXHAUSTED_MSG));
             }
             // Recovery happens only at ensure, never by replaying tools/call.
             self.teardown(&key)?;
@@ -626,6 +620,13 @@ impl Drop for CompositeWorkerManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rss_budget_refusal_names_the_restart_command() {
+        let msg = super::RSS_BUDGET_EXHAUSTED_MSG;
+        assert!(msg.contains("restart budget exhausted"), "{msg}");
+        assert!(msg.contains("`locus mcp --supervised`"), "{msg}");
+    }
+
     use super::*;
     use crate::binding::{BindingBody, Policy, ProviderBinding, Scope};
     use crate::seal::SealKey;
@@ -746,9 +747,8 @@ for line in sys.stdin:
             ("github", "github.雪", "雪"),
             ("github", "雪.ping", "雪.ping"),
         ] {
-            let stripped = strip_provider_prefix_ref(provider, tool);
+            let stripped = strip_provider_prefix(provider, tool);
             assert_eq!(stripped, expected);
-            assert_eq!(strip_provider_prefix(provider, tool), expected);
             assert_eq!(
                 stripped.as_ptr(),
                 tool.as_ptr().wrapping_add(tool.len() - expected.len())
@@ -2028,10 +2028,10 @@ for line in sys.stdin:
         other.alias = "other".into();
         other.tenant = "other-tenant".into();
         other.providers = vec![second];
-        let namespaced = session
-            .clone()
-            .with_mode(crate::session::SessionMode::Namespaced)
-            .with_namespaces(vec!["other".into()], vec!["synthetic".into()]);
+        let mut namespaced = session.clone();
+        namespaced.mode = crate::session::SessionMode::Namespaced;
+        namespaced.namespaces = vec!["other".into()];
+        namespaced.namespace_fps = vec!["synthetic".into()];
         let mut multi = CompositeWorkerManager::new();
         multi.ensure_binding(&namespaced, &binding).unwrap();
         multi.ensure_binding(&namespaced, &other).unwrap();

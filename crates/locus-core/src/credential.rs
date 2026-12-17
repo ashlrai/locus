@@ -332,11 +332,7 @@ pub fn collect_unresolved_phm_refs(
     _phantom_on_path: bool,
 ) -> Result<Vec<CredentialResolutionIssue>> {
     let mut unresolved = Vec::new();
-    for summary in store.list_bindings()? {
-        let binding = match store.load_binding(&summary.alias) {
-            Ok(binding) => binding,
-            Err(_) => continue,
-        };
+    for binding in store.load_bindings()? {
         for provider in binding.providers {
             if matches!(
                 CredentialRef::parse(&provider.credential_ref),

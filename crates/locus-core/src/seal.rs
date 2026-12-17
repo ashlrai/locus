@@ -8,6 +8,15 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// `bytes` fresh random bytes (thread-local CSPRNG) as lowercase hex
+/// (`2 * bytes` chars). The one minting helper for opaque ids, nonces,
+/// challenges and capabilities; prefix at the call site (`ses_`, `appr_`).
+pub fn random_hex(bytes: usize) -> String {
+    let mut value = vec![0_u8; bytes];
+    rand::thread_rng().fill_bytes(&mut value);
+    hex::encode(value)
+}
+
 /// 256-bit daemon sealing key. Zeroized on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SealKey([u8; 32]);
@@ -24,13 +33,13 @@ impl SealKey {
     }
 
     pub fn from_hex(s: &str) -> Result<Self> {
-        let bytes = hex::decode(s.trim()).map_err(|e| LocusError::msg(e.to_string()))?;
-        if bytes.len() != 32 {
-            return Err(LocusError::msg("seal key must be 32 bytes (64 hex chars)"));
-        }
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&bytes);
-        Ok(Self(arr))
+        // One fixed message for every malformed input: `hex`'s own error
+        // quotes the offending character, which would echo key material.
+        hex::decode(s.trim())
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters)"))
     }
 
     pub fn to_hex(&self) -> String {
@@ -91,6 +100,18 @@ mod tests {
     }
 
     #[test]
+    fn random_hex_is_lowercase_hex_of_the_requested_width_and_fresh() {
+        for bytes in [0, 8, 12, 16, 32] {
+            let value = random_hex(bytes);
+            assert_eq!(value.len(), bytes * 2);
+            assert!(value
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+        }
+        assert_ne!(random_hex(16), random_hex(16));
+    }
+
+    #[test]
     fn hex_roundtrip() {
         let key = SealKey::generate();
         let h = key.to_hex();
@@ -131,7 +152,8 @@ mod tests {
             &"00".repeat(33),
             &"zz".repeat(32),
         ] {
-            assert!(SealKey::from_hex(input).is_err());
+            let err = SealKey::from_hex(input).err().unwrap().to_string();
+            assert_eq!(err, "seal key must be 32 bytes (64 hex characters)");
         }
         let hex = "ab".repeat(32);
         assert_eq!(

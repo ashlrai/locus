@@ -41,7 +41,7 @@ use locus_core::{
     agent_report_from_doctor, all_recipes, build_ci_env_map, build_doctor_report,
     build_isolated_env_opts, build_release_manifest, builtin_manifest, ci_secrets_allowed,
     client_mcp_config, default_export_filename, export_content_type, export_events,
-    export_forensics_pack, filter_audit_events, find_workspace, known_providers, list_adapters,
+    export_forensics_pack, find_workspace, known_providers, list_adapters,
     list_trust_keys_with_origin, load_merged_trust_keys, mcp_agent_env, migrate_legacy_phantom_ref,
     parse_ed25519_signing_key, parse_manifest, parse_release_manifest, parse_ttl, phantom_on_path,
     post_audit_webhook, probe_agent_options, probe_mcp_registered, recipe_toml_snippet,
@@ -78,7 +78,7 @@ Commands are grouped (in display order):\n  \
   Local UI      serve · dashboard\n  \
   Maintenance   completion · topic · version\n\n\
 Topic help:  locus topic <name>  or  locus help topic <name>\n  \
-  Topics: dashboard · forensics · serve · goal · verify · agent · mcp · http · upstream · adapter"
+  Topics: dashboard · forensics · serve · goal · verify · agent · mcp · upstream · adapter · http · agent-contract"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -146,7 +146,7 @@ enum Commands {
     /// Register locus-mcp with an AI client config
     #[command(next_help_heading = "Setup")]
     Setup {
-        /// Client: claude | cursor | codex | grok | gemini (generic: print-only paste entry)
+        /// Client: claude | cursor | codex | grok | gemini | generic (generic prints an entry to paste)
         #[arg(long, default_value = "claude")]
         client: String,
         /// Print config JSON instead of writing
@@ -658,7 +658,7 @@ enum AgentCmd {
     /// Requires `--apply` or `--dry-run`. Registers locus-mcp with
     /// `LOCUS_AUTO_PIN=cwd` + `LOCUS_CLIENT=<client>` (never `LOCUS_NOTIFY=1`).
     Setup {
-        /// Client: claude | cursor | codex | grok | gemini | all (generic: print-only paste entry)
+        /// Client: claude | cursor | codex | grok | gemini | all | generic (generic prints an entry to paste)
         #[arg(long, default_value = "all")]
         client: String,
         /// Claude Code scope: project (.mcp.json) | user (all projects, via the
@@ -1311,11 +1311,10 @@ impl std::fmt::Display for ChildSpawnError {
     }
 }
 
-impl std::error::Error for ChildSpawnError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.source)
-    }
-}
+// Deliberately omit `source()` (same reason as `LocusError::Io`): `Display`
+// already formats the OS error cleanly, whereas `source()` would cause
+// `format!("{e:#}")` to append the raw OS error a second time.
+impl std::error::Error for ChildSpawnError {}
 
 /// Run a prepared child to completion; a spawn failure becomes a
 /// [`ChildSpawnError`] so `main` exits 127/126 instead of a bare 1.
@@ -1372,14 +1371,60 @@ fn format_human_error(e: &anyhow::Error, debug: bool) -> String {
     if debug {
         format!("{e:?}")
     } else {
-        format!("{e:#}")
+        error_text(e)
     }
+}
+
+/// `{e:#}` plus a one-line fix when the root cause is a bare io/toml/json
+/// failure whose text alone does not say what to do next.
+fn error_text(e: &anyhow::Error) -> String {
+    let text = format!("{e:#}");
+    match raw_error_hint(e) {
+        Some(hint) => format!("{text}\n  hint: {hint}"),
+        None => text,
+    }
+}
+
+fn raw_error_hint(e: &anyhow::Error) -> Option<String> {
+    use std::io::ErrorKind;
+    let hint = match e.downcast_ref::<locus_core::LocusError>()? {
+        // A delegated-session variable makes Locus look only for that session;
+        // "no active pin" alone sends the operator to re-pin, which cannot help.
+        locus_core::LocusError::NotPinned => {
+            let id = std::env::var("LOCUS_SESSION_ID").ok()?;
+            let id = id.trim();
+            if id.is_empty() {
+                return None;
+            }
+            return Some(format!(
+                "LOCUS_SESSION_ID={id} is set in this shell, so Locus ignores your `locus enter` pin and looks \
+                 for that one session, which no longer exists (expired, or removed); run `unset LOCUS_SESSION_ID` to use your pin"
+            ));
+        }
+        locus_core::LocusError::Io(io) => match io.kind() {
+            ErrorKind::NotFound => {
+                "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup"
+            }
+            ErrorKind::PermissionDenied => {
+                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`"
+            }
+            _ => return None,
+        },
+        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => {
+            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`"
+        }
+        locus_core::LocusError::Json(_) => {
+            "a JSON state file is unreadable; run `locus doctor` to find it"
+        }
+        _ => return None,
+    };
+    Some(hint.to_string())
 }
 
 /// Machine-readable form of a top-level CLI error, matching the `ok` field the
 /// success payloads carry. Same text as the human `error:` line (never secrets).
 fn json_error_payload(e: &anyhow::Error, code: exit::ExitCode, debug: bool) -> serde_json::Value {
-    let mut envelope = error_envelope(format!("{e:#}"), code);
+    let mut envelope = error_envelope(error_text(e), code);
     if debug {
         if let Some(obj) = envelope.as_object_mut() {
             obj.insert("debug".into(), json!(format!("{e:?}")));
@@ -1419,7 +1464,7 @@ fn argv_has_flag<S: AsRef<str>, I: IntoIterator<Item = S>>(args: I, flag: &str) 
 /// A usage error (unknown flag, missing argument, unknown subcommand) as the
 /// one-line `{"ok":false,"error":...}` that every other `--json` failure
 /// prints on stderr. Help and version output are not errors and pass through.
-fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
+fn json_parse_error_payload(e: &clap::Error, hint: Option<&str>) -> Option<serde_json::Value> {
     use clap::error::ErrorKind;
     if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
         return None;
@@ -1436,6 +1481,9 @@ fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
         }
         error.push_str(line);
     }
+    if let Some(hint) = hint {
+        error.push_str(&format!("; hint: {hint}"));
+    }
     let code = if e.exit_code() == exit::ExitCode::Usage.code() {
         exit::ExitCode::Usage
     } else {
@@ -1444,15 +1492,103 @@ fn json_parse_error_payload(e: &clap::Error) -> Option<serde_json::Value> {
     Some(error_envelope(error, code))
 }
 
+/// Subcommand path named on the command line (`["binding", "show"]`), found by
+/// walking clap's own command tree so flags and their values are skipped.
+fn argv_command_path<S: AsRef<str>>(args: &[S]) -> Vec<String> {
+    use clap::CommandFactory;
+    let mut cmd = Cli::command();
+    let mut path = Vec::new();
+    for word in args
+        .iter()
+        .map(AsRef::as_ref)
+        .take_while(|a| *a != "--")
+        .filter(|a| !a.starts_with('-'))
+    {
+        match cmd.find_subcommand(word) {
+            Some(sub) => {
+                path.push(word.to_string());
+                cmd = sub.clone();
+            }
+            // After the first subcommand a non-matching word is a value.
+            None if !path.is_empty() => continue,
+            None => break,
+        }
+    }
+    path
+}
+
+/// The fix for a usage error: a runnable example for the commands people most
+/// often mistype, otherwise where to find the usage. clap says what is wrong
+/// (unknown flag, missing argument); this says what to type instead.
+fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
+    let path = argv_command_path(args);
+    let example = match path.join(" ").as_str() {
+        "" => return "run `locus --help` for every command, or `locus quickstart` for a fresh setup".into(),
+        "run" => "locus run --binding <alias> -- <cmd> [args...]",
+        "exec" => "locus exec -- <cmd> [args...]   (needs a pin: `locus enter <alias>`)",
+        "ci run" => "locus ci run --binding <alias> -- <cmd> [args...]",
+        "hook" => "eval \"$(locus hook zsh)\"   (shells: zsh, bash, fish)",
+        "enter" | "pin" | "switch" => "locus enter <alias>   (`locus binding list` shows aliases)",
+        "binding show" => "locus binding show <alias>   (`locus binding list` shows aliases)",
+        "binding rm" => "locus binding rm <alias> --yes   (`locus binding list` shows aliases)",
+        "binding add" => "locus binding add <alias> --tenant <tenant> --provider github --account <account> --credential-ref env:VAR",
+        "workspace" => "locus workspace --default <alias>",
+        "setup" => "locus setup --client claude   (claude|cursor|codex|grok|gemini|generic; --print previews)",
+        "agent setup" => "locus agent setup --dry-run   (then --apply to write; --client claude|cursor|codex|grok|gemini|generic|all)",
+        "approve" | "approve grant" | "approve deny" => "locus approve list   (then `locus approve grant <id> --as <label>` or `locus approve deny <id>`)",
+        "renew" => "locus renew   (takes no flags; for a different TTL re-enter: `locus enter <alias> --ttl 2h`)",
+        "leave" => "locus leave   (`--force` tears down a pin that no longer verifies)",
+        "serve" => "locus serve --port 8750   (127.0.0.1 only; `--open` launches a browser)",
+        "adapter trust add" => "locus adapter trust add --id <id> --ed25519-pub <base64-key>",
+        "adapter registry index add" => "locus adapter registry index add <https-url> --name <name>",
+        "mcp mint" => "locus mcp mint --binding <alias>   (`locus binding list` shows aliases)",
+        "mcp revoke" => "locus mcp revoke <grant-id>",
+        "graph export" => "LOCUS_GRAPH_PASSPHRASE=\"<passphrase>\" locus graph export --out <file>",
+        "graph import" => "LOCUS_GRAPH_PASSPHRASE=\"<passphrase>\" locus graph import <file>",
+        "offboard" => "locus offboard <alias>   (`locus binding list` shows aliases)",
+        "binding" => "locus binding list | show <alias> | add <alias> ... | rm <alias> --yes",
+        "upstream" => "locus upstream list",
+        "adapter" => "locus adapter list",
+        "doctor" => "locus doctor   (--fix repairs what it can; --json for machines)",
+        _ => "",
+    };
+    if example.is_empty() {
+        return format!("run `locus {} --help` for usage", path.join(" "));
+    }
+    // "cmd   (note)": quote only the command so a note's own `...` commands
+    // are not nested inside the outer backticks.
+    let (command, note) = match example.split_once("   (") {
+        Some((command, note)) => (command, format!(" ({note}")),
+        None => (example, String::new()),
+    };
+    format!(
+        "try `{command}`{note}; `locus {} --help` has the rest",
+        path.join(" ")
+    )
+}
+
 /// Exit for a failed parse with clap's own exit code (2 for usage errors),
 /// printing JSON instead of clap's prose when the argv asked for `--json`.
 fn exit_on_parse_error<I: IntoIterator<Item = String>>(e: clap::Error, args: I) -> ! {
-    if argv_has_flag(args, "--json") {
-        if let Some(payload) = json_parse_error_payload(&e) {
+    let args: Vec<String> = args.into_iter().collect();
+    let is_error = !matches!(
+        e.kind(),
+        clap::error::ErrorKind::DisplayHelp
+            | clap::error::ErrorKind::DisplayVersion
+            | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    );
+    let hint = is_error.then(|| usage_hint(&args));
+    if argv_has_flag(&args, "--json") {
+        if let Some(payload) = json_parse_error_payload(&e, hint.as_deref()) {
             println!("{payload}");
             eprintln!("{payload}");
             std::process::exit(e.exit_code());
         }
+    }
+    if let Some(hint) = hint {
+        let _ = e.print();
+        eprintln!("  hint: {hint}");
+        std::process::exit(e.exit_code());
     }
     e.exit()
 }
@@ -1923,11 +2059,12 @@ fn agent_contract_topic(json: bool) -> Result<()> {
     );
     println!("read-only commands accept it and change nothing; exec, run, ci run, mcp,");
     println!("serve and dashboard do not take it: they fail as before the flag existed");
-    println!("(exec: exit 1, its own argument check; the others: clap usage error, exit 2).");
+    println!("(exec, run and ci run: exit 1 when placed where the child command begins;");
+    println!("other placements and mcp/serve/dashboard: clap usage error, exit 2).");
     println!();
     println!("Non-interactive: prompts only when stdin is a terminal, --json is off,");
     println!(
-        "and {} is unset. Otherwise missing input fails closed.",
+        "and {} is unset, empty or 0. Otherwise missing input fails closed.",
         dry_run::NON_INTERACTIVE_ENV
     );
     println!("Machine form: locus topic agent-contract --json   Docs: docs/agent-contract.md");
@@ -1968,14 +2105,15 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
         ),
         (
             "serve",
-            "HTTP server for the local identity dashboard + JSON API.\n\
-             Binds 127.0.0.1 only. Blocks until Ctrl-C.\n\n\
+            "HTTP server for the local identity dashboard + JSON API, or a grant-scoped\n\
+             swarm MCP broker (`--swarm`). Binds 127.0.0.1 only. Blocks until Ctrl-C.\n\n\
              Commands:\n\
                locus serve [--port 8750] [--token …] [--open]\n\
+               locus serve --swarm <graph.json> [--port 8750] [--mcp-bin PATH]\n\
                locus dashboard   # serve + open browser (use --no-open to skip)\n\n\
              Health probe:\n\
                curl -s http://127.0.0.1:8750/api/health\n\n\
-             See also: locus topic dashboard",
+             See also: locus topic dashboard · docs/swarm-broker.md",
         ),
         (
             "goal",
@@ -2017,7 +2155,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
             "agent",
             "AI-native setup + hub readiness.\n\n\
              Commands:\n\
-               locus agent setup --apply|--dry-run [--client all|claude|cursor|codex|grok|gemini]\n\
+               locus agent setup --apply|--dry-run [--client all|claude|cursor|codex|grok|gemini|generic]\n\
                locus agent setup --apply --client claude --claude-scope user  # via claude CLI\n\
                locus agent report --json       # hub gate (exit ready=0 protected=1 unsafe=2)\n\
                locus agent doctor              # human-readable ladder\n\n\
@@ -2025,19 +2163,25 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
                resources: locus://session · locus://doctor · locus://bindings\n\
                prompt:    locus_context\n\
                tools:     locus_whoami first; descriptions tagged [locus:<alias|unpinned>]\n\n\
-             REQUIRED_SERVERS = locus + phantom (integrations/ashlr-hub/).",
+             REQUIRED_SERVERS = locus + phantom (integrations/phantom/).",
         ),
         (
             "mcp",
             "locus-mcp multiplexor — tools hard-scoped to the active pin.\n\n\
              Stdio (default for Claude Code / Cursor):\n\
-               locus mcp --supervised   # pinned provider tools (needs pin + control capability)\n\
-               locus mcp                # control tools only\n\
+               locus mcp --supervised        # pinned provider tools (needs pin + control capability)\n\
+               locus mcp --route <provider>  # supervised, only selected pinned upstreams\n\
+               locus mcp                     # control tools only\n\
                locus-mcp\n\
-               locus setup --client claude|cursor|codex|grok|gemini\n\
+               locus setup --client claude|cursor|codex|grok|gemini|generic\n\
                locus agent setup --apply\n\n\
+             Multi-tenant HTTP grants:\n\
+               locus mcp mint --binding <alias> [--ttl 1h] [--label …]\n\
+               locus mcp list\n\
+               locus mcp revoke <grant_id>   # or --binding <alias> | --all\n\n\
              HTTP (CI / remote agents, loopback by default):\n\
                LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742\n\
+               LOCUS_MCP_HTTP_TOKEN=… locus-mcp --http 127.0.0.1:8742 --multi-tenant\n\
                LOCUS_MCP_HTTP=1 LOCUS_MCP_HTTP_TOKEN=… locus-mcp\n\
                GET /health · GET /mcp (capabilities) · POST /mcp (JSON-RPC)\n\n\
              Upstream recipes (per-provider MCP children):\n\
@@ -2074,7 +2218,11 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
                locus adapter trust list [--json]\n\
                locus adapter trust add --id root --ed25519-pub <b64> [--json]\n\
                locus adapter registry export [--out FILE] [--sign --key <keyfile>] [--key-id ID]\n\
-               locus adapter verify-manifest <file> [--allow-unsigned] [--json]\n\n\
+               locus adapter verify-manifest <file> [--allow-unsigned] [--json]\n\
+               locus adapter search <query> [--json]\n\
+               locus adapter install <name> [--yes] [--json]\n\
+               locus adapter uninstall <name> [--yes] [--json]\n\
+               locus adapter registry index add|list|remove\n\n\
              Catalog source: adapters/manifest.toml (embedded).\n\
              Schema:         schema/adapter-manifest.schema.json\n\
              Trust store:    $LOCUS_HOME/trust/adapter-keys.toml (mode 0600)\n\n\
@@ -2094,7 +2242,7 @@ fn cmd_topic(name: Option<&str>, json: bool) -> Result<()> {
              `verify-manifest` is fail closed: trusted signature required (unless\n\
              --allow-unsigned) AND this binary's adapter set must match exactly.\n\
              Not a plugin loader — in-tree ProviderAdapter registration is still manual.\n\
-             Docs: docs/adapter-sdk.md · docs/registry-trust.md · sibling: locus upstream (recipes)",
+             Docs: docs/adapter-sdk.md · docs/adapters.md · docs/registry-trust.md · sibling: locus upstream (recipes)",
         ),
         (
             "http",
@@ -2303,12 +2451,7 @@ fn cmd_capability(sub: CapabilityCmd, json: bool, dry_run: bool) -> Result<()> {
                 Some(existing) if existing == value.trim() => {
                     plan.note("control capability already persisted — nothing to write");
                 }
-                Some(_) => {
-                    bail!(
-                        "a different control capability is already persisted — the real run refuses \
-                         to overwrite it (export the persisted value or delete the file deliberately)"
-                    );
-                }
+                Some(_) => return Err(locus_core::capability_overwrite_refused(s.home()).into()),
                 None => {
                     plan.write_file(&file, Some("this shell's control capability, 0600".into()));
                 }
@@ -2505,6 +2648,13 @@ fn cwd() -> PathBuf {
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// `$HOME`, falling back to the Locus home when unset (ambient-credential detection root).
+fn user_home_or(locus_home: &Path) -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| locus_home.to_path_buf())
+}
+
 fn missing_control_capability_persist_error() -> anyhow::Error {
     anyhow!(
         "cannot persist control capability: {} is not set in this shell, so there is nothing to write — \
@@ -2515,21 +2665,12 @@ fn missing_control_capability_persist_error() -> anyhow::Error {
     )
 }
 
-/// Safe alias token for copy-pasteable commands (falls back to `<alias>`).
-fn safe_alias_hint(alias: &str) -> &str {
-    if locus_core::recovery::is_plain_alias(alias) {
-        alias
-    } else {
-        "<alias>"
-    }
-}
-
 /// Alias ergonomics for enter/pin: a bare BindingNotFound becomes a message
 /// listing known aliases plus a nearest-match suggestion. Never alters the
 /// fail-closed outcome — only the operator-facing text.
 fn with_alias_suggestions(s: &Store, err: locus_core::LocusError) -> anyhow::Error {
     if let locus_core::LocusError::BindingNotFound(missing) = &err {
-        let add_alias = safe_alias_hint(missing);
+        let add_alias = locus_core::recovery::alias_or_placeholder(missing);
         if let Ok(list) = s.list_bindings() {
             let aliases: Vec<String> = list.into_iter().map(|b| b.alias).collect();
             if aliases.is_empty() {
@@ -3064,7 +3205,7 @@ fn cmd_enter(
                 "tenant": session.tenant,
                 "session_id": session.session_id,
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "ttl_capped": ttl_capped,
                 "providers": providers_n,
                 "prompt": format!("[locus:{}:{}]", session.binding_alias, session.tenant),
@@ -3225,7 +3366,7 @@ fn cmd_switch(
                 "tenant": session.tenant,
                 "session_id": session.session_id,
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "ttl_capped": out.ttl_capped,
                 "providers": out.providers_n,
                 "prompt": format!("[locus:{}:{}]", session.binding_alias, session.tenant),
@@ -3375,12 +3516,7 @@ fn cmd_pin(
                     "providers": providers_n,
                 }),
             );
-            obj.insert(
-                "expires_in_secs".into(),
-                json!((session.expires_at - chrono::Utc::now())
-                    .num_seconds()
-                    .max(0)),
-            );
+            obj.insert("expires_in_secs".into(), json!(session.expires_in_secs()));
             obj.insert("ttl_capped".into(), json!(ttl_capped));
         }
         println!("{}", serde_json::to_string_pretty(&v)?);
@@ -3720,7 +3856,7 @@ fn cmd_renew(json: bool, dry_run: bool) -> Result<()> {
                 "pinned_at": session.pinned_at.to_rfc3339(),
                 "previous_expires_at": out.previous_expires_at.to_rfc3339(),
                 "expires_at": session.expires_at.to_rfc3339(),
-                "expires_in_secs": (session.expires_at - chrono::Utc::now()).num_seconds().max(0),
+                "expires_in_secs": session.expires_in_secs(),
                 "lifetime_ends_at": out.lifetime_ends_at.to_rfc3339(),
                 "capped_by": out.capped_by,
             })
@@ -3811,12 +3947,15 @@ fn cmd_leave_force(no_verifier: bool, json: bool) -> Result<()> {
 /// Graph passphrase: `LOCUS_GRAPH_PASSPHRASE`, else a prompt only when interactive.
 /// Never prompts when stdin is not a terminal, under `--json`, or with
 /// `LOCUS_NON_INTERACTIVE` set.
-fn graph_passphrase(json: bool) -> Result<impl std::ops::Deref<Target = String>> {
+///
+/// `verb` is the command line the fix names, so an import failure never tells
+/// the operator to run an export.
+fn graph_passphrase(json: bool, verb: &str) -> Result<impl std::ops::Deref<Target = String>> {
     let in_env = env::var_os(locus_core::GRAPH_PASSPHRASE_ENV).is_some_and(|v| !v.is_empty());
     if !in_env && !dry_run::interactive(json) {
         bail!(
             "cannot encrypt or decrypt binding graph: {} is not set and prompting is disabled (non-interactive) — \
-             run interactively in a terminal, or set it before running: `{}=\"<passphrase>\" locus graph export --out <file>`",
+             run interactively in a terminal, or set it before running: `{}=\"<passphrase>\" locus {verb}`",
             locus_core::GRAPH_PASSPHRASE_ENV,
             locus_core::GRAPH_PASSPHRASE_ENV
         );
@@ -3886,7 +4025,7 @@ fn cmd_graph(sub: GraphCmd, json: bool, dry_run: bool) -> Result<()> {
             Ok(())
         }
         GraphCmd::Export { bindings, out } => {
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph export --out <file>")?;
             let out_path = out.unwrap_or_else(|| PathBuf::from(default_export_filename()));
             let aliases = bindings.as_deref();
             let result = s
@@ -3920,7 +4059,7 @@ fn cmd_graph(sub: GraphCmd, json: bool, dry_run: bool) -> Result<()> {
             Ok(())
         }
         GraphCmd::Import { path, force } => {
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph import <file>")?;
             let result = s
                 .graph_import(&path, passphrase.as_str(), force)
                 .context("graph import")?;
@@ -4359,7 +4498,7 @@ fn pin_check_failed_message(issues: &[String]) -> String {
 }
 
 fn session_frozen_message(alias: &str, issues: &[String]) -> String {
-    let safe = safe_alias_hint(alias);
+    let safe = locus_core::recovery::alias_or_placeholder(alias);
     format!(
         "session_frozen: binding drifted under the active pin ({}); nothing was run — \
          review the binding with `locus binding show {safe}`, then re-pin with `locus enter {safe}`",
@@ -4376,11 +4515,11 @@ fn delegated_resolve_refused(command: &str) -> anyhow::Error {
 
 /// A delegated session is bound to one binding and cannot select another.
 fn delegated_binding_refused(command: &str, requested: &str, bound: &str) -> anyhow::Error {
-    let bound = safe_alias_hint(bound);
+    let bound = locus_core::recovery::alias_or_placeholder(bound);
     anyhow!(
         "locus {command} cannot select binding `{}`: this delegated session (child or explicit `LOCUS_SESSION_ID`) is bound to `{bound}` and cannot switch bindings — \
          re-run with `locus {command} -b {bound} -- <command>`, or run from an operator shell after `unset LOCUS_SESSION_ID`",
-        safe_alias_hint(requested)
+        locus_core::recovery::alias_or_placeholder(requested)
     )
 }
 
@@ -4393,7 +4532,7 @@ fn delegated_flag_refused(command: &str, flag: &str) -> anyhow::Error {
 }
 
 fn strict_creds_refused(alias: &str, cred_lines: &[String]) -> anyhow::Error {
-    let safe = safe_alias_hint(alias);
+    let safe = locus_core::recovery::alias_or_placeholder(alias);
     anyhow!(
         "credential resolve failed (--strict-creds): {} — child did not start; \
          export the referenced `env:VAR` credential(s) (inspect with `locus binding show {safe}` and `locus doctor`), \
@@ -4514,6 +4653,9 @@ fn cmd_exec(
                 if let Some(want) = expect {
                     check_expected_alias(&s, None, want)?;
                 }
+                // The store's "no active pin" text already names
+                // `locus enter <alias>`; a context prefix would repeat it.
+                return Err(wedged_session_recovery(anyhow::Error::new(e)));
             } else if !exact_session_selected() {
                 return Err(e).context("verify selected session authority");
             }
@@ -5268,19 +5410,14 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
     if env::var_os("LOCUS_MCP_UPSTREAM_CHILD").is_some()
         || env::var_os("LOCUS_WORKER_PROVIDER").is_some()
     {
-        bail!("refusing recursive multiplexor launch from an upstream worker");
+        bail!("refusing recursive multiplexor launch from an upstream worker: a provider child cannot start `locus mcp`; remove `locus-mcp`/`locus mcp` from that binding's adapter command and start the multiplexor once from your MCP client config");
     }
-    let explicit = mcp_bin.is_some();
-    let (bin, bare) = resolve_mcp_bin_with_fallback(mcp_bin);
-    if explicit {
-        validate_explicit_mcp_bin(&bin)?;
-    } else if bare && locus_core::find_on_path(&bin).is_none() {
-        bail!(
-            "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
-             install both binaries with `cargo install --locked --path crates/locus-cli` \
-             (or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`"
-        );
-    }
+    let bin = resolve_launchable_mcp_bin(
+        mcp_bin,
+        "locus-mcp not found next to `locus` or on PATH: the MCP server cannot start — \
+         install both binaries with `cargo install --locked --path crates/locus-cli` \
+         (or `npm install -g @ashlrai/locus-mcp`), or pass `--mcp-bin /path/to/locus-mcp`",
+    )?;
 
     let mut child = Command::new(&bin);
     for provider in routes {
@@ -5634,7 +5771,7 @@ fn cmd_mcp_revoke(grant_id: Option<String>, binding: Option<String>, all: bool) 
                 );
             }
             None => println!(
-                "{} unknown grant `{id}` (already revoked?)",
+                "{} unknown grant `{id}` (already revoked?); `locus mcp list` shows the live grant ids",
                 "warn".yellow()
             ),
         }
@@ -5710,7 +5847,7 @@ fn community_search_in(
     if !warnings.is_empty() {
         bail!("community index fetch failed, so nothing was selected (partial results are never used); check network access and the configured URLs with `locus adapter registry index list`");
     }
-    Ok(hits.into_iter().map(|hit| hit.entry).collect())
+    Ok(hits)
 }
 
 fn cmd_adapter_index(sub: AdapterIndexCmd, json: bool) -> Result<()> {
@@ -5729,7 +5866,9 @@ fn cmd_adapter_index(sub: AdapterIndexCmd, json: bool) -> Result<()> {
                 .iter()
                 .any(|source| source.name == name || source.url == url)
             {
-                bail!("index name or URL is already registered");
+                bail!(
+                    "index name or URL is already registered; see `locus adapter registry index list`, or replace it with `locus adapter registry index remove <name>` then add it again"
+                );
             }
             sources.push(locus_core::marketplace::IndexSource { name, url });
             locus_core::marketplace::save_index_sources(s.home(), &sources)?;
@@ -5768,9 +5907,7 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
         require_local_control_boundary("locus onboard reset")?;
         locus_core::OnboardPlan::reset(s.home())?;
     }
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| s.home().to_path_buf());
+    let home = user_home_or(s.home());
     let candidates = locus_core::detect_ambient_candidates(&home, &cwd());
     for candidate in &candidates {
         if json {
@@ -5786,12 +5923,18 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
         }
     }
     if detect_only {
+        if candidates.is_empty() && !json {
+            println!("no ambient identity detected (checked gh, AWS profiles, provider env vars, ~/.ashlr/config.json, .mcp.json); add bindings with `locus onboard` or `locus binding add`");
+        }
         return Ok(());
     }
     require_local_control_boundary("locus onboard")?;
     let mut plan = locus_core::OnboardPlan::load(s.home())?;
     if plan.version != 1 {
-        bail!("unsupported onboard plan schema");
+        bail!(
+            "unsupported onboard plan schema (version {}; this locus reads version 1); discard the saved plan and start over with `locus onboard --reset`",
+            plan.version
+        );
     }
     if !yes {
         if !dry_run::interactive(json) {
@@ -5806,7 +5949,7 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
                 };
                 let answers = resolve_add_answers_interactive(&s, &args)?;
                 if !answers.credential_ref.starts_with("env:") {
-                    bail!("use supported env:VAR credentials; Phantom bridge is unavailable");
+                    bail!("`{}` is not a supported credential reference: phm: references cannot be resolved yet; supply the secret as an environment variable outside agent context and answer `env:VAR_NAME` (e.g. `env:GITHUB_TOKEN`) when asked", answers.credential_ref);
                 }
                 let draft = locus_core::PlannedBinding {
                     alias: answers.alias,
@@ -5824,14 +5967,17 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
                 };
                 println!("{}", draft.clone().into_binding()?.to_toml()?);
                 if !prompt_confirm("add this reviewed binding to the saved plan?", false)? {
-                    bail!("onboarding declined");
+                    bail!("onboarding declined; nothing was written. Start again with `locus onboard`, or add a binding directly with `locus binding add`");
                 }
                 if plan
                     .bindings
                     .iter()
                     .any(|existing| existing.alias == draft.alias)
                 {
-                    bail!("binding alias is already in the saved plan");
+                    bail!(
+                        "binding alias `{}` is already in the saved plan; choose a different alias, or discard the plan with `locus onboard --reset`",
+                        draft.alias
+                    );
                 }
                 plan.bindings.push(draft);
                 plan.save(s.home())?;
@@ -5845,17 +5991,21 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
             }
         }
         if !prompt_confirm("write all reviewed bindings?", false)? {
-            bail!("plan saved; no bindings written");
+            bail!("plan saved; no bindings written. Apply it later with `locus onboard --yes`, or discard it with `locus onboard --reset`");
         }
     }
     if plan.bindings.is_empty() {
-        bail!("saved onboard plan has no explicitly reviewed bindings");
+        bail!("the saved onboard plan has no explicitly reviewed bindings, so there is nothing to apply; build one with `locus onboard` (interactive), or add a binding directly with `locus binding add`");
     }
     for draft in &plan.bindings {
         draft.validate()?;
         validate_name_component("alias", &draft.alias)?;
         if !draft.credential_ref.starts_with("env:") {
-            bail!("saved plan contains unsupported credentials; use env:VAR");
+            bail!(
+                "saved plan binding `{}` uses credential reference `{}`, which is not supported (phm: references cannot be resolved yet); discard the plan with `locus onboard --reset` and re-enter it with an `env:VAR_NAME` reference",
+                draft.alias,
+                draft.credential_ref
+            );
         }
     }
     for draft in &plan.bindings {
@@ -5865,7 +6015,10 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
             .exists()
         {
             if s.load_binding(&binding.alias)? != binding {
-                bail!("existing binding differs from plan; refusing overwrite");
+                bail!(
+                    "binding `{}` already exists and differs from the saved plan; refusing to overwrite. Compare with `locus binding show {}`, then remove it with `locus binding rm {} --yes` or discard the plan with `locus onboard --reset`",
+                    binding.alias, binding.alias, binding.alias
+                );
             }
         } else {
             s.save_binding(&binding)?;
@@ -5957,7 +6110,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
             let hit = community_search(Some(&id))?
                 .into_iter()
                 .find(|hit| hit.id == id)
-                .ok_or_else(|| anyhow!("community adapter not found in configured indexes"))?;
+                .ok_or_else(|| anyhow!("community adapter `{id}` was not found in the configured indexes; list what is available with `locus adapter search`, or add an index with `locus adapter registry index add <HTTPS URL>`"))?;
             let keys = load_merged_trust_keys(s.home());
             if keys.is_empty() {
                 bail!("{NO_TRUST_KEYS}");
@@ -6201,7 +6354,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                 }
             }
             if !report.ok {
-                bail!("adapter registry verify failed");
+                bail!("adapter registry verify failed; fix the problems marked `×` above, then rerun `locus adapter verify`");
             }
             Ok(())
         }
@@ -6237,7 +6390,8 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
                         Ok(v) if !v.trim().is_empty() => v,
                         _ => bail!(
                             "--sign requires a signing key: pass --key <file> or set \
-                             {LOCUS_REGISTRY_SIGNING_KEY_ENV} (refusing to export without one)"
+                             {LOCUS_REGISTRY_SIGNING_KEY_ENV} (refusing to export without one) — \
+                             e.g. `locus adapter registry export --sign --key <ed25519-key-file>`"
                         ),
                     }
                 };
@@ -6376,7 +6530,7 @@ fn cmd_adapter_verify_manifest(file: &Path, allow_unsigned: bool, json: bool) ->
         }
     }
     if !report.ok {
-        bail!("release manifest verify failed");
+        bail!("release manifest verify failed; fix the problems marked `×` above, then rerun the same `locus adapter verify-manifest` command (see `locus adapter verify-manifest --help`)");
     }
     Ok(())
 }
@@ -6441,6 +6595,9 @@ fn cmd_adapter_trust(sub: AdapterTrustCmd, json: bool) -> Result<()> {
             Ok(())
         }
         AdapterTrustCmd::Add { id, ed25519_pub } => {
+            // The trust store decides which adapter signatures `--require-signed`
+            // accepts, so an agent must not be able to widen it.
+            require_local_control_boundary("locus adapter trust add")?;
             let result = add_ed25519_trust_key(home, &id, &ed25519_pub)
                 .with_context(|| format!("add trust key `{id}`"))?;
             if json {
@@ -6537,6 +6694,12 @@ fn cmd_upstream(sub: UpstreamCmd, json: bool) -> Result<()> {
             Ok(())
         }
         UpstreamCmd::Suggest { provider } => {
+            if provider.trim().is_empty() {
+                anyhow::bail!(
+                    "provider must be non-empty (e.g. `locus upstream suggest github`; \
+                     `locus upstream list` shows every recipe)"
+                );
+            }
             let recipes = suggest_for_provider(&provider)
                 .with_context(|| format!("suggest recipes for `{provider}`"))?;
             if json {
@@ -7009,7 +7172,7 @@ fn resolve_add_answers(args: &BindingAddArgs) -> Result<AddAnswers> {
     let credential_ref = args.credential_ref.clone().expect("presence checked");
     validate_credential_ref_input(&credential_ref)?;
     if let Some(ref v) = args.default_ttl {
-        parse_pin_ttl(v).map_err(|e| anyhow!("invalid --default-ttl: {e}"))?;
+        parse_default_ttl(v)?;
     }
     Ok(AddAnswers {
         alias,
@@ -7155,7 +7318,7 @@ fn resolve_add_answers_interactive(s: &Store, args: &BindingAddArgs) -> Result<A
 
     let default_ttl = match &args.default_ttl {
         Some(v) => {
-            parse_pin_ttl(v).map_err(|e| anyhow!("invalid --default-ttl: {e}"))?;
+            parse_default_ttl(v)?;
             Some(v.clone())
         }
         None => loop {
@@ -7292,7 +7455,12 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             .as_deref()
             .is_some_and(|provider| provider != manifest.entry.id)
         {
-            bail!("--provider differs from the installed community adapter");
+            bail!(
+                "--provider `{}` differs from the installed community adapter `{}`; drop `--provider` (it is implied by `--from-adapter`), or pass `--from-adapter {}`'s own id",
+                args.provider.as_deref().unwrap_or_default(),
+                manifest.entry.id,
+                manifest.entry.id
+            );
         }
         args.provider = Some(manifest.entry.id.clone());
         Some(manifest)
@@ -7321,16 +7489,18 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
     let mut b = binding_from_answers(&answers);
     if let Some(manifest) = community {
         if !answers.credential_ref.starts_with("env:") {
-            bail!("community onboarding requires supported env:VAR credentials; phm: bridge unavailable");
+            bail!(
+                "`--from-adapter` needs an `env:VAR_NAME` credential reference (phm: references cannot be resolved yet); pass `--credential-ref env:VAR_NAME` with the variable exported outside agent context"
+            );
         }
         let provider = b
             .providers
             .first_mut()
-            .ok_or_else(|| anyhow!("binding lacks provider"))?;
+            .ok_or_else(|| anyhow!("binding has no provider to attach the adapter to; re-run with `--provider <name>` or inspect it with `locus binding show <alias>`"))?;
         for selector in &args.scope {
-            let (key, value) = selector
-                .split_once('=')
-                .ok_or_else(|| anyhow!("--scope requires KEY=VALUE"))?;
+            let (key, value) = selector.split_once('=').ok_or_else(|| {
+                anyhow!("--scope needs the form KEY=VALUE (e.g. `--scope workspace=acme`)")
+            })?;
             if !manifest
                 .entry
                 .frozen_selectors
@@ -7349,7 +7519,14 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
                 ]
                 .contains(&key)
             {
-                bail!("--scope must name a custom signed frozen selector; use dedicated flags for built-in selectors");
+                bail!(
+                    "--scope requires a custom frozen selector signed by this adapter (signed: {}); built-in selectors use their dedicated flags (see `locus binding add --help`)",
+                    if manifest.entry.frozen_selectors.is_empty() {
+                        "none".to_string()
+                    } else {
+                        manifest.entry.frozen_selectors.join(", ")
+                    }
+                );
             }
             if value.is_empty()
                 || provider
@@ -7358,7 +7535,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
                     .insert(key.to_owned(), serde_json::from_value(json!(value))?)
                     .is_some()
             {
-                bail!("empty or duplicate custom frozen selector");
+                bail!("--scope `{key}` has an empty value or was given twice; pass each custom selector once as `--scope {key}=<non-empty value>`");
             }
         }
         *provider = provider.clone().with_community_adapter(manifest)?;
@@ -7450,7 +7627,10 @@ fn prompt_value(
 ) -> Result<String> {
     use std::io::Write;
     if !dry_run::interactive(JSON_ERRORS.load(std::sync::atomic::Ordering::Relaxed)) {
-        bail!("missing {label} — pass {flag_hint} (not an interactive terminal)");
+        bail!(
+            "missing {label} — pass {flag_hint} (not an interactive terminal; \
+             run `locus binding add` in a terminal or see `locus binding add --help`)"
+        );
     }
     loop {
         match default {
@@ -7460,7 +7640,10 @@ fn prompt_value(
         io::stdout().flush()?;
         let mut line = String::new();
         if io::stdin().read_line(&mut line)? == 0 {
-            bail!("missing {label} — input closed (pass {flag_hint})");
+            bail!(
+                "missing {label} — input closed before a value was given; \
+                 pass {flag_hint} (see `locus binding add --help`)"
+            );
         }
         let trimmed = line.trim();
         let v = if trimmed.is_empty() {
@@ -7538,6 +7721,12 @@ fn unknown_provider_warning(provider: &str) -> Option<String> {
 /// input: min 1m, max 24h.
 fn parse_pin_ttl(raw: &str) -> Result<chrono::Duration> {
     parse_bounded_ttl(raw, chrono::Duration::minutes(1), "1m")
+}
+
+/// `--default-ttl` on `binding add`: the pin bounds, with the error naming the
+/// flag the user actually typed (not `--ttl`).
+fn parse_default_ttl(raw: &str) -> Result<chrono::Duration> {
+    parse_pin_ttl(raw).map_err(|e| anyhow!("{}", e.to_string().replace("--ttl", "--default-ttl")))
 }
 
 /// `--ttl` for minted CI sessions, MCP grants and approval grants
@@ -7679,7 +7868,7 @@ fn cmd_workspace(
     println!("{} wrote {}", "ok".green().bold(), written.path.display());
     for alias in &missing {
         eprintln!(
-            "{} binding '{alias}' does not exist yet; `locus enter {alias}` will fail until you add it: locus binding add {alias} --provider <provider> --account <label> --credential-ref phm:NAME",
+            "{} binding '{alias}' does not exist yet; `locus enter {alias}` will fail until you add it: locus binding add {alias} --tenant <tenant> --provider github --account <account> --credential-ref env:VAR",
             "warning:".yellow().bold(),
         );
     }
@@ -7717,7 +7906,7 @@ fn plan_workspace_file(
     // as absent through `exists()`, and writing through it created the link's
     // target outside the project.
     if locus_core::path_entry_exists(&path) && !force {
-        let safe_default = safe_alias_hint(&default);
+        let safe_default = locus_core::recovery::alias_or_placeholder(&default);
         bail!(
             "refusing to overwrite existing workspace policy at {}: nothing was written — \
              edit {} directly or re-run `locus workspace --default {safe_default} --force`",
@@ -8160,7 +8349,7 @@ fn cmd_verify_session(json: bool) -> Result<()> {
     let mut pack = verify_session(&s, &cwd, external)?;
     // Same finding pack as `locus doctor` / `locus watch`: hub consumers treat
     // `verify session --json` and `watch --once --json` as interchangeable
-    // heartbeat probes (integrations/ashlr-hub/locus.ts), so both must agree
+    // heartbeat probes (integrations/phantom/locus.ts), so both must agree
     // on session_ok for identical operator-shell state.
     let cap_status = locus_core::control_capability_status(s.home());
     attach_control_capability_findings(s.home(), &cap_status, &mut pack);
@@ -8518,17 +8707,18 @@ fn gather_doctor_external_with_phantom_status(
 ) -> Result<DoctorExternal> {
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
-    let unresolved_phm = if s.list_bindings().is_ok() {
-        let mut unresolved = locus_core::collect_unresolved_phm_refs(s, phantom)?;
-        // `phantom list` only proves the locator exists; probe the real
-        // resolve path so a refused/failed reveal is not reported as ok.
-        let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
-        unresolved.extend(extra);
-        unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
-        unresolved
-    } else {
-        Vec::new()
-    };
+    // The scan fails only when the binding store cannot be listed.
+    let unresolved_phm =
+        if let Ok(mut unresolved) = locus_core::collect_unresolved_phm_refs(s, phantom) {
+            // `phantom list` only proves the locator exists; probe the real
+            // resolve path so a refused/failed reveal is not reported as ok.
+            let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
+            unresolved.extend(extra);
+            unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
+            unresolved
+        } else {
+            Vec::new()
+        };
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
@@ -9031,12 +9221,16 @@ fn cmd_agent_setup(
 fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()> {
     use toml_edit::{value, DocumentMut, Item, Table};
 
+    let codex_fix = format!(
+        "Fix the file or move it aside, then re-run `locus setup --client {client}` \
+         (or `locus setup --client {client} --print` to inspect the snippet without writing)."
+    );
     let mut doc: DocumentMut = if path.exists() {
         let raw = std::fs::read_to_string(path)?;
         raw.parse().map_err(|e| {
             anyhow::anyhow!(
                 "refusing to modify {}: not valid TOML ({e}).\n  \
-                 Fix the file or move it aside, then re-run.\n  \
+                 {codex_fix}\n  \
                  Locus never overwrites a config it cannot parse — other MCP servers \
                  registered there would be lost.",
                 path.display()
@@ -9051,8 +9245,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
         .or_insert(Item::Table(Table::new()));
     let servers = servers.as_table_like_mut().ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to modify {}: `mcp_servers` is not a table.\n  \
-             Fix the file or move it aside, then re-run.",
+            "refusing to modify {}: `mcp_servers` is not a table.\n  {codex_fix}",
             path.display()
         )
     })?;
@@ -9064,8 +9257,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     }
     let locus = locus.as_table_like_mut().ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to modify {}: `mcp_servers.locus` is not a table.\n  \
-             Fix the file or move it aside, then re-run.",
+            "refusing to modify {}: `mcp_servers.locus` is not a table.\n  {codex_fix}",
             path.display()
         )
     })?;
@@ -9073,8 +9265,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     let env = locus.entry("env").or_insert(Item::Table(Table::new()));
     let env = env.as_table_like_mut().ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to modify {}: `mcp_servers.locus.env` is not a table.\n  \
-             Fix the file or move it aside, then re-run.",
+            "refusing to modify {}: `mcp_servers.locus.env` is not a table.\n  {codex_fix}",
             path.display()
         )
     })?;
@@ -9337,11 +9528,20 @@ fn cmd_watch(interval: &str, once: bool, require_ok: bool, json: bool) -> Result
         // Exit after one tick (`--once`) or fail-closed on first bad tick (`--require-ok`).
         if once || (require_ok && !hb.session_ok) {
             if watch_should_fail(hb.session_ok, pin_expected, require_ok) {
+                let fix = pack
+                    .safe_next
+                    .command
+                    .as_deref()
+                    .map(|cmd| format!("run `{cmd}` (or inspect with `locus doctor`)"))
+                    .unwrap_or_else(|| {
+                        "inspect with `locus doctor`, then re-pin with `locus enter <alias>`".into()
+                    });
                 bail!(
-                    "watch session_ok=false (doctor={} safe_next={} pinned={})",
+                    "watch session_ok=false (doctor={} safe_next={} pinned={}): {} — {fix}",
                     hb.doctor_verdict,
                     hb.safe_next,
-                    hb.pinned
+                    hb.pinned,
+                    pack.safe_next.message
                 );
             }
             return Ok(());
@@ -9808,6 +10008,23 @@ fn resolve_mcp_bin_with_fallback(mcp_bin: Option<String>) -> (String, bool) {
     ("locus-mcp".into(), true)
 }
 
+/// Resolve the locus-mcp launch command and fail closed when it cannot start:
+/// an explicit `--mcp-bin` must exist (or be a bare name on PATH); an
+/// auto-resolved bare `locus-mcp` must be on PATH, else `not_found` is the error.
+pub(crate) fn resolve_launchable_mcp_bin(
+    mcp_bin: Option<String>,
+    not_found: &str,
+) -> Result<String> {
+    let explicit = mcp_bin.is_some();
+    let (bin, bare) = resolve_mcp_bin_with_fallback(mcp_bin);
+    if explicit {
+        validate_explicit_mcp_bin(&bin)?;
+    } else if bare && locus_core::find_on_path(&bin).is_none() {
+        bail!("{not_found}");
+    }
+    Ok(bin)
+}
+
 /// Fail closed on an explicit `--mcp-bin` that cannot launch: the path must
 /// exist, or a bare command name must be findable on PATH.
 fn validate_explicit_mcp_bin(bin: &str) -> Result<()> {
@@ -10078,8 +10295,7 @@ fn events_filter_hint(
 
 fn cmd_events(last: usize, op: Option<String>, binding: Option<String>, json: bool) -> Result<()> {
     let s = store()?;
-    let all = s.read_audit_events()?;
-    let events = filter_audit_events(&all, last, op.as_deref(), binding.as_deref());
+    let events = s.tail_audit_events(last, op.as_deref(), binding.as_deref())?;
 
     if json {
         println!("{}", serde_json::to_string_pretty(&events)?);
@@ -10107,6 +10323,8 @@ fn cmd_events(last: usize, op: Option<String>, binding: Option<String>, json: bo
         // A filter that matches nothing is usually a typo (`--op pinn`,
         // `--binding acmee`): name what the log does hold so the next query
         // can be right without reading the raw file.
+        // Only this empty-result path needs the whole log.
+        let all = s.read_audit_events()?;
         if let Some(hint) = events_filter_hint(&all, op.as_deref(), binding.as_deref()) {
             println!("   {hint}");
         }
@@ -10740,7 +10958,10 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
             let deadline = Instant::now()
                 .checked_add(StdDuration::from_secs(timeout))
                 .ok_or_else(|| {
-                    anyhow!("--timeout {timeout}s is too large (use e.g. 90s, 2m, 1h)")
+                    anyhow!(
+                        "--timeout {timeout}s is too large for the system clock — \
+                         use a shorter duration, e.g. `locus approve wait {id} --timeout 5m`"
+                    )
                 })?;
             let interval = StdDuration::from_millis(interval_ms.max(50));
             loop {
@@ -10751,9 +10972,11 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                     ApprovalStatus::Approved => {
                         if !rec.is_valid_grant() {
                             bail!(
-                                "approval {} is not authoritative: {}",
-                                rec.id,
-                                locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER
+                                "approval {id} is marked approved but is not a usable grant ({}): this release \
+                                 records local advisory grants only and cannot verify an approval it did not record — \
+                                 inspect it with `locus approve status {id}`, or re-run the tool call to open a new request",
+                                locus_core::EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
+                                id = rec.id
                             );
                         }
                         if json {
@@ -10886,10 +11109,14 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
             "ok" | "1" | "true" | "yes" | "confirm" => return Ok(()),
             "cancel" | "deny" | "0" | "false" | "no" | "abort" => {
                 bail!(
-                    "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed)"
+                    "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed); \
+                     re-run `locus approve grant {id} --touchid` to confirm or omit `--touchid`"
                 );
             }
-            other => bail!("invalid LOCUS_TOUCHID_MOCK={other:?} (use ok or cancel)"),
+            other => bail!(
+                "invalid LOCUS_TOUCHID_MOCK={other:?}: expected `ok` or `cancel` — \
+                 unset it with `unset LOCUS_TOUCHID_MOCK` or set `LOCUS_TOUCHID_MOCK=ok`"
+            ),
         }
     }
 
@@ -10899,7 +11126,8 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
         let osascript = Path::new("/usr/bin/osascript");
         if !osascript.is_file() {
             bail!(
-                "--touchid requires /usr/bin/osascript (not found) — grant aborted (fail closed)"
+                "--touchid requires /usr/bin/osascript (not found) — grant aborted (fail closed); \
+                 re-run `locus approve grant {id}` without `--touchid`"
             );
         }
         // Blocking dialog — not real biometrics; user must click Confirm.
@@ -10919,7 +11147,8 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
             .with_context(|| "failed to run osascript for --touchid confirm")?;
         if !status.success() {
             bail!(
-                "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed)"
+                "Touch ID / confirm cancelled — grant of {id} as {principal} aborted (fail closed); \
+                 re-run `locus approve grant {id} --touchid` to confirm or omit `--touchid`"
             );
         }
         Ok(())
@@ -10927,9 +11156,10 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
 
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (principal, id, tool, binding);
+        let _ = (principal, tool, binding);
         bail!(
-            "--touchid is only supported on macOS (or set LOCUS_TOUCHID_MOCK=ok|cancel for tests)"
+            "--touchid is only supported on macOS (or set LOCUS_TOUCHID_MOCK=ok|cancel for tests) — \
+             re-run `locus approve grant {id}` without `--touchid`"
         );
     }
 }
@@ -10941,12 +11171,14 @@ fn confirm_grant_touchid(principal: &str, id: &str, tool: &str, binding: &str) -
 /// remediation hint — replacing it would silently destroy every other
 /// registered MCP server.
 fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value) -> Result<()> {
+    const JSON_SETUP_RETRY: &str =
+        "then re-run `locus setup --client <client>` (or add `--print` to inspect the snippet without writing).";
     let mut root: serde_json::Value = if path.exists() {
         let raw = std::fs::read_to_string(path)?;
         serde_json::from_str(&raw).map_err(|e| {
             anyhow::anyhow!(
                 "refusing to modify {}: not valid JSON ({e}).\n  \
-                 Fix the file (check it with `jq . {}`) or move it aside, then re-run.\n  \
+                 Fix the file (check it with `jq . {}`) or move it aside, {JSON_SETUP_RETRY}\n  \
                  Locus never overwrites a config it cannot parse — other MCP servers \
                  registered there would be lost.",
                 path.display(),
@@ -10959,7 +11191,7 @@ fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value
     if !root.is_object() {
         bail!(
             "refusing to modify {}: JSON root is not an object.\n  \
-             Expected {{ \"mcpServers\": {{ ... }} }}. Fix the file or move it aside, then re-run.",
+             Expected {{ \"mcpServers\": {{ ... }} }}. Fix the file or move it aside, {JSON_SETUP_RETRY}",
             path.display()
         );
     }
@@ -10971,7 +11203,7 @@ fn merge_mcp_json(path: &std::path::Path, name: &str, server: &serde_json::Value
     if !servers.is_object() {
         bail!(
             "refusing to modify {}: \"mcpServers\" is not an object.\n  \
-             Fix the file or move it aside, then re-run.",
+             Fix the file or move it aside, {JSON_SETUP_RETRY}",
             path.display()
         );
     }
@@ -12906,9 +13138,48 @@ mod json_parse_error_tests {
     }
 
     #[test]
+    fn raw_io_toml_json_errors_gain_an_actionable_hint() {
+        use locus_core::LocusError;
+        let missing: anyhow::Error = LocusError::from(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "No such file or directory (os error 2)",
+        ))
+        .into();
+        let text = super::format_human_error(&missing, false);
+        assert!(text.starts_with("io: No such file"), "{text}");
+        assert!(text.contains("`locus doctor`"), "{text}");
+        let denied: anyhow::Error = LocusError::from(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Permission denied (os error 13)",
+        ))
+        .into();
+        assert!(super::format_human_error(&denied, false).contains("$LOCUS_HOME"));
+        let toml: anyhow::Error =
+            LocusError::from(toml::from_str::<toml::Value>("[").unwrap_err()).into();
+        assert!(super::format_human_error(&toml, false).contains("locus binding show"));
+        let json: anyhow::Error =
+            LocusError::from(serde_json::from_str::<u8>("x").unwrap_err()).into();
+        assert!(super::format_human_error(&json, false).contains("`locus doctor`"));
+        // JSON mode carries the same hint; --debug keeps the raw chain only.
+        let v = super::json_error_payload(&missing, crate::exit::ExitCode::Failure, false);
+        assert!(v["error"].as_str().unwrap().contains("`locus quickstart`"));
+        assert!(!super::format_human_error(&missing, true).contains("hint:"));
+        // Errors that already say what to do are left untouched.
+        let pinned: anyhow::Error = LocusError::NotPinned.into();
+        assert!(!super::format_human_error(&pinned, false).contains("hint:"));
+    }
+
+    #[test]
+    fn child_rss_stop_names_the_cap_knob() {
+        let text = locus_core::LocusError::ChildRssStopped.to_string();
+        assert!(text.contains("child_rss_cap_bytes"), "{text}");
+        assert!(text.contains(".locus.toml"), "{text}");
+    }
+
+    #[test]
     fn usage_errors_become_one_json_line_with_the_tip() {
         let e = super::Cli::try_parse_from(["locus", "--json", "whoami", "--jsn"]).unwrap_err();
-        let v = super::json_parse_error_payload(&e).expect("usage error");
+        let v = super::json_parse_error_payload(&e, None).expect("usage error");
         assert_eq!(v["ok"], false);
         let msg = v["error"].as_str().unwrap();
         assert!(msg.contains("unexpected argument '--jsn' found"), "{msg}");
@@ -12917,8 +13188,65 @@ mod json_parse_error_tests {
         assert_eq!(e.exit_code(), 2);
 
         let e = super::Cli::try_parse_from(["locus", "--json", "approvals"]).unwrap_err();
-        let v = super::json_parse_error_payload(&e).unwrap();
+        let v = super::json_parse_error_payload(&e, None).unwrap();
         assert!(v["error"].as_str().unwrap().contains("approve"), "{v}");
+    }
+
+    #[test]
+    fn usage_hints_name_the_command_to_type() {
+        for (argv, needle) in [
+            (&["run"][..], "locus run --binding <alias> -- <cmd>"),
+            (&["exec"], "locus exec -- <cmd>"),
+            (&["ci", "run"], "locus ci run --binding <alias>"),
+            (&["hook"], "locus hook zsh"),
+            (&["binding", "show"], "locus binding show <alias>"),
+            (&["binding", "rm", "x"], "locus binding rm <alias> --yes"),
+            (&["workspace", "init"], "locus workspace --default <alias>"),
+            (&["setup", "claude"], "locus setup --client claude"),
+            (&["agent", "setup"], "locus agent setup --dry-run"),
+            (&["approve", "nope"], "locus approve list"),
+            (&["approve", "deny"], "locus approve deny <id>"),
+            (&["renew", "--ttl", "2h"], "locus enter <alias> --ttl 2h"),
+            (&["leave", "--nope"], "locus leave"),
+            (&["serve", "--nope"], "locus serve --port 8750"),
+            (
+                &["adapter", "trust", "add", "zz"],
+                "--id <id> --ed25519-pub",
+            ),
+            (
+                &["adapter", "registry", "index", "add"],
+                "index add <https-url>",
+            ),
+            (&["mcp", "mint"], "locus mcp mint --binding <alias>"),
+            (&["graph", "import"], "locus graph import <file>"),
+            (&["graph", "export"], "locus graph export --out <file>"),
+            (&["offboard"], "locus offboard <alias>"),
+            (&["binding", "ls"], "locus binding list"),
+            (&["upstream", "show"], "locus upstream list"),
+            (&["adapter", "show"], "locus adapter list"),
+            (&["bogus"], "locus --help"),
+            (&["--json", "binding", "frobnicate"], "locus binding --help"),
+            (&["--debug", "doctor", "--nope"], "locus doctor --help"),
+        ] {
+            let hint = super::usage_hint(argv);
+            assert!(hint.contains(needle), "{argv:?}: {hint}");
+            // Every command in the hint is its own `...` span: the note
+            // after the example sits outside the quoted command.
+            assert_eq!(hint.matches('`').count() % 2, 0, "{argv:?}: {hint}");
+            assert!(!hint.contains("   ("), "{argv:?}: {hint}");
+            for (i, span) in hint.split('`').enumerate() {
+                assert!(i % 2 == 0 || !span.contains(" ("), "{argv:?}: {hint}");
+            }
+        }
+    }
+
+    #[test]
+    fn json_usage_error_carries_the_hint() {
+        let e = super::Cli::try_parse_from(["locus", "--json", "hook"]).unwrap_err();
+        let hint = super::usage_hint(&["--json", "hook"]);
+        let v = super::json_parse_error_payload(&e, Some(&hint)).unwrap();
+        let msg = v["error"].as_str().unwrap();
+        assert!(msg.contains("; hint: try `eval"), "{msg}");
     }
 
     #[test]
@@ -12938,7 +13266,10 @@ mod json_parse_error_tests {
             ["locus", "--json", "--version"],
         ] {
             let e = super::Cli::try_parse_from(argv).unwrap_err();
-            assert!(super::json_parse_error_payload(&e).is_none(), "{argv:?}");
+            assert!(
+                super::json_parse_error_payload(&e, None).is_none(),
+                "{argv:?}"
+            );
         }
     }
 }

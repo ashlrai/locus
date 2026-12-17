@@ -1083,9 +1083,9 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "toml_edit",
  "ureq",
  "url",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1095,11 +1095,9 @@ version = "0.7.2"
 dependencies = [
  "anyhow",
  "chrono",
- "hex",
  "jsonschema",
  "libc",
  "locus-core",
- "rand 0.8.7",
  "serde",
  "serde_json",
  "tempfile",

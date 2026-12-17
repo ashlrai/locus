@@ -12,7 +12,7 @@ struct Preflight {
 
 pub(crate) fn run() -> anyhow::Result<()> {
     let mut report = Preflight {
-        schema: "locus.fleet_preflight.v1",
+        schema: super::json_out::FLEET_PREFLIGHT,
         exec_ready: false,
         reason: "uninitialized",
         human_command: Some("locus init".into()),

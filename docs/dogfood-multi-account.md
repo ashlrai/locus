@@ -16,9 +16,13 @@ no cross-binding credentials.
 This path **does not** require Claude Code *and* Cursor at once. Wire **at
 least one** supported client (`claude`, `cursor`, `codex`, `grok` or `gemini`)
 so `locus agent report` can reach `ready`; the multi-account script itself is
-CLI-only. For a combined dual-IDE **matrix**
-(client found? locus registered? multi-account walked?) without printing
-secrets, use [`scripts/dogfood-dual-ide.sh`](../scripts/dogfood-dual-ide.sh).
+CLI-only. `generic` is an accepted `--client` value for other stdio clients.
+It prints the entry to paste; Locus does not know where that client stores
+config, so it cannot write or verify the entry.
+
+For a combined dual-IDE **matrix** (client found? locus registered?
+multi-account walked?) without printing secrets, use
+[`scripts/dogfood-dual-ide.sh`](../scripts/dogfood-dual-ide.sh).
 
 ---
 
@@ -30,7 +34,7 @@ secrets, use [`scripts/dogfood-dual-ide.sh`](../scripts/dogfood-dual-ide.sh).
 | `jq` | Report / session JSON gates |
 | Two bindings | Distinct tenants + CredentialRefs (never reuse personal PAT on client) |
 | Resolved credentials | Use `env:` refs with values supplied outside agent context; `phm:` refs fail closed |
-| MCP registered once | `locus agent setup --apply --client claude` (or `cursor`, `codex`, `grok`, `gemini`; one is enough) |
+| MCP registered once | `locus agent setup --apply --client claude` (or `cursor`, `codex`, `grok`, `gemini`; one known client is enough; `generic` is print-only) |
 | Control capability | enter/pin/leave need `LOCUS_CONTROL_CAPABILITY`. `locus init` persists one under the Locus home; `eval "$(locus hook bash)"` exports it into the shell. The scripts mint a throwaway value only when it is unset |
 
 Safe practice home (optional):
@@ -94,9 +98,10 @@ locus binding list --json | jq -r '.[].alias'
 ## 3. Wire Claude **or** Cursor (not both required)
 
 Agent report `ready` needs locus-mcp registered for at least one supported
-client (`claude`, `cursor`, `codex`, `grok` or `gemini`). You do **not** need
-dual-IDE sessions running. The dual-IDE matrix below probes Claude and Cursor
-only.
+client (`claude`, `cursor`, `codex`, `grok` or `gemini`). `generic` is
+print-only for other stdio MCP clients, so it cannot satisfy this registration
+check by itself. You do **not** need dual-IDE sessions running. The dual-IDE
+matrix below probes Claude and Cursor only.
 
 ```bash
 # Claude Code (project or home .mcp.json)
@@ -317,7 +322,7 @@ M3: multi-account playbook + dual-IDE **matrix script** (no secrets) landed;
 
 - [ ] `personal` + client bindings on disk (CredentialRefs only)  
 - [ ] Environment-backed credentials are supplied; doctor SAFE under each pin
-- [ ] One client wired (`locus agent setup --apply --client claude|cursor|codex|grok|gemini`)  
+- [ ] One known client wired (`locus agent setup --apply --client claude|cursor|codex|grok|gemini`; `generic` is print-only)
 - [ ] Manual or `scripts/dogfood-multi-account.sh` walk: personal ready → leave → client ready → leave  
 - [ ] Optional matrix: `scripts/dogfood-dual-ide.sh` (found / locus_reg / multi_account)  
 - [ ] Optional hard CI: `LOCUS_DOGFOOD_REQUIRE_MULTI=1` / `LOCUS_DOGFOOD_REQUIRE_DUAL=1`  

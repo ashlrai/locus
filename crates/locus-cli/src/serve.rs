@@ -1,7 +1,7 @@
 //! Local identity dashboard HTTP server (`locus serve` / `locus dashboard`).
 //!
 //! - Binds **127.0.0.1 only**
-//! - Never resolves or returns secret values (CredentialRefs / digests only)
+//! - Never resolves or returns secret values (metadata / digests only)
 //! - Optional `LOCUS_DASHBOARD_TOKEN` / `--token` bearer gate
 
 use anyhow::{bail, Context, Result};
@@ -13,8 +13,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use locus_core::{
-    build_doctor_report, external_approval_authority_enabled, filter_audit_events, find_workspace,
-    parse_ttl, phantom_on_path, DoctorExternal, Store, VERSION,
+    build_doctor_report, external_approval_authority_enabled, find_workspace, parse_ttl,
+    phantom_on_path, DoctorExternal, Store, VERSION,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -38,10 +38,40 @@ struct AppState {
     home: Option<PathBuf>,
 }
 
+/// `--port 0` refusal shared by `locus serve` and `locus serve --swarm`:
+/// a random port would leave clients unable to find the server.
+pub(crate) fn port_zero_msg(swarm: bool) -> String {
+    let swarm = if swarm { " --swarm <graph.json>" } else { "" };
+    format!(
+        "--port 0 is not allowed: clients need a fixed port to connect; omit --port for the \
+         default ({DEFAULT_PORT}) or pick one, for example `locus serve{swarm} --port {DEFAULT_PORT}`"
+    )
+}
+
+/// Format a dashboard `TcpListener::bind` error with what happened, why, and
+/// the exact command to pick another port.
+pub(crate) fn format_bind_error(addr: SocketAddr, err: &std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::AddrInUse => format!(
+            "cannot bind dashboard on {addr}: port {} is already in use by another process — \
+             stop the existing listener or pick another port with `locus serve --port <port>`",
+            addr.port()
+        ),
+        std::io::ErrorKind::PermissionDenied => format!(
+            "cannot bind dashboard on {addr}: permission denied binding port {} — \
+             pick an unprivileged port (>= 1024), for example `locus serve --port {DEFAULT_PORT}`",
+            addr.port()
+        ),
+        _ => format!(
+            "cannot bind dashboard on {addr}: {err} — try another port with `locus serve --port <port>`"
+        ),
+    }
+}
+
 /// Run the local dashboard HTTP server (blocks until Ctrl-C / fatal error).
 pub async fn run_serve(port: u16, token: Option<String>, open_browser: bool) -> Result<()> {
     if port == 0 {
-        bail!("port must be non-zero");
+        bail!("{}", port_zero_msg(false));
     }
 
     let state = AppState {
@@ -56,7 +86,7 @@ pub async fn run_serve(port: u16, token: Option<String>, open_browser: bool) -> 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .with_context(|| format!("bind {addr}"))?;
+        .map_err(|err| anyhow::anyhow!("{}", format_bind_error(addr, &err)))?;
     let bound = listener.local_addr().unwrap_or(addr);
 
     let url = format!("http://127.0.0.1:{}", bound.port());
@@ -335,35 +365,12 @@ async fn api_whoami(
     let s = open_store(&state)?;
     let _ = s.check_drift_and_freeze();
     match s.whoami() {
-        Ok(w) => {
-            // Whoami already exposes CredentialRefs only — never resolved secrets.
-            let v = serde_json::to_value(&w).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-            })?;
-            Ok(Json(v))
-        }
-        Err(e) => {
-            // Match the typed error: the human-readable `NotPinned` message
-            // ("no active pin: no binding is pinned …") does not contain any
-            // of the spellings a substring check would look for, so it must
-            // not fall through to a 500.
-            let msg = e.to_string();
-            if matches!(e, locus_core::LocusError::NotPinned)
-                || msg.contains("not pinned")
-                || msg.contains("no active pin")
-                || msg.contains("unpinned")
-            {
-                Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({ "error": "not pinned", "pinned": false })),
-                ))
-            } else {
-                Err(store_err(e))
-            }
-        }
+        Ok(w) => serde_json::to_value(w).map(Json).map_err(store_err),
+        Err(locus_core::LocusError::NotPinned) => Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "not pinned", "pinned": false })),
+        )),
+        Err(e) => Err(store_err(e)),
     }
 }
 
@@ -416,7 +423,7 @@ async fn api_doctor(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
-    let _ = s.check_drift_and_freeze();
+    // build_doctor_report runs the drift check itself.
     let report = gather_doctor(&s).map_err(store_err)?;
     let v = serde_json::to_value(&report).map_err(|e| {
         (
@@ -444,9 +451,10 @@ async fn api_events(
     Query(q): Query<EventsQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let s = open_store(&state)?;
-    let all = s.read_audit_events().map_err(store_err)?;
     let last = q.last.clamp(1, 500);
-    let events = filter_audit_events(&all, last, q.op.as_deref(), q.binding.as_deref());
+    let events = s
+        .tail_audit_events(last, q.op.as_deref(), q.binding.as_deref())
+        .map_err(store_err)?;
     Ok(Json(json!({ "events": events, "last": last })))
 }
 
@@ -474,7 +482,7 @@ async fn api_grant(
         Some(t) if !t.trim().is_empty() => Some(parse_ttl(t).map_err(|e| {
             (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("invalid ttl: {e}") })),
+                Json(json!({ "error": e.to_string() })),
             )
         })?),
         _ => None,
@@ -634,6 +642,72 @@ mod tests {
             "run_serve formats the token into a URL"
         );
         assert!(run_serve.contains("browser_open_url(&url)"));
+    }
+
+    fn hdrs(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(
+                axum::http::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+                v.parse().unwrap(),
+            );
+        }
+        h
+    }
+
+    #[test]
+    fn token_is_accepted_via_bearer_header_or_query_and_nothing_else() {
+        let none = HeaderMap::new();
+        assert!(token_matches(
+            "t0k",
+            &hdrs(&[("authorization", "Bearer t0k")]),
+            None
+        ));
+        assert!(token_matches(
+            "t0k",
+            &hdrs(&[("authorization", "bearer  t0k ")]),
+            None
+        ));
+        assert!(token_matches(
+            "t0k",
+            &hdrs(&[("x-locus-token", "t0k")]),
+            None
+        ));
+        assert!(token_matches("t0k", &none, Some("a=1&token=t0k")));
+        // Wrong, empty, truncated, extended and look-alike credentials.
+        for bad in ["", "t0", "t0kk", "T0K"] {
+            assert!(!token_matches(
+                "t0k",
+                &hdrs(&[("authorization", &format!("Bearer {bad}"))]),
+                None
+            ));
+            assert!(!token_matches(
+                "t0k",
+                &hdrs(&[("x-locus-token", bad)]),
+                None
+            ));
+            assert!(!token_matches("t0k", &none, Some(&format!("token={bad}"))));
+        }
+        assert!(!token_matches(
+            "t0k",
+            &hdrs(&[("authorization", "Basic t0k")]),
+            None
+        ));
+        assert!(!token_matches("t0k", &none, Some("notatoken=t0k")));
+        assert!(!token_matches("t0k", &none, None));
+    }
+
+    #[test]
+    fn query_token_is_percent_decoded() {
+        let none = HeaderMap::new();
+        assert!(token_matches("a b/c", &none, Some("token=a%20b%2Fc")));
+        assert!(token_matches("a b", &none, Some("token=a+b")));
+        // Malformed escapes and invalid UTF-8 never match (and never panic).
+        assert!(!token_matches("a", &none, Some("token=%zz")));
+        assert!(!token_matches("a", &none, Some("token=%ff%fe")));
+        assert_eq!(urlencoding_decode("%41%62").unwrap(), "Ab");
+        assert_eq!(urlencoding_decode("100%").unwrap(), "100%");
+        assert_eq!(urlencoding_decode("%4").unwrap(), "%4");
     }
 
     use super::*;
@@ -1008,9 +1082,30 @@ mod tests {
         assert_eq!(v["tenant"], "acme-corp");
         assert_eq!(v["seal_ok"], true);
         assert!(v["providers"].as_array().unwrap().len() == 1);
-        // CredentialRefs may appear; resolved values never do.
+        // Whoami exposes credential presence/source metadata only; neither
+        // locator names nor resolved values may appear.
+        assert_eq!(v["providers"][0]["credential"]["source"], "phantom");
+        assert!(v["providers"][0]["credential"]["present"].is_boolean());
         let text = v.to_string();
+        assert!(
+            !text.contains("phm:") && !text.contains("GH_TOKEN_ACME"),
+            "locator leaked in /api/whoami: {text}"
+        );
         assert!(!text.contains("ghp_") && !text.contains("sk-"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn whoami_reports_invalid_session_data_even_if_the_error_contains_unpinned() {
+        let (dir, _store, state) = temp_store();
+        std::fs::write(
+            dir.path().join("sessions/active.json"),
+            r#"{"mode":"unpinned-demo"}"#,
+        )
+        .unwrap();
+
+        let (status, body) = api_json(&build_router(state), "/api/whoami").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(body.get("pinned").is_none());
     }
 
     #[tokio::test]
@@ -1219,5 +1314,26 @@ mod tests {
         assert!(super::urlencoding_decode("tok%2").is_ok());
         assert!(super::urlencoding_decode("tok%zz").is_err());
         assert!(super::urlencoding_decode("tok%ff").is_err()); // invalid UTF-8
+    }
+
+    #[test]
+    fn format_bind_error_explains_cause_and_names_port_flag() {
+        let addr: SocketAddr = format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap();
+        let in_use = super::format_bind_error(
+            addr,
+            &std::io::Error::new(std::io::ErrorKind::AddrInUse, "in use"),
+        );
+        assert!(in_use.contains("already in use"), "{in_use}");
+        assert!(in_use.contains("`locus serve --port <port>`"), "{in_use}");
+
+        let denied = super::format_bind_error(
+            "127.0.0.1:80".parse().unwrap(),
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        assert!(denied.contains("permission denied"), "{denied}");
+        assert!(
+            denied.contains(&format!("`locus serve --port {DEFAULT_PORT}`")),
+            "{denied}"
+        );
     }
 }

@@ -263,7 +263,7 @@ export function checkLocusFirm(opts: {
 | enrolled>0 + locus + firm false | **warn only** (`locus-firm`) — never blocks mutate |
 | Degraded enrollment probe | quiet `info` — pass `enrolledCount: 0`; the sketch has no separate skip branch |
 
-Hub production fleet checklist: `docs/LOCUS-FIRM-FLEET.md` on [ashlr-hub](https://github.com/ashlrai/ashlr-hub) (PR [#277](https://github.com/ashlrai/ashlr-hub/pull/277)).
+Hub production fleet checklist: `docs/LOCUS-FIRM-FLEET.md` on [phantom](https://github.com/ashlrai/phantom) (PR [#277](https://github.com/ashlrai/phantom/pull/277)).
 
 ---
 

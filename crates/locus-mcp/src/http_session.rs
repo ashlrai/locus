@@ -5,7 +5,6 @@
 //! summary. **Never** tokens, credential refs, or resolved secrets.
 
 use crate::anchor::{self, AnchorDecision, SessionAnchor};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -160,9 +159,7 @@ impl HttpSessionMap {
         }
         // Opaque 128-bit id (hex). Collision retry is extremely unlikely.
         for _ in 0..8 {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let id = hex::encode(bytes);
+            let id = locus_core::seal::random_hex(16);
             if self.sessions.contains_key(&id) || self.disk_exists(&id) {
                 continue;
             }
@@ -203,9 +200,7 @@ impl HttpSessionMap {
             return Err(HttpSessionError::Capacity);
         }
         for _ in 0..8 {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let id = hex::encode(bytes);
+            let id = locus_core::seal::random_hex(16);
             if self.sessions.contains_key(&id) || self.disk_exists(&id) {
                 continue;
             }
@@ -457,11 +452,6 @@ impl HttpSessionMap {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.sessions.len()
-    }
-
-    #[cfg(test)]
-    pub fn persist_dir(&self) -> Option<&Path> {
-        self.persist_dir.as_deref()
     }
 
     /// Test helper: insert with an explicit last_seen (for TTL).
@@ -930,7 +920,7 @@ mod tests {
     #[test]
     fn with_persist_dir_none_is_memory_only() {
         let mut map = HttpSessionMap::new(Duration::from_secs(60), 8).with_persist_dir(None);
-        assert!(map.persist_dir().is_none());
+        assert!(map.persist_dir.is_none());
         let id = map.mint().unwrap();
         map.clear_memory();
         assert!(!map.touch(&id));

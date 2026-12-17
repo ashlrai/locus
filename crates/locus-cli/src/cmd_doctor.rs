@@ -10,12 +10,8 @@ use locus_core::DoctorVerdict;
 pub(super) fn run(json: bool) -> Result<()> {
     let s = store()?;
 
-    // Continuous whoami: freeze session if binding material drifted under pin.
-    // Best-effort — a wedged session must not abort doctor itself;
-    // build_doctor_report re-runs this and classifies the wedge as a
-    // stale_session finding with the `locus leave --force` recovery.
-    let _ = s.check_drift_and_freeze();
-
+    // build_doctor_report runs the drift check (and freezes on drift) before
+    // it reads the session, and reports a wedged session as `stale_session`.
     let report = gather_doctor_report(&s)?;
 
     // Opt-in (LOCUS_PHANTOM_PREFLIGHT=1 or strict): Phantom's value-free agent
