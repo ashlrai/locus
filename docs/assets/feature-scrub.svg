@@ -11,5 +11,5 @@
   <rect x="400" y="36" width="292" height="148" rx="12" fill="#052e16" stroke="#86efac"/>
   <text x="420" y="72" fill="#86efac" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14">CHILD OF locus exec</text>
   <text x="420" y="112" fill="#f4f4f5" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18">pinned provider only</text>
-  <text x="420" y="146" fill="#a1a1aa" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16">other accounts removed</text>
+  <text x="420" y="146" fill="#a1a1aa" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16">ambient identity scrubbed</text>
 </svg>

@@ -436,14 +436,14 @@ the probe never guesses.
 
 ## Process lifecycle
 
-`locus-mcp` is session-scoped: it must not outlive the process that launched
-it. Whichever shutdown path fires first ends the server:
+Local pinned provider execution is tied to a live authority broker. On Unix,
+whichever of these process shutdown paths fires first ends the server:
 
 - **stdin EOF** (stdio transport) — the read loop ends when the pipe's last
   write end closes. This is the normal client-disconnect path.
 - **Parent death** — a watchdog records the parent pid at startup and exits
   the server when that process exits: kqueue `EVFILT_PROC`/`NOTE_EXIT` on
-  macOS (event-driven), a `getppid()` poll elsewhere (reparenting always
+  macOS (event-driven), a `getppid()` poll on other Unix hosts (reparenting always
   changes the observed ppid; unlike `PR_SET_PDEATHSIG` a poll cannot fire on
   a parent's *thread* exit while the process lives). Applies to both the
   stdio and HTTP transports.
@@ -458,6 +458,12 @@ upstream workers.
 A server that is already reparented at startup (launchd, systemd, or a
 double-forked daemon — `ppid == 1`) has no supervising process to watch, so
 the watchdog stays disarmed and daemon lifetime is unchanged.
+
+On Windows, stdio still exits on stdin EOF. The Unix parent-death watchdog
+is not available there; launchers manage process lifetime (for example with
+Windows Job Objects). The native Windows authority broker separately checks
+its supervisor's identity and refuses provider authority when the supervisor
+dies. A surviving MCP process does not preserve a dead pin's authority.
 
 ## HTTP transport (CI / remote agents)
 

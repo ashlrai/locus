@@ -84,6 +84,15 @@ The last line appears only when used: `budgets/` with a `[budget]` block in
 `locus doctor --fix --apply`, and `credential-audit.key` when the
 [credential audit](./credential-audit.md) is on.
 
+The HMAC seal is checked alongside the live local authority broker. Linux and
+macOS use a Unix-domain socket with peer process and user authentication. The
+0.8.0 source implements the Windows transport as a local named pipe whose
+DACL allows only the current user's SID, rejects remote clients, and verifies
+both peers by PID, token SID and executable identity. Supervisor identity is
+checked against the recorded process start identity; a dead or replaced
+supervisor invalidates the pin. An unavailable transport or failed identity
+probe denies authority. See [broker recovery](broker-recovery-q8.md).
+
 ## Pin path
 
 ```

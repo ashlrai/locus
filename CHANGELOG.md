@@ -19,6 +19,11 @@ Highlights: native Windows authority brokers, faster MCP requests and fleet poll
 
 ### Changed
 
+- OS CI streams Cargo stdout and stderr as commands run, retains a bounded
+  failure log, and resolves on Cargo exit even when a Windows descendant
+  keeps a pipe open ([#1346](https://github.com/ashlrai/locus/pull/1346)).
+- Git checkouts use LF line endings so the shell and documentation checks
+  behave consistently on Windows ([#1348](https://github.com/ashlrai/locus/pull/1348)).
 - `locus-mcp` serves each request about a third faster. Every request used
   to re-open the store — re-canonicalizing `LOCUS_HOME`, re-checking its
   permissions, probing nine subdirectories and re-reading `daemon.key` —
@@ -171,6 +176,14 @@ Highlights: native Windows authority brokers, faster MCP requests and fleet poll
 
 ### Fixed
 
+- Binding-target inspection refuses a path traversing a regular file on all
+  platforms, including Windows where the OS may otherwise report it as missing
+  ([#1345](https://github.com/ashlrai/locus/pull/1345)).
+- `locus approve wait` refuses oversized `--timeout` values consistently
+  across platforms, including durations beyond a signed 64-bit nanosecond
+  clock. Windows documentation and recovery tests use Git Bash, isolated
+  home directories, native path handling and lock-aware reads
+  ([#1349](https://github.com/ashlrai/locus/pull/1349)).
 - Windows: verify credential-migration binding lock handles are regular files
   with a single link and no reparse point, prevent the authority broker from
   retaining its parent's stdio pipes, fix `locus --help` stack overflow, and
