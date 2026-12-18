@@ -19,6 +19,7 @@ fn run_locus(
     cmd.args(args)
         .env("LOCUS_HOME", home)
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("NO_COLOR", "1")
         .env("SHELL", "/bin/zsh")
         .env_remove("LOCUS_CONTROL_CAPABILITY")

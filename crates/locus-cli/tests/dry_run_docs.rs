@@ -216,7 +216,7 @@ fn manual_verification_procedure_runs_from_the_checkout() {
         .next()
         .unwrap();
     let home = tempfile::tempdir().unwrap();
-    let output = Command::new("bash")
+    let output = bash_command()
         .arg("-c")
         .arg(script)
         .env("LOCUS_BIN", env!("CARGO_BIN_EXE_locus"))
@@ -258,4 +258,37 @@ fn acceptance_checklist_is_discoverable_and_cites_existing_docs() {
         assert!(checklist.contains(source), "missing citation: {source}");
         assert!(docs.join(source).is_file(), "missing source: {source}");
     }
+}
+
+/// `bash` for script-driven tests. On Windows, a bare `bash` resolves to
+/// `C:\\Windows\\System32\\bash.exe` (the WSL launcher, which has no distro on
+/// hosted runners) before Git for Windows' Bash, so prefer Git's Bash there.
+fn bash_command() -> Command {
+    #[cfg(windows)]
+    {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Some(root) = std::env::var_os(key) {
+                candidates.push(std::path::Path::new(&root).join("Git/bin/bash.exe"));
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(std::path::Path::new(&local).join("Programs/Git/bin/bash.exe"));
+        }
+        // `git.exe` lives in Git\cmd; its sibling Git\bin holds bash.exe.
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                if dir.join("git.exe").is_file() {
+                    if let Some(root) = dir.parent() {
+                        candidates.push(root.join("bin/bash.exe"));
+                        candidates.push(root.join("usr/bin/bash.exe"));
+                    }
+                }
+            }
+        }
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return Command::new(found);
+        }
+    }
+    Command::new("bash")
 }
