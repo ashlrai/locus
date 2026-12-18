@@ -18,6 +18,8 @@ mod autopin_suggest;
 mod binding_add_idempotent;
 #[path = "coverage_home_isolation.rs"]
 mod coverage_home_isolation;
+#[path = "cred_diag_contract.rs"]
+mod cred_diag_contract;
 #[path = "daily_shell_contracts.rs"]
 mod daily_shell_contracts;
 #[path = "dead_broker_hint.rs"]
@@ -38,6 +40,8 @@ mod dry_run_docs_coverage;
 mod dry_run_no_side_effects;
 #[path = "dry_run_plan_contract.rs"]
 mod dry_run_plan_contract;
+#[path = "dry_run_plan_surface.rs"]
+mod dry_run_plan_surface;
 #[path = "dry_run_review_matrix.rs"]
 mod dry_run_review_matrix;
 #[path = "dry_run_snapshot_scope.rs"]
