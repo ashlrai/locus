@@ -23,7 +23,7 @@ fn procedure_routes_profiles_outside_state_and_still_rejects_mutations() {
     // and the documented retirement barrier with the real authority broker.
     let wrapper_source = format!(
         r#"#!/usr/bin/env python3
-import os, sys
+import os, subprocess, sys
 from pathlib import Path
 profile = os.environ.get('LLVM_PROFILE_FILE', 'default.profraw')
 profile = profile.replace('%p', str(os.getpid())).replace('%m', 'fixture')
@@ -34,6 +34,10 @@ if '--dry-run' in sys.argv and (Path(os.environ['LOCUS_HOME']) / 'runtime/author
     sys.exit('fixture broker must retire before preview')
 if False and '--dry-run' in sys.argv:
     Path('unexpected-state').write_text('preview mutation')
+if os.name == 'nt':
+    # Windows has no in-place exec: os.execv spawns asynchronously and exits
+    # Python immediately, leaving locus with an already-dead parent PID.
+    sys.exit(subprocess.call([{binary:?}] + sys.argv[1:]))
 os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
 "#,
         binary = env!("CARGO_BIN_EXE_locus"),

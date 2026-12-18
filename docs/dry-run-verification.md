@@ -103,13 +103,18 @@ home = Path(sys.argv[2])
 assert p['schema'] == 'locus.plan.v1' and p['ok'] and p['dry_run']
 def _norm(value):
     # Windows targets may differ from pathlib's spelling by separator,
-    # the verbatim prefix, or the 8.3 short name (RUNNER~1).
+    # case, the verbatim prefix, or the 8.3 short name (RUNNER~1).
     import os
     text = str(value)
     if os.name == 'nt':
-        if text.startswith('\\\\?\\'):
-            text = text[4:]
-        text = os.path.realpath(text).replace('\\\\', '/')
+        prefix = os.sep * 2 + '?' + os.sep
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+        if os.path.isabs(text):
+            text = os.path.realpath(text)
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+            text = os.path.normcase(text).replace(os.sep, '/')
     return text
 changes = {(c['action'], _norm(c['target'])) for c in p['changes']}
 assert ('create', _norm(home)) in changes
@@ -165,13 +170,18 @@ scenario, root = sys.argv[2], Path(sys.argv[3])
 assert p['schema'] == 'locus.plan.v1' and p['ok'] and p['dry_run']
 def _norm(value):
     # Windows targets may differ from pathlib's spelling by separator,
-    # the verbatim prefix, or the 8.3 short name (RUNNER~1).
+    # case, the verbatim prefix, or the 8.3 short name (RUNNER~1).
     import os
     text = str(value)
     if os.name == 'nt':
-        if text.startswith('\\\\?\\'):
-            text = text[4:]
-        text = os.path.realpath(text).replace('\\\\', '/')
+        prefix = os.sep * 2 + '?' + os.sep
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+        if os.path.isabs(text):
+            text = os.path.realpath(text)
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+            text = os.path.normcase(text).replace(os.sep, '/')
     return text
 changes = {(c['action'], _norm(c['target'])) for c in p['changes']}
 if scenario == 'workspace':
