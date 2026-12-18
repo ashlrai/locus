@@ -224,6 +224,7 @@ node() {
   cat >/dev/null || return
   [[ "\${HUB_MINT_JSON:-}" == EXPIRED ]] && return 1
   if [[ -n "\${HUB_INT_MCP_OUT:-}" ]]; then
+    [[ "$HUB_INT_MCP_OUT" == "$SMOKE_PROJ/hub-merged.mcp.json" ]] || return 76
     printf '{}\\n' > "$HUB_INT_MCP_OUT" || return
   fi
   if [[ -n "\${HUB_MT_MINT_JSON:-}" ]]; then
@@ -249,11 +250,22 @@ locus-mcp() { :; }
 sleep() { :; }
 curl() {
   # Only the expected local HTTP requests are simulated. No real curl runs.
-  local status
+  local status body='' headers='' arg
+  # Inspect the actual argv boundaries and use the supplied destinations.
+  # Recording only paths also keeps the authorization headers out of fixtures.
+  local previous=''
+  for arg in "$@"; do
+    case "$previous" in
+      -o) body="$arg" ;;
+      -D) headers="$arg" ;;
+    esac
+    previous="$arg"
+  done
   case "$*" in
     *'/health') return 0 ;;
     *'"id":1,'*)
-      printf 'Mcp-Session-Id: fixture-session\\r\\n' > "$SMOKE_PROJ/mt-init.headers" || return
+      [[ "$headers" == "$SMOKE_PROJ/mt-init.headers" ]] || return 76
+      printf 'Mcp-Session-Id: fixture-session\\r\\n' > "$headers" || return
       status=200 ;;
     *'"id":2,'*) status=200 ;;
     *'"id":3,'*) status=403 ;;
@@ -264,7 +276,9 @@ curl() {
     *'Authorization: Bearer '*'/mcp') status=401 ;;
     *) return 76 ;;
   esac
-  printf '{}\\n' > "$MT_BODY" || return
+  [[ "$body" == "$SMOKE_PROJ/mt-body.json" ]] || return 76
+  printf '{}\\n' > "$body" || return
+  printf '%s\\0%s\\0' "$body" "$headers" >> "$CURL_PATH_RECORD" || return
   printf '%s' "$status"
 }
 find() (
@@ -320,6 +334,7 @@ function runStubbedSmoke(scratch, tmp, record, scanRecord, neighbor = '') {
       PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record,
       SCAN_RECORD: scanRecord, FIND_RECORD: join(scratch, 'find.record'),
       ALLOCATION_RECORD: join(scratch, 'allocations.record'), NEIGHBOR: neighbor,
+      CURL_PATH_RECORD: join(scratch, 'curl-paths.record'),
       UNEXPECTED_COMMAND: join(scratch, 'injected'),
     },
     encoding: 'utf8',
@@ -380,7 +395,7 @@ test('successful run removes both directories under a relative TMPDIR after chan
 for (const [label, parent, neighborName] of [
   ['spaced', 'temporary directory with spaces', 'temporary'],
   ['shell metacharacter', 'tmp[ab]*;$(touch "$UNEXPECTED_COMMAND")', 'tmpa-neighbor;$(touch "$UNEXPECTED_COMMAND")'],
-]) test(`${label} TMPDIR paths reach find intact and cleanup preserves siblings`, (t) => {
+]) test(`${label} TMPDIR paths reach find and curl intact and cleanup preserves siblings`, (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-spaced-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const tmp = join(scratch, parent);
@@ -406,6 +421,17 @@ for (const [label, parent, neighborName] of [
   assert.deepEqual(allocations.slice(0, 2), paths);
   assert.equal(dirname(allocations[2]), join(project, 'tmp with spaces'));
   assert.equal(existsSync(allocations[2]), false, 'the spaced-home probe must be removed');
+  const curlPaths = readFileSync(join(scratch, 'curl-paths.record'), 'utf8').split('\0');
+  assert.equal(curlPaths.pop(), '', 'every curl record must end with NUL');
+  const body = join(project, 'mt-body.json');
+  const headers = join(project, 'mt-init.headers');
+  assert.deepEqual(curlPaths.filter((_, index) => index % 2 === 0), Array(8).fill(body),
+    'all eight response body destinations must reach curl as single arguments');
+  assert.deepEqual(curlPaths.filter((_, index) => index % 2 === 1), ['', '', headers, '', '', '', '', ''],
+    'only initialize must supply the complete header destination');
+  for (const path of [body, headers, join(project, 'hub-merged.mcp.json')]) {
+    assert.equal(existsSync(path), false, 'generated output must be removed on exit');
+  }
   // Each record has the single root argument followed by the listing that
   // existed while find ran. NUL delimiters preserve whitespace in both paths.
   const scans = readFileSync(join(scratch, 'find.record'), 'utf8').split('\0');
