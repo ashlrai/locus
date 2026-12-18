@@ -4730,8 +4730,11 @@ fn cmd_exec(
     if let Some(route) = &route {
         route.prepare_env(&mut iso)?;
     }
-    let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
-    let cred_lines = cred_diag::describe_unresolved(child_binding, &cred_issues, cred_phantom);
+    let cred_lines = cred_diag::describe_unresolved(
+        child_binding,
+        &iso.secrets_failed,
+        locus_core::phantom_on_path(),
+    );
     if strict_creds && !iso.secrets_failed.is_empty() {
         return Err(strict_creds_refused(&child_binding.alias, &cred_lines));
     }
@@ -4997,8 +5000,11 @@ fn cmd_ci_run(
 
     // Child gets full isolated env (may resolve secrets for the command to work).
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
-    let cred_lines = cred_diag::describe_unresolved(&binding, &cred_issues, cred_phantom);
+    let cred_lines = cred_diag::describe_unresolved(
+        &binding,
+        &iso.secrets_failed,
+        locus_core::phantom_on_path(),
+    );
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_ci_session(&ci_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5146,8 +5152,11 @@ fn cmd_run(
     }
 
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
-    let cred_lines = cred_diag::describe_unresolved(&binding, &cred_issues, cred_phantom);
+    let cred_lines = cred_diag::describe_unresolved(
+        &binding,
+        &iso.secrets_failed,
+        locus_core::phantom_on_path(),
+    );
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_run_session(&run_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -8747,17 +8756,7 @@ fn gather_doctor_external_with_phantom_status(
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
     // The scan fails only when the binding store cannot be listed.
-    let unresolved_phm =
-        if let Ok(mut unresolved) = locus_core::collect_unresolved_phm_refs(s, phantom) {
-            // `phantom list` only proves the locator exists; probe the real
-            // resolve path so a refused/failed reveal is not reported as ok.
-            let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
-            unresolved.extend(extra);
-            unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
-            unresolved
-        } else {
-            Vec::new()
-        };
+    let unresolved_phm = locus_core::collect_unresolved_phm_refs(s, phantom).unwrap_or_default();
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
