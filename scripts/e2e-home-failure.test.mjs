@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
@@ -91,25 +91,36 @@ exit 1
   assert.deepEqual(readdirSync(scratch), [], 'failed startup must leave TMPDIR empty');
 });
 
-test('graph import stops clearly when its temporary home cannot be created', (t) => {
+test('graph import stops and cleans up when its temporary home cannot be created', (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-graph-failure-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const source = readFileSync(script, 'utf8');
   // Run the real fallback and error handler without the build or unrelated stages.
   const die = source.match(/^die\(\)[^\n]+/m)?.[0];
   const create = source.match(/^create_graph_home\(\) \{[\s\S]*?^\}/m)?.[0];
+  const cleanup = source.match(/^e2e_cleanup\(\) \{[\s\S]*?^\}/m)?.[0];
+  const installTraps = source.match(/^e2e_install_traps\(\) \{[\s\S]*?^\}/m)?.[0];
   const graph = source.slice(source.indexOf('# ── 16. graph'), source.indexOf('# ── 17. ci'));
-  assert.ok(die && create && graph.includes('create_graph_home'), 'missing graph import code');
+  assert.ok(die && create && cleanup && installTraps && graph.includes('create_graph_home'),
+    'missing graph import or cleanup code');
 
   for (const failure of ['error', 'empty']) {
     const scratch = join(fixture, `tmp with spaces (${failure})`);
     const home = join(scratch, 'main-home');
+    const workspace = join(scratch, 'main-workspace');
     const calls = join(fixture, `${failure}-calls`);
     mkdirSync(home, { recursive: true });
+    mkdirSync(workspace);
+    writeFileSync(join(home, 'keep-until-exit'), 'home fixture');
+    writeFileSync(join(workspace, 'keep-until-exit'), 'workspace fixture');
+    writeFileSync(join(scratch, 'keep'), 'unrelated');
     const result = spawnSync('/bin/bash', ['-c', `set -euo pipefail
-GRAPH_HOME=""
+GRAPH_HOME="" GRAPH_HOMES="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
 fail=0
 ${die}
+${cleanup}
+${installTraps}
+e2e_install_traps
 log() { :; }
 ok() { :; }
 skip() { exit 90; }
@@ -139,7 +150,7 @@ ${graph}
 `], {
       cwd: scratch,
       env: {
-        HOME: fixture, PATH: '/usr/bin:/bin', TMPDIR: scratch, LOCUS_HOME: home,
+        HOME: fixture, PATH: '/usr/bin:/bin', TMPDIR: scratch, LOCUS_HOME: home, WS_DIR: workspace,
         TEST_MAIN_HOME: home, TEST_CALLS: calls, TEST_FAILURE: failure,
       },
       encoding: 'utf8', timeout: 5_000,
@@ -151,8 +162,88 @@ ${graph}
     assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'),
       ['import main normal', 'import main --force', 'allocate graph home'],
       'only the two imports into the existing home may run before allocation fails');
+    for (const path of [home, workspace]) {
+      assert.throws(() => lstatSync(path), { code: 'ENOENT' }, 'earlier directory survived the failed allocation');
+    }
+    assert.deepEqual(readdirSync(scratch), ['keep']);
+    assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
   }
 });
+
+for (const failAt of [1, 2]) {
+  test(`e2e.sh cleans up earlier allocations when graph rehearsal ${failAt} cannot allocate`, (t) => {
+    const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-graph-allocation-'));
+    t.after(() => rmSync(fixture, { recursive: true, force: true }));
+    const home = join(fixture, 'home');
+    const scratch = join(fixture, 'tmp with spaces');
+    const bin = join(fixture, 'bin');
+    const created = join(fixture, 'created');
+    const attempts = join(fixture, 'graph-attempts');
+    const sibling = join(scratch, 'locus-graph-imp.unrelated');
+    for (const dir of [home, bin, sibling]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(sibling, 'keep'), 'untouched');
+    writeFileSync(join(bin, 'cargo'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'locus-mcp'), '#!/bin/bash\nexit 99\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'locus'), `#!/bin/bash
+case "$*" in
+  init) [[ -d "$LOCUS_HOME" ]] && printf 'populated' > "$LOCUS_HOME/init-stamp" ;;
+  'workspace --default acme --allow acme') printf 'stub workspace' > .locus.toml ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+    // Fail only the requested graph allocation. Record every earlier successful
+    // allocation outside the suite's home so cleanup cannot erase the evidence.
+    writeFileSync(join(bin, 'mktemp'), `#!/bin/bash
+set -eu
+[[ "$#" == 2 && "$1" == -d && "$2" == "$SCRATCH"/* ]] || exit 98
+if [[ "$2" == */locus-graph-imp.XXXXXX ]]; then
+  printf '%s\\n' "$2" >> "$ATTEMPTS"
+  if [[ "$(wc -l < "$ATTEMPTS" | tr -d ' ')" == "$FAIL_AT" ]]; then
+    printf 'injected graph allocation failure\\n' >&2
+    exit 73
+  fi
+fi
+allocated="$(/usr/bin/mktemp "$@")"
+printf 'populated' > "$allocated/allocation-stamp"
+printf '%s\\n' "$allocated" >> "$CREATED"
+printf '%s\\n' "$allocated"
+`, { mode: 0o755 });
+
+    const result = spawnSync('/bin/bash', [script], {
+      env: {
+        HOME: home, TMPDIR: scratch, PATH: `${bin}:/usr/bin:/bin`,
+        SCRATCH: scratch, CREATED: created, ATTEMPTS: attempts, FAIL_AT: String(failAt),
+        LOCUS_BIN: join(bin, 'locus'), MCP_BIN: join(bin, 'locus-mcp'),
+      },
+      encoding: 'utf8', timeout: 30_000,
+    });
+
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1, 'the injected allocation failure must stop e2e.sh');
+    assert.match(result.stderr, /injected graph allocation failure/);
+    assert.match(result.stderr, /FAIL could not create GRAPH_HOME for graph import/);
+    assert.doesNotMatch(result.stdout, /==> 2a\. doctor immediately after fresh quickstart/);
+    const paths = readFileSync(created, 'utf8').trimEnd().split('\n');
+    const mainHome = paths[0];
+    assert.equal(dirname(mainHome), scratch);
+    assert.match(mainHome, /\/locus-e2e\.[^/]+$/);
+    const graphTemplate = join(mainHome, 'graph  home temp root', 'locus-graph-imp.XXXXXX');
+    assert.deepEqual(readFileSync(attempts, 'utf8').trimEnd().split('\n'),
+      Array(failAt).fill(graphTemplate), 'the failure must occur in the intended graph rehearsal');
+    for (const prefix of ['locus-ws', 'locus-security-e2e', 'locus-security-ws']) {
+      assert.ok(paths.some(path => basename(path).startsWith(`${prefix}.`)),
+        `an earlier ${prefix} directory must have been allocated`);
+    }
+    assert.equal(paths.filter(path => basename(path).startsWith('locus-graph-imp.')).length,
+      failAt - 1, 'only graph allocations preceding the failure may succeed');
+    for (const path of paths) {
+      assert.throws(() => lstatSync(path), { code: 'ENOENT' }, `temporary directory survived: ${path}`);
+    }
+    assert.deepEqual(readdirSync(scratch), ['locus-graph-imp.unrelated']);
+    assert.equal(readFileSync(join(sibling, 'keep'), 'utf8'), 'untouched');
+  });
+}
 
 test('e2e.sh removes populated graph homes after both rehearsal exits', (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-graph-exit-'));
