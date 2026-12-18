@@ -11,6 +11,76 @@ import { test } from 'node:test';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'hub-smoke.sh');
 
+test('a second mktemp allocation failure exits nonzero and removes the first directory offline', (t) => {
+  const root = mkdtempSync('/tmp/locus-mktemp-second-fail-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fakeRoot = join(root, 'repo');
+  const bin = join(root, 'bin');
+  const home = join(root, 'home');
+  const scratch = join(root, 'scratch with spaces');
+  const calls = join(root, 'mktemp-calls');
+  const created = join(root, 'created-home');
+  const reached = join(root, 'smoke-reached');
+  const hook = join(root, 'hook.sh');
+  mkdirSync(join(fakeRoot, 'scripts'), { recursive: true });
+  mkdirSync(bin);
+  mkdirSync(home);
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'keep'), 'sentinel');
+  copyFileSync(script, join(fakeRoot, 'scripts', 'hub-smoke.sh'));
+
+  const lookup = spawnSync('which', ['mktemp'], { encoding: 'utf8' });
+  assert.equal(lookup.status, 0);
+  writeFileSync(join(bin, 'mktemp'), `#!/usr/bin/env bash
+printf '%s\n' "\${!#}" >> "$MKTEMP_CALLS"
+if [[ $(wc -l < "$MKTEMP_CALLS" | tr -d ' ') -eq 2 ]]; then
+  exit 1
+fi
+path="$($REAL_MKTEMP "$@")" || exit 1
+mkdir "$path/nested"
+printf 'payload\n' > "$path/nested/file"
+printf '%s\n' "$path" > "$CREATED_HOME"
+printf '%s\n' "$path"
+`, { mode: 0o755 });
+  writeFileSync(hook, `od() { : > "$SMOKE_REACHED"; return 97; }
+jq() { : > "$SMOKE_REACHED"; return 98; }
+cargo() { : > "$SMOKE_REACHED"; return 99; }
+locus() { : > "$SMOKE_REACHED"; return 96; }
+`);
+
+  const result = spawnSync('bash', [join(fakeRoot, 'scripts', 'hub-smoke.sh')], {
+    env: {
+      ...process.env,
+      HOME: home,
+      TMPDIR: scratch,
+      PATH: `${bin}:${process.env.PATH}`,
+      BASH_ENV: hook,
+      MKTEMP_CALLS: calls,
+      CREATED_HOME: created,
+      SMOKE_REACHED: reached,
+      REAL_MKTEMP: lookup.stdout.trim(),
+    },
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr.trim(), 'error: hub-smoke could not create temporary project directory');
+  assert.equal(existsSync(reached), false, 'smoke setup must stop before external commands run');
+  assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), [
+    `${scratch}/locus-hub-smoke.XXXXXX`,
+    `${scratch}/locus-hub-proj.XXXXXX`,
+  ]);
+  const firstHome = readFileSync(created, 'utf8').trim();
+  assert.equal(firstHome.startsWith(`${scratch}/locus-hub-smoke.`), true);
+  assert.equal(existsSync(firstHome), false, 'cleanup must remove the first allocated directory');
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'sentinel');
+});
+
 test('mktemp receives distinct directory and error-file templates under TMPDIR offline', (t) => {
   const root = mkdtempSync('/tmp/locus-mktemp-argv-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
