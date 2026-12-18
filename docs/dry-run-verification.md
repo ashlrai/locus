@@ -21,7 +21,7 @@ LOCUS_BIN=${LOCUS_BIN:-"$(pwd)/target/debug/locus"}
 # them with forward slashes, so normalize before the absolute-path check.
 LOCUS_BIN=$(printf '%s' "$LOCUS_BIN" | tr '\134' '/')
 case "$LOCUS_BIN" in //?/[A-Za-z]:/*) LOCUS_BIN=${LOCUS_BIN#//?/} ;; esac
-case "$LOCUS_BIN" in /* | [A-Za-z]:/* | [A-Za-z]:\\*) ;; *) echo "LOCUS_BIN must be absolute (got: $LOCUS_BIN)" >&2; exit 1;; esac
+case "$LOCUS_BIN" in /* | [A-Za-z]:/*) ;; *) echo "LOCUS_BIN must be absolute (got: $LOCUS_BIN)" >&2; exit 1;; esac
 scratch=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/state/user" "$scratch/state/project"
@@ -106,10 +106,9 @@ def _norm(value):
     # the verbatim prefix, or the 8.3 short name (RUNNER~1).
     import os
     text = str(value)
-    if os.name == 'nt':
-        if text.startswith('\\\\?\\'):
-            text = text[4:]
-        text = os.path.realpath(text).replace('\\\\', '/')
+    if os.name == 'nt' and os.path.isabs(text):
+        text = os.path.normcase(os.path.realpath(text)).replace(chr(92), '/')
+        text = text.removeprefix('//?/')
     return text
 changes = {(c['action'], _norm(c['target'])) for c in p['changes']}
 assert ('create', _norm(home)) in changes
@@ -168,10 +167,9 @@ def _norm(value):
     # the verbatim prefix, or the 8.3 short name (RUNNER~1).
     import os
     text = str(value)
-    if os.name == 'nt':
-        if text.startswith('\\\\?\\'):
-            text = text[4:]
-        text = os.path.realpath(text).replace('\\\\', '/')
+    if os.name == 'nt' and os.path.isabs(text):
+        text = os.path.normcase(os.path.realpath(text)).replace(chr(92), '/')
+        text = text.removeprefix('//?/')
     return text
 changes = {(c['action'], _norm(c['target'])) for c in p['changes']}
 if scenario == 'workspace':

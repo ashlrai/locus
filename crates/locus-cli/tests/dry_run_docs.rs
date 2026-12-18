@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 fn locus(args: &[&str], home: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_locus"))
         .args(args)
@@ -206,6 +209,34 @@ fn fleet_read_only_commands_are_in_the_full_matrix_and_help() {
 }
 
 #[test]
+fn windows_plan_path_comparisons_preserve_binding_aliases() {
+    let doc = include_str!("../../../docs/dry-run-verification.md");
+    let home = tempfile::tempdir().unwrap();
+    let script_path = home.path().join("compare.py");
+    // Exercise both documented Python snippets without starting a broker.
+    // ntpath supplies Windows path operations on Unix test hosts too.
+    let mut count = 0;
+    for (start, _) in doc.match_indices("def _norm(value):\n") {
+        let definition = doc[start..].split_once("\nchanges =").unwrap().0;
+        let script = format!(
+            r#"import ntpath, os
+from unittest.mock import patch
+{definition}
+with patch.object(os, 'name', 'nt'), patch.object(os, 'path', ntpath):
+    assert _norm('personal') == 'personal'
+    assert _norm(r'\\?\C:\Fixture\bindings\personal.toml') == _norm('c:/fixture/bindings/personal.toml')
+    assert _norm('c:/fixture/bindings/acme.toml') != _norm('c:/fixture/bindings/personal.toml')
+"#
+        );
+        std::fs::write(&script_path, script).unwrap();
+        let out = Command::new("python3").arg(&script_path).output().unwrap();
+        assert!(out.status.success(), "{}", common::stderr(&out));
+        count += 1;
+    }
+    assert_eq!(count, 2);
+}
+
+#[test]
 fn manual_verification_procedure_runs_from_the_checkout() {
     let doc = include_str!("../../../docs/dry-run-verification.md");
     let script = doc
@@ -216,9 +247,12 @@ fn manual_verification_procedure_runs_from_the_checkout() {
         .next()
         .unwrap();
     let home = tempfile::tempdir().unwrap();
-    let output = bash_command()
-        .arg("-c")
-        .arg(script)
+    // Pass a script file so Windows command-line parsing cannot reinterpret
+    // the Bash and Python escaping in the copyable example.
+    let script_path = home.path().join("verify.sh");
+    std::fs::write(&script_path, script).unwrap();
+    let output = common::bash_command()
+        .arg(&script_path)
         .env("LOCUS_BIN", env!("CARGO_BIN_EXE_locus"))
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
@@ -258,37 +292,4 @@ fn acceptance_checklist_is_discoverable_and_cites_existing_docs() {
         assert!(checklist.contains(source), "missing citation: {source}");
         assert!(docs.join(source).is_file(), "missing source: {source}");
     }
-}
-
-/// `bash` for script-driven tests. On Windows, a bare `bash` resolves to
-/// `C:\\Windows\\System32\\bash.exe` (the WSL launcher, which has no distro on
-/// hosted runners) before Git for Windows' Bash, so prefer Git's Bash there.
-fn bash_command() -> Command {
-    #[cfg(windows)]
-    {
-        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-        for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-            if let Some(root) = std::env::var_os(key) {
-                candidates.push(std::path::Path::new(&root).join("Git/bin/bash.exe"));
-            }
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            candidates.push(std::path::Path::new(&local).join("Programs/Git/bin/bash.exe"));
-        }
-        // `git.exe` lives in Git\cmd; its sibling Git\bin holds bash.exe.
-        if let Some(paths) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                if dir.join("git.exe").is_file() {
-                    if let Some(root) = dir.parent() {
-                        candidates.push(root.join("bin/bash.exe"));
-                        candidates.push(root.join("usr/bin/bash.exe"));
-                    }
-                }
-            }
-        }
-        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-            return Command::new(found);
-        }
-    }
-    Command::new("bash")
 }

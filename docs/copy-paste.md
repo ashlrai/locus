@@ -39,6 +39,48 @@ locus exec --expect acme -- echo ok
 
 Schema ids and exit codes: `locus topic agent-contract --json`, or [agent-contract.md](agent-contract.md).
 
+## Pin a sample on Windows
+
+Native named-pipe authority is available in the 0.8.0 source candidate. Use
+a native executable built from that source or a release that includes it.
+The Windows npm shim runs the executable beneath a short-lived Node process,
+so its broker loses the supervisor when the shim exits. Run the native CLI
+directly from a fresh, long-lived PowerShell operator session.
+
+After npm installation and a first invocation to fetch the executable, the
+normal cache is under `$env:HOME` when set, otherwise `$env:USERPROFILE`.
+If the wrapper reused an existing Cargo installation, use that native
+executable's path instead. For a source build, use `target\debug\locus.exe`
+or the installed Cargo binary. Check the native version before pinning.
+
+```powershell
+locus --version
+$npmHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }
+$native = Join-Path $npmHome '.locus\bin\locus.exe'
+& $native --version
+```
+
+The shell hooks support Bash, zsh and fish. In PowerShell, a human operator
+can load the capability from the trial store directly into the shell's
+environment, without displaying its value. Run the sample in an ordinary
+directory outside a configured Locus workspace, with no existing capability
+or session ID exported in this fresh shell.
+
+```powershell
+$env:LOCUS_HOME = Join-Path ([IO.Path]::GetTempPath()) ("locus-trial-" + [guid]::NewGuid())
+& $native init --with-samples
+$env:LOCUS_CONTROL_CAPABILITY = (Get-Content -Raw -LiteralPath (Join-Path $env:LOCUS_HOME 'control_capability')).Trim()
+& $native enter personal
+& $native whoami --json
+& $native exec --expect personal --no-resolve -- cmd.exe /d /c echo ok
+& $native exec --expect acme -- cmd.exe /d /c echo ok
+```
+
+The first exec prints `ok`. The final command fails with `pin_mismatch` and
+exit code 1 (`$LASTEXITCODE`). Keep PowerShell alive during the pin. If it
+exits, see [broker recovery](broker-recovery-q8.md). Use the native executable
+when configuring supervised MCP as well.
+
 ## Poll fleet observations
 
 These commands always print JSON. Run them from the operator's pinned shell

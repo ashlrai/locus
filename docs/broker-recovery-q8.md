@@ -25,6 +25,21 @@ fish use `locus hook fish | source`. The hook relies on the operator's control
 capability being available; a missing or mismatched capability must be resolved
 by the operator, not bypassed by an agent.
 
+On Windows, use the native executable from a long-lived PowerShell operator
+shell. Git Bash can start native commands through a short-lived Bash process;
+the Windows npm shim also exits after each invocation. Set `$native` to the
+path of `locus.exe` as in the [PowerShell walkthrough](copy-paste.md#pin-a-sample-on-windows),
+then load the persisted capability from the affected store:
+
+```powershell
+if (-not $env:LOCUS_CONTROL_CAPABILITY) {
+    $store = if ($env:LOCUS_HOME) { $env:LOCUS_HOME } else { Join-Path $env:USERPROFILE '.locus' }
+    $env:LOCUS_CONTROL_CAPABILITY = (Get-Content -LiteralPath (Join-Path $store 'control_capability') -Raw -ErrorAction Stop).Trim()
+}
+& $native enter <alias>
+& $native whoami
+```
+
 For an intact local-control session whose broker is unavailable or whose
 broker generation is stale, `enter` can replace the active pin directly after
 authenticating the control capability. Replacement is audited as
@@ -44,6 +59,14 @@ When the active session is wedged and teardown is appropriate, a human can run:
 locus leave --force
 locus enter <alias>
 locus whoami
+```
+
+In PowerShell, use the same `$native` executable:
+
+```powershell
+& $native leave --force
+& $native enter <alias>
+& $native whoami
 ```
 
 `leave --force` clears the active session and records `session.force_leave`;

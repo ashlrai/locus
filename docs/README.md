@@ -5,6 +5,7 @@ Agents start here. Locus is the identity plane for coding agents: a person pins 
 | Read this | For |
 | --- | --- |
 | [copy-paste.md](copy-paste.md) | Install, JSON, MCP, the first pin |
+| [PowerShell walkthrough](copy-paste.md#pin-a-sample-on-windows) | Native Windows pin, capability and sample exec |
 | [agent-contract.md](agent-contract.md) | `--json` schemas, exit codes, dry-run |
 | [mcp.md](mcp.md) | Claude Code, Cursor, Codex, supervised launch |
 | [../llms.txt](../llms.txt) | Short index for agents |

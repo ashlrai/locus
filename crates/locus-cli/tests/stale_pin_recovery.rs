@@ -92,18 +92,18 @@ fn readme_recovery_explains_force_options_consistent_with_cli_help() {
     assert!(enter_help.contains("Allow bindings outside workspace allowlist"));
 }
 
-/// Run the operator guide's and README's Bash commands against a dead broker
-/// and a damaged seal, keeping both recovery recipes aligned with the CLI.
+/// Run the operator guide's and README's recovery commands against a dead
+/// broker and a damaged seal, using the documented native supervisor on Windows.
 #[test]
 fn documented_broker_recovery_commands_work_in_order() {
     let guide = include_str!("../../../docs/broker-recovery-q8.md");
     let readme = include_str!("../../../README.md");
-    let commands = |document: &str, heading: &str| {
+    let commands = |document: &str, heading: &str, shell: &str| {
         document
             .split_once(heading)
             .expect("recovery section exists")
             .1
-            .split_once("```bash\n")
+            .split_once(&format!("```{shell}\n"))
             .expect("recovery commands exist")
             .1
             .split_once("\n```")
@@ -111,8 +111,9 @@ fn documented_broker_recovery_commands_work_in_order() {
             .0
             .replace("<alias>", "personal")
     };
-    let guide_enter = commands(guide, "## Enter first");
-    let guide_fallback = commands(guide, "## If enter is refused");
+    let shell = if cfg!(windows) { "powershell" } else { "bash" };
+    let guide_enter = commands(guide, "## Enter first", shell);
+    let guide_fallback = commands(guide, "## If enter is refused", shell);
     let readme_section = readme
         .split_once("### Recovering after the broker exits")
         .expect("README recovery section exists")
@@ -120,50 +121,93 @@ fn documented_broker_recovery_commands_work_in_order() {
         .split_once("### Fresh quickstart doctor warning")
         .expect("README recovery section ends")
         .0;
-    let readme_enter = commands(readme_section, "If a command reports")
-        .replace("cd /path/to/workspace", "cd \"$RECOVERY_WORKSPACE\"");
-    let readme_fallback = commands(readme_section, "If `enter` is refused");
+    let readme_enter = commands(readme_section, "If a command reports", shell);
+    #[cfg(unix)]
+    let readme_enter = readme_enter.replace("cd /path/to/workspace", "cd \"$RECOVERY_WORKSPACE\"");
+    #[cfg(windows)]
+    let readme_enter = readme_enter.replace(
+        r"Set-Location -LiteralPath 'C:\path\to\workspace'",
+        "Set-Location -LiteralPath $env:RECOVERY_WORKSPACE",
+    );
+    #[cfg(unix)]
     assert!(readme_enter.starts_with("cd \"$RECOVERY_WORKSPACE\"\n"));
+    #[cfg(windows)]
+    assert!(readme_enter
+        .starts_with("Set-Location -LiteralPath $env:RECOVERY_WORKSPACE -ErrorAction Stop\n"));
+    let readme_fallback = commands(readme_section, "If `enter` is refused", shell);
 
     for (enter_first, fallback) in [
         (&guide_enter, &guide_fallback),
         (&readme_enter, &readme_fallback),
     ] {
         assert!(!enter_first.contains("leave --force"));
-        assert!(enter_first.contains("locus enter personal"));
-        assert!(
-            fallback.find("locus leave --force").unwrap()
-                < fallback.find("locus enter personal").unwrap()
-        );
+        let cli = if cfg!(windows) { "& $native" } else { "locus" };
+        let enter = format!("{cli} enter personal");
+        let force_leave = format!("{cli} leave --force");
+        assert!(enter_first.contains(&enter));
+        assert!(fallback.find(&force_leave).unwrap() < fallback.find(&enter).unwrap());
         for damaged in [false, true] {
             let home = tempfile::tempdir().unwrap();
             let cwd = tempfile::tempdir().unwrap();
-            let _cap = pin_in_exited_shell(home.path(), cwd.path());
+            let cap = pin_in_exited_shell(home.path(), cwd.path());
             if damaged {
                 edit_active(home.path(), false, |s| s.seal = "deadbeef".into());
             }
             let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-            let path = bash_path_with_bin(bin_dir);
-            // Preserve the hooked shell between enter and the conditional manual
-            // fallback, just as the guide instructs the operator to do.
-            let script = if damaged {
-                let (attempt, _) = enter_first.rsplit_once('\n').expect("whoami follows enter");
-                format!("set -e\nif {attempt}\nthen exit 1; fi\n{fallback}\nexit $?")
-            } else {
-                format!("set -e\n{enter_first}\nexit $?")
+            let path = std::env::join_paths(std::iter::once(bin_dir.to_path_buf()).chain(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+            ))
+            .unwrap();
+            // Preserve the operator shell between enter and the conditional
+            // manual fallback, just as the guide instructs the operator to do.
+            #[cfg(unix)]
+            let mut command = {
+                let script = if damaged {
+                    let (attempt, _) = enter_first.rsplit_once('\n').expect("whoami follows enter");
+                    format!("set -e\nif {attempt}\nthen exit 1; fi\n{fallback}\nexit $?")
+                } else {
+                    format!("set -e\n{enter_first}\nexit $?")
+                };
+                let mut command = Command::new("bash");
+                command.args(["-c", &script]);
+                command
             };
-            let out = bash_command()
-                .arg("-c")
-                .arg(script)
+            #[cfg(windows)]
+            let mut command = {
+                // PowerShell does not stop on a nonzero native exit code by
+                // default. Check enter and leave individually so the fallback
+                // is exercised only after a refused enter.
+                let (attempt, whoami) =
+                    enter_first.rsplit_once('\n').expect("whoami follows enter");
+                let mut script = format!("$native = $env:RECOVERY_NATIVE\n{attempt}\n");
+                if damaged {
+                    script.push_str("if ($LASTEXITCODE -eq 0) { exit 1 }\n");
+                    for line in fallback.lines() {
+                        script.push_str(&format!(
+                            "{line}\nif ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n"
+                        ));
+                    }
+                } else {
+                    script.push_str(&format!(
+                        "if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n{whoami}\n"
+                    ));
+                }
+                script.push_str("exit $LASTEXITCODE\n");
+                let mut command = Command::new("powershell.exe");
+                command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+                command
+            };
+            let out = command
                 .env("PATH", path)
                 .env("LOCUS_HOME", home.path())
                 .env("RECOVERY_WORKSPACE", cwd.path())
+                .env("RECOVERY_NATIVE", env!("CARGO_BIN_EXE_locus"))
                 .env("SHELL", "/bin/bash")
                 .env_remove("LOCUS_CONTROL_CAPABILITY")
                 .env_remove("LOCUS_SESSION_ID")
                 .current_dir(cwd.path())
                 .output()
-                .expect("bash runs");
+                .expect("operator shell runs");
             assert!(
                 out.status.success(),
                 "documented recovery failed: {}\nstdout: {}",
@@ -173,6 +217,8 @@ fn documented_broker_recovery_commands_work_in_order() {
             let audit = std::fs::read_to_string(home.path().join("audit/events.jsonl")).unwrap();
             assert_eq!(audit.contains("session.force_leave"), damaged);
             assert_eq!(replace_stale_audits(home.path()), usize::from(!damaged));
+            // A successful recovery is still scoped to this operator shell.
+            wait_dead(home.path(), cwd.path(), &cap);
         }
     }
 }
@@ -939,35 +985,4 @@ fn dead_pin_without_persisted_capability_is_refused() {
     let out = locus_fail_closed(home.path(), cwd.path(), &cap, &["enter", "acme"]);
     assert_refused_untouched(&out, home.path(), &before, "no persisted capability");
     assert!(stderr(&out).contains("--no-verifier"), "{}", stderr(&out));
-}
-
-/// `bash` for script-driven tests. On Windows a bare `bash` can resolve to the
-/// WSL launcher in System32 before Git for Windows' Bash, so prefer Git's.
-fn bash_command() -> Command {
-    #[cfg(windows)]
-    {
-        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-        for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-            if let Some(root) = std::env::var_os(key) {
-                candidates.push(std::path::Path::new(&root).join("Git/bin/bash.exe"));
-            }
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            candidates.push(std::path::Path::new(&local).join("Programs/Git/bin/bash.exe"));
-        }
-        if let Some(paths) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                if dir.join("git.exe").is_file() {
-                    if let Some(root) = dir.parent() {
-                        candidates.push(root.join("bin/bash.exe"));
-                        candidates.push(root.join("usr/bin/bash.exe"));
-                    }
-                }
-            }
-        }
-        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-            return Command::new(found);
-        }
-    }
-    Command::new("bash")
 }
