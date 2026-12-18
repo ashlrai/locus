@@ -21,7 +21,7 @@ LOCUS_BIN=${LOCUS_BIN:-"$(pwd)/target/debug/locus"}
 # them with forward slashes, so normalize before the absolute-path check.
 LOCUS_BIN=${LOCUS_BIN//\\//}
 case "$LOCUS_BIN" in //?/[A-Za-z]:/*) LOCUS_BIN=${LOCUS_BIN#//?/} ;; esac
-case "$LOCUS_BIN" in /* | [A-Za-z]:/*) ;; *) echo 'LOCUS_BIN must be absolute' >&2; exit 1;; esac
+case "$LOCUS_BIN" in /* | [A-Za-z]:/*) ;; *) echo "LOCUS_BIN must be absolute (got: $LOCUS_BIN)" >&2; exit 1;; esac
 scratch=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/state/user" "$scratch/state/project"
