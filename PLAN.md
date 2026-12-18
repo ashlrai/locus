@@ -250,7 +250,7 @@ Thin hub change later: accept profile-scoped discovery (`ASHLR_MCP_PROFILE` / pa
 
 **Non-goals:** root malware; human who force-pins wrong account; replacing cloud IAM.
 
-Testable invariants (`INV-1…6`) + `locus test isolation` suite — see DESIGN.md §9.4.
+Testable invariants (`INV-1…6`) + the `cargo test -p locus-core --test invariants` conformance suite (there is no `locus test` command) — see DESIGN.md §9.4.
 
 ---
 
