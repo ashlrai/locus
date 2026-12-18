@@ -36,13 +36,38 @@ for (const setting of ['unset', 'empty']) {
     const scratch = mkdtempSync('/tmp/locus-tmpdir-test-');
     t.after(() => rmSync(scratch, { recursive: true, force: true }));
     const record = join(scratch, 'home');
-    const env = { PATH: process.env.PATH, HOME: process.env.HOME, RECORD: record };
+    const attempts = join(scratch, 'mktemp-args');
+    const env = { PATH: process.env.PATH, HOME: process.env.HOME, RECORD: record, ATTEMPTS: attempts };
     if (setting === 'empty') env.TMPDIR = '';
-    const result = spawnSync('bash', ['-c', harness, 'tmpdir-test', script], {
+    const fallbackHarness = `
+node() { :; }
+jq() { :; }
+cargo() { :; }
+mktemp() {
+  local path
+  printf '%s\\n' "$*" >> "$ATTEMPTS"
+  path="$(command mktemp "$@")" || return
+  printf '%s\\n' "$path" >> "$RECORD"
+  printf '%s\\n' "$path"
+}
+locus() {
+  if [[ "$1" == init ]]; then
+    return 73
+  fi
+}
+export -f node jq cargo locus mktemp
+exec bash "$1"
+`;
+    const result = spawnSync('bash', ['-c', fallbackHarness, 'tmpdir-test', script], {
       env, encoding: 'utf8',
     });
     assert.equal(result.error, undefined);
     assert.equal(result.status, 73);
+    const seen = readFileSync(attempts, 'utf8').trim().split('\n');
+    assert.deepEqual(seen, [
+      '-d /tmp/locus-hub-int.XXXXXX',
+      '-d /tmp/locus-hub-int-proj.XXXXXX',
+    ], 'stubbed mktemp must see /tmp as the parent for both allocations');
     const paths = readFileSync(record, 'utf8').trim().split('\n');
     assert.equal(paths.length, 2);
     assert.match(basename(paths[0]), /^locus-hub-int\.[^/]+$/);
