@@ -44,8 +44,13 @@ pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) ->
 pub(crate) fn describe_unresolved(
     binding: &locus_core::Binding,
     issues: &[CredentialResolutionIssue],
-    phantom_on_path: bool,
 ) -> Vec<String> {
+    // Probing Phantom's status can spawn `phantom --version`; only pay for it
+    // when an issue actually needs the "phantom not on PATH" disambiguation.
+    let phantom_probe_needed = issues
+        .iter()
+        .any(|issue| issue.source == "phantom" && issue.code == "unavailable");
+    let phantom_on_path = phantom_probe_needed && locus_core::phantom_on_path();
     issues
         .iter()
         .map(|issue| {
@@ -167,7 +172,6 @@ mod tests {
                     issue("github", &canary, &canary),
                     issue(&canary, &canary, &canary),
                 ],
-                true,
             )
             .join("\n");
             assert!(!lines.contains(&canary));
@@ -192,11 +196,7 @@ credential_ref = "env:GH_ACME"
 "#,
         )
         .unwrap();
-        let lines = describe_unresolved(
-            &binding,
-            &[issue("github", "environment", "unavailable")],
-            true,
-        );
+        let lines = describe_unresolved(&binding, &[issue("github", "environment", "unavailable")]);
         assert_eq!(lines.len(), 1);
         assert!(
             lines[0].starts_with("binding=acme provider=github source=environment"),
@@ -227,8 +227,7 @@ credential_ref = "phm:GH_TOKEN_SECRET_LOCATOR"
 "#,
         )
         .unwrap();
-        let lines =
-            describe_unresolved(&binding, &[issue("github", "phantom", REVEAL_FAILED)], true);
+        let lines = describe_unresolved(&binding, &[issue("github", "phantom", REVEAL_FAILED)]);
         assert_eq!(lines.len(), 1);
         let line = &lines[0];
         assert!(line.contains("binding=acme"), "{line}");
