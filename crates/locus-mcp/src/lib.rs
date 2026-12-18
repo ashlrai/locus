@@ -35,7 +35,7 @@ use http_session::{
     HttpSessionPinSummary, HttpSessionTenant,
 };
 use locus_core::{
-    build_doctor_report, call_tool_gated, compute_safe_next, control_tools, enforce_policy,
+    build_doctor_report, call_tool_gated, compute_safe_next, control_tools, cwd, enforce_policy,
     find_workspace, gather_doctor_external, load_config, locus_home, split_namespaced_tool,
     tools_for_binding, validate_control_args, verify_claim, verify_session, AdapterTool,
     ApprovalGate, Binding, Session, Store, WorkerManager, VERSION,
@@ -2958,10 +2958,6 @@ fn active_session_bindings() -> Result<Option<ActiveBindings>> {
 
 fn primary_binding(bindings: &[(String, Binding)]) -> Option<&Binding> {
     bindings.first().map(|(_, b)| b)
-}
-
-fn cwd() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 // ─── MCP auto-pin ───────────────────────────────────────────────────────────

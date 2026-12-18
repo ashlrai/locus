@@ -225,7 +225,7 @@ pub(crate) fn existing_store() -> Result<Store> {
     Store::open_existing(&home).map_err(|e| {
         // A seal key that is there but refused (loose mode, symlink, corrupt)
         // carries its own fix; `locus init` would not repair it.
-        if std::fs::symlink_metadata(home.join("daemon.key")).is_ok() {
+        if std::fs::symlink_metadata(locus_core::seal_key_path(&home)).is_ok() {
             return e.into();
         }
         anyhow!(

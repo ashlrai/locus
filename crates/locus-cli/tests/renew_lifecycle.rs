@@ -1,6 +1,10 @@
 //! `locus renew`: opt-in via `policy.max_session_lifetime`, extends only the
 //! live pin, never past the lifetime cap, and is audited.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::text;
+
 use serde_json::Value;
 use std::process::{Command, Output};
 
@@ -32,10 +36,7 @@ fn setup(max_lifetime: Option<&str>) -> Env {
         .output()
         .unwrap();
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     if let Some(lifetime) = max_lifetime {
         let p = home.path().join("bindings/acme.toml");
         let t = std::fs::read_to_string(&p).unwrap();
@@ -47,14 +48,6 @@ fn setup(max_lifetime: Option<&str>) -> Env {
         std::fs::write(&p, t).unwrap();
     }
     Env { home, cwd, cap }
-}
-
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
 }
 
 fn enter(e: &Env, ttl: &str) {

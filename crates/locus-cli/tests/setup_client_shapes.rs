@@ -13,6 +13,8 @@
 //! `LOCUS_AUTO_PIN=cwd`, an unrelated server and key are kept, a second run
 //! leaves the file byte for byte unchanged, and a malformed file is refused
 //! and left untouched.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -37,10 +39,7 @@ fn locus(home: &Path, cwd: &Path, cap: Option<&str>, args: &[&str]) -> Output {
 fn capability(home: &Path, cwd: &Path) -> String {
     let qs = locus(home, cwd, None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    std::fs::read_to_string(home.join("control_capability"))
-        .expect("quickstart persists the control capability")
-        .trim()
-        .to_string()
+    common::read_cap(home).trim().to_string()
 }
 
 #[derive(Clone, Copy)]

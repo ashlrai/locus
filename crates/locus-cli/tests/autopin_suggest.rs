@@ -4,7 +4,7 @@
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::text;
+use common::{json, text};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -69,10 +69,7 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         &["init", "--with-samples"],
     );
     assert!(init.status.success(), "init failed: {init:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     seed_history(home.path(), pins);
     (home, repo, cap)
 }
@@ -101,10 +98,6 @@ fn assert_no_raw_url(s: &str) {
     for bit in RAW_BITS {
         assert!(!s.contains(bit), "raw remote leaked ({bit}): {s}");
     }
-}
-
-fn json(o: &Output) -> serde_json::Value {
-    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("bad json {e}: {o:?}"))
 }
 
 #[test]

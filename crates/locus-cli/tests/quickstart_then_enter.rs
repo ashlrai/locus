@@ -1,6 +1,8 @@
 //! E2E: `locus quickstart` followed by `locus enter acme` from the same
 //! supervising process must succeed (regression for the stale session
 //! authority error seen right after quickstart).
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::process::Command;
 
@@ -29,8 +31,7 @@ fn quickstart_then_enter_switches_binding() {
     let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
 
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home.path());
     let cap = cap.trim();
 
     let enter = locus(home.path(), cwd.path(), Some(cap), &["enter", "acme"]);
@@ -110,8 +111,7 @@ fn quickstart_in_exited_shell(home: &std::path::Path, cwd: &std::path::Path) -> 
         .status()
         .expect("sh runs");
     assert!(status.success());
-    let cap = std::fs::read_to_string(home.join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home);
     let cap = cap.trim().to_string();
     for _ in 0..100 {
         if !locus(home, cwd, Some(&cap), &["whoami"]).status.success() {
@@ -173,7 +173,7 @@ fn enter_shows_expiry_in_the_local_time_zone() {
     let cwd = tempfile::tempdir().unwrap();
     let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let run = |tz: &str, args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_locus"))
             .args(args)

@@ -1,5 +1,7 @@
 //! Agent-facing CLI contracts: `--json` failures stay machine-readable, and
 //! `locus workspace` names default/allowed aliases that have no binding yet.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use serde_json::Value;
 use std::path::Path;
@@ -93,7 +95,7 @@ fn workspace_warns_on_aliases_without_a_binding() {
     let cwd = tempfile::tempdir().unwrap();
     let init = locus(home.path(), cwd.path(), None, &["init", "--with-samples"]);
     assert!(init.status.success(), "{init:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let cap = cap.trim();
 
     let out = locus(

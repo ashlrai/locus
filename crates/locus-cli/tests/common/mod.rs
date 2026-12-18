@@ -26,6 +26,28 @@ pub fn text(o: &Output) -> String {
     )
 }
 
+/// Parse `o.stdout` as JSON, panicking with the full output on failure.
+pub fn json(o: &Output) -> serde_json::Value {
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("bad json {e}: {o:?}"))
+}
+
+/// One audit-event JSON value for fixture writers.
+pub fn ev(ts: &str, op: &str, binding: &str, detail: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"ts": ts, "op": op, "binding": binding, "detail": detail})
+}
+
+/// Contents of the persisted control capability under `home` (the 0600 file
+/// `locus init`/`quickstart` writes). Panics when it cannot be read.
+pub fn read_cap(home: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(locus_core::control_capability_file(home.as_ref()))
+        .expect("read control_capability")
+}
+
+/// [`read_cap`] variant that returns `None` when the file cannot be read.
+pub fn try_read_cap(home: impl AsRef<Path>) -> Option<String> {
+    std::fs::read_to_string(locus_core::control_capability_file(home.as_ref())).ok()
+}
+
 /// Write an executable script via a short-lived `/bin/sh` child so this
 /// multi-threaded test binary never holds an open writable fd to `path`.
 /// Avoids Linux `ETXTBSY` when sibling tests concurrently spawn processes.

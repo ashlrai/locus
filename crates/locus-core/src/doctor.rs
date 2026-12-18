@@ -1067,7 +1067,7 @@ fn audit_summary(
     let mut scope_freeze = 0usize;
     let mut deny = 0usize;
     for ev in scanned {
-        if is_scope_freeze_op(&ev.op) {
+        if is_scope_freeze_near_miss(&ev.op) {
             scope_freeze += 1;
         }
         if is_deny_op(&ev.op) {
@@ -1082,10 +1082,6 @@ fn audit_summary(
         scope_freeze,
         deny,
     }
-}
-
-fn is_scope_freeze_op(op: &str) -> bool {
-    op.contains("scope_freeze")
 }
 
 fn is_deny_op(op: &str) -> bool {
@@ -2077,7 +2073,7 @@ require_pin = true
         assert!(is_deny_op("provider.tool.deny"));
         assert!(is_deny_op("exec.denied_by_policy"));
         // Scope-freeze stays in its own counter, not deny.
-        assert!(is_scope_freeze_op("mcp.scope_freeze"));
+        assert!(is_scope_freeze_near_miss("mcp.scope_freeze"));
         assert!(!is_deny_op("mcp.scope_freeze"));
     }
 

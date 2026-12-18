@@ -34,6 +34,8 @@
 //! against these budgets.
 
 #![cfg(unix)]
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -69,10 +71,7 @@ fn fixture(binary: std::path::PathBuf) -> Fixture {
         qs.status.success(),
         "quickstart failed (never print its output; it can carry capabilities)"
     );
-    f.cap = std::fs::read_to_string(f.home.path().join("control_capability"))
-        .expect("quickstart persists the control capability")
-        .trim()
-        .to_string();
+    f.cap = common::read_cap(f.home.path()).trim().to_string();
     f
 }
 

@@ -1,4 +1,8 @@
 //! Learned winners must pass every apply gate; a weaker match cannot replace one.
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 use locus_core::pin_history;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -11,7 +15,7 @@ fn locus(home: &Path, cwd: &Path, args: &[&str]) -> Output {
         .env_remove("LOCUS_CONTROL_CAPABILITY")
         .args(args);
     if args.contains(&"--apply") {
-        let cap = std::fs::read_to_string(home.join("control_capability")).unwrap();
+        let cap = common::read_cap(home);
         cmd.env("LOCUS_CONTROL_CAPABILITY", cap.trim());
     }
     cmd.output().unwrap()

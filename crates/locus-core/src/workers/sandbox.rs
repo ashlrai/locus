@@ -841,13 +841,13 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
         let dir = tempdir().unwrap();
         let locus_home = dir.path().join("custom-locus-home");
-        let worker_home = locus_home.join("workers").join("sess_test");
+        let worker_home = crate::store::workers_dir(&locus_home).join("sess_test");
         let work_dir = dir.path().join("repo");
         let bin_dir = dir.path().join("toolchain").join("bin");
         fs::create_dir_all(&worker_home).unwrap();
         fs::create_dir_all(&work_dir).unwrap();
         fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(locus_home.join("daemon.key"), "authority-canary").unwrap();
+        fs::write(crate::store::seal_key_path(&locus_home), "authority-canary").unwrap();
         let executable = bin_dir.join("custom-mcp");
         #[cfg(unix)]
         crate::test_support::write_executable_script(&executable, "#!/bin/sh\nexit 0\n", 0o755);
@@ -1060,7 +1060,7 @@ mod tests {
     fn bwrap_args_bind_worker_not_bindings_and_keep_network() {
         let (dir, worker_home, work_dir, executable, _backend) = fixture();
         let locus_home = dir.path().join("custom-locus-home");
-        let bindings = locus_home.join("bindings");
+        let bindings = crate::store::bindings_dir(&locus_home);
         fs::create_dir_all(&bindings).unwrap();
         fs::write(bindings.join("acme.toml"), "alias = \"acme\"").unwrap();
 
@@ -1347,7 +1347,7 @@ mod tests {
             return;
         }
         let (dir, worker_home, work_dir, _executable, _backend) = fixture();
-        let daemon_key = dir.path().join("custom-locus-home").join("daemon.key");
+        let daemon_key = crate::store::seal_key_path(&dir.path().join("custom-locus-home"));
         let spawn = resolve_sandbox_spawn(
             "/bin/cat",
             &[daemon_key.display().to_string()],

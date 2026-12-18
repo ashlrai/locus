@@ -41,10 +41,7 @@ fn quickstart() -> (tempfile::TempDir, tempfile::TempDir, String) {
         .output()
         .expect("locus binary runs");
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .expect("quickstart persists the control capability")
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     (home, cwd, cap)
 }
 

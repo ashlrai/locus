@@ -221,8 +221,7 @@ fn pin_in_exited_shell(home: &Path, cwd: &Path) -> String {
         .status()
         .expect("sh runs");
     assert!(status.success());
-    let cap = std::fs::read_to_string(home.join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home);
     let cap = cap.trim().to_string();
     // The broker notices its supervisor is gone; wait until whoami fails.
     for _ in 0..100 {
@@ -289,7 +288,7 @@ fn force_recovery_without_an_active_pin_preserves_state() {
         .output()
         .unwrap();
     assert!(qs.status.success(), "quickstart: {}", stderr(&qs));
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let leave = locus_cmd(home.path(), cwd.path(), cap.trim(), &["leave"])
         .env_remove("LOCUS_SESSION_ID")
         .output()
@@ -742,7 +741,7 @@ fn live_pin_replacement_still_runs_authorize_control() {
         .output()
         .unwrap();
     assert!(qs.status.success(), "quickstart: {}", stderr(&qs));
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let cap = cap.trim();
     assert!(locus(home.path(), cwd.path(), cap, &["whoami"])
         .status
@@ -932,7 +931,7 @@ fn dead_pin_without_persisted_capability_is_refused() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert!(!home.path().join("control_capability").exists());
+    assert!(!locus_core::control_capability_file(home.path()).exists());
     let before = active_bytes(home.path());
     wait_dead(home.path(), cwd.path(), &cap);
 

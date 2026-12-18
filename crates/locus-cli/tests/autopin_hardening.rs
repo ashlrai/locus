@@ -17,7 +17,7 @@
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::text;
+use common::{json, text};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -75,10 +75,7 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         &["init", "--with-samples"],
     );
     assert!(init.status.success(), "init failed: {init:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     let key = pin_history::history_key(home.path()).unwrap();
     let hash = pin_history::keyed_hash(&key, &normalize_remote_url(URL));
     let mut n = 0;
@@ -101,10 +98,6 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         }
     }
     (home, repo, cap)
-}
-
-fn json(o: &Output) -> serde_json::Value {
-    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("bad json {e}: {o:?}"))
 }
 
 fn binding_id(home: &Path, alias: &str) -> String {

@@ -45,9 +45,7 @@ impl Env {
     }
 
     fn cap(&self) -> Option<String> {
-        std::fs::read_to_string(self.home().join("control_capability"))
-            .ok()
-            .map(|c| c.trim().to_string())
+        common::try_read_cap(self.home()).map(|c| c.trim().to_string())
     }
 
     fn run_with(&self, args: &[&str], cap: Option<&str>, extra: &[(&str, &str)]) -> Output {

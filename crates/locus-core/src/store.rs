@@ -359,23 +359,31 @@ impl Store {
     }
 
     pub fn bindings_dir(&self) -> PathBuf {
-        self.home.join("bindings")
+        bindings_dir(&self.home)
     }
 
     pub fn workspaces_dir(&self) -> PathBuf {
-        self.home.join("workspaces")
+        workspaces_dir(&self.home)
     }
 
     pub fn approvals_dir(&self) -> PathBuf {
-        self.home.join("approvals")
+        approvals_dir(&self.home)
     }
 
     pub fn engagements_dir(&self) -> PathBuf {
-        self.home.join("engagements")
+        engagements_dir(&self.home)
     }
 
     pub fn archives_dir(&self) -> PathBuf {
-        self.home.join("archives")
+        archives_dir(&self.home)
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        sessions_dir(&self.home)
+    }
+
+    pub fn workers_dir(&self) -> PathBuf {
+        workers_dir(&self.home)
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -383,11 +391,11 @@ impl Store {
     }
 
     pub fn seal_key_path(&self) -> PathBuf {
-        self.home.join("daemon.key")
+        seal_key_path(&self.home)
     }
 
     pub fn active_session_path(&self) -> PathBuf {
-        self.home.join("sessions").join("active.json")
+        sessions_dir(&self.home).join("active.json")
     }
 
     pub fn audit_path(&self) -> PathBuf {
@@ -1392,8 +1400,7 @@ impl Store {
     }
 
     pub fn run_session_path(&self, suffix: &str) -> PathBuf {
-        self.home
-            .join("sessions")
+        self.sessions_dir()
             .join(format!("run-{}.json", sanitize_session_suffix(suffix)))
     }
 
@@ -1448,8 +1455,7 @@ impl Store {
     }
 
     pub fn ci_session_path(&self, suffix: &str) -> PathBuf {
-        self.home
-            .join("sessions")
+        self.sessions_dir()
             .join(format!("ci-{}.json", sanitize_session_suffix(suffix)))
     }
 
@@ -1470,7 +1476,7 @@ impl Store {
         if !wh.exists() {
             return;
         }
-        let Ok(workers_root) = self.home.join("workers").canonicalize() else {
+        let Ok(workers_root) = self.workers_dir().canonicalize() else {
             return;
         };
         let Ok(canonical) = wh.canonicalize() else {
@@ -1487,7 +1493,7 @@ impl Store {
         self.revoke_session_authority(session)?;
         self.remove_worker_home_if_safe(&session.worker_home);
         if path.exists()
-            && path.starts_with(self.home.join("sessions"))
+            && path.starts_with(self.sessions_dir())
             && path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1727,7 +1733,7 @@ impl Store {
         {
             return Ok(None);
         }
-        let dir = self.home.join("sessions");
+        let dir = self.sessions_dir();
         if !dir.exists() {
             return Ok(None);
         }
@@ -1934,8 +1940,7 @@ impl Store {
 
         let key = self.seal_key()?;
         let worker_home = self
-            .home
-            .join("workers")
+            .workers_dir()
             .join(format!("pending-{}", binding.alias));
         let mut session = Session::new_with_authority(
             &binding.id,
@@ -1949,7 +1954,7 @@ impl Store {
             worker_home.display().to_string(),
             &key,
         );
-        let worker_home = self.home.join("workers").join(&session.session_id);
+        let worker_home = self.workers_dir().join(&session.session_id);
         fs::create_dir_all(&worker_home)?;
         fs::create_dir_all(worker_home.join("gh"))?;
         fs::create_dir_all(worker_home.join("aws"))?;
@@ -2037,7 +2042,7 @@ impl Store {
     }
 
     fn canonical_session_path(&self, path: &Path) -> Result<PathBuf> {
-        let sessions_dir = self.home.join("sessions");
+        let sessions_dir = self.sessions_dir();
         let sessions = fs::canonicalize(&sessions_dir)?;
         let parent = path
             .parent()
@@ -4541,10 +4546,62 @@ fn git_toplevel(cwd: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
+/// `bindings/` under `home` — free function so read-only observers resolve
+/// the layout without opening (initializing) a `Store`.
+pub fn bindings_dir(home: &Path) -> PathBuf {
+    home.join("bindings")
+}
+
+/// `workspaces/` under `home`.
+pub fn workspaces_dir(home: &Path) -> PathBuf {
+    home.join("workspaces")
+}
+
+/// `approvals/` under `home`.
+pub fn approvals_dir(home: &Path) -> PathBuf {
+    home.join("approvals")
+}
+
+/// `engagements/` under `home`.
+pub fn engagements_dir(home: &Path) -> PathBuf {
+    home.join("engagements")
+}
+
+/// `archives/` under `home`.
+pub fn archives_dir(home: &Path) -> PathBuf {
+    home.join("archives")
+}
+
+/// `sessions/` under `home`.
+pub fn sessions_dir(home: &Path) -> PathBuf {
+    home.join("sessions")
+}
+
+/// `workers/` under `home` — per-session worker homes.
+pub fn workers_dir(home: &Path) -> PathBuf {
+    home.join("workers")
+}
+
+/// `audit/` under `home`.
+pub fn audit_dir(home: &Path) -> PathBuf {
+    home.join("audit")
+}
+
+/// `budgets/` under `home` — per-session call counters.
+pub fn budgets_dir(home: &Path) -> PathBuf {
+    home.join("budgets")
+}
+
+/// `daemon.key` under `home` — free function so init / dry-run gating checks
+/// resolve the seal-key path without opening (initializing) a `Store`.
+pub fn seal_key_path(home: &Path) -> PathBuf {
+    home.join("daemon.key")
+}
+
 /// `audit/events.jsonl` under `home` — free function so read-only observers
 /// resolve the log without opening (initializing) a `Store`.
 pub fn audit_events_path(home: &Path) -> PathBuf {
-    home.join("audit").join("events.jsonl")
+    audit_dir(home).join("events.jsonl")
 }
 
 /// Stream parsed [`AuditEvent`] records from `path`, skipping blank and
@@ -4673,6 +4730,11 @@ pub fn user_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// Current working directory, `"."` when the platform cannot report it.
+pub fn cwd() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
 pub fn locus_home() -> Result<PathBuf> {
     if let Some(h) = std::env::var_os("LOCUS_HOME").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
@@ -4751,7 +4813,7 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         assert!(super::Store::open_existing(&home).is_err());
         assert!(
-            !home.join("daemon.key").exists(),
+            !seal_key_path(&home).exists(),
             "open_existing minted a seal key"
         );
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -4780,7 +4842,7 @@ mod tests {
         let home = d.path().join("home");
         super::Store::open(&home).unwrap();
         // Errors name the key where it is read: under the canonical home.
-        let key = std::fs::canonicalize(&home).unwrap().join("daemon.key");
+        let key = seal_key_path(&std::fs::canonicalize(&home).unwrap());
         assert!(super::Store::open_existing(&home).is_ok());
 
         // Group/other readable key is refused.
@@ -4825,7 +4887,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         super::Store::open(&home).unwrap();
-        let key = std::fs::canonicalize(&home).unwrap().join("daemon.key");
+        let key = seal_key_path(&std::fs::canonicalize(&home).unwrap());
         // Not hex ('Q' must never be quoted back), then hex of the wrong length.
         for body in ["Q".repeat(64), "ab".repeat(8)] {
             crate::fs_atomic::write_private(&key, body.as_bytes()).unwrap();
@@ -4944,7 +5006,7 @@ mod tests {
         let home = tmp.path().join("home");
         let store = Store::open(&home).unwrap();
         let key = store.seal_key().unwrap();
-        let key_path = home.join("daemon.key");
+        let key_path = seal_key_path(&home);
 
         // A vanished daemon.key used to silently re-mint a *different* key
         // (breaking every seal this store wrote). The cached key is the one
@@ -6062,9 +6124,8 @@ credential_ref = "ghp_UNSAFE/CANARY"
 
         let path = store.active_session_path();
         let mut s: Session = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        s.worker_home = dir
-            .path()
-            .join("workers")
+        s.worker_home = store
+            .workers_dir()
             .join("..")
             .join("victim")
             .display()
@@ -6097,7 +6158,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         fs::create_dir_all(&victim).unwrap();
         fs::write(victim.join("keep.txt"), "keep").unwrap();
 
-        let workers = dir.path().join("workers");
+        let workers = store.workers_dir();
         fs::create_dir_all(&workers).unwrap();
         let link = workers.join("escape");
         std::os::unix::fs::symlink(&victim, &link).unwrap();
@@ -6773,17 +6834,17 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let home = store.home().to_path_buf();
-        let sessions = fs::canonicalize(home.join("sessions")).unwrap();
+        let sessions = fs::canonicalize(store.sessions_dir()).unwrap();
 
         // Store-built spelling: no second realpath, same canonical answer.
         assert_eq!(
             store
-                .canonical_session_path(&home.join("sessions").join("active.json"))
+                .canonical_session_path(&store.sessions_dir().join("active.json"))
                 .unwrap(),
             sessions.join("active.json")
         );
         // A different spelling that still resolves to sessions/ is accepted.
-        std::os::unix::fs::symlink(home.join("sessions"), home.join("alias")).unwrap();
+        std::os::unix::fs::symlink(store.sessions_dir(), home.join("alias")).unwrap();
         assert_eq!(
             store
                 .canonical_session_path(&home.join("alias").join("active.json"))
@@ -6796,7 +6857,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         for parent in [
             home.join("elsewhere"),
             home.join("decoy"),
-            home.join("sessions").join(".."),
+            store.sessions_dir().join(".."),
         ] {
             assert!(matches!(
                 store.canonical_session_path(&parent.join("active.json")),

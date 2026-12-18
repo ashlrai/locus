@@ -26,10 +26,7 @@ fn fixture() -> Fixture {
     };
     let qs = f.locus(&["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    f.cap = std::fs::read_to_string(f.home.path().join("control_capability"))
-        .expect("quickstart persists the control capability")
-        .trim()
-        .to_string();
+    f.cap = common::read_cap(f.home.path()).trim().to_string();
     f
 }
 
