@@ -275,8 +275,10 @@ fn engagement_close_plans_meta_update_and_keeps_binding_and_vault() {
     let p = plan(root, &["engagement", "close", "acme"]);
     assert_eq!(p["command"], "locus engagement close acme");
     assert_eq!(actions(&p), ["create"]);
-    assert!(std::path::Path::new(p["changes"][0]["target"].as_str().unwrap())
-        .ends_with("engagements/acme.json"));
+    assert!(
+        std::path::Path::new(p["changes"][0]["target"].as_str().unwrap())
+            .ends_with("engagements/acme.json")
+    );
     assert!(notes(&p)
         .iter()
         .any(|n| n.contains("binding file and vault secrets are kept")));
@@ -600,8 +602,10 @@ fn binding_rm_and_migrate_and_offboard_plan_deletes() {
     let p = plan(root, &["binding", "rm", "acme", "--yes"]);
     assert_eq!(p["command"], "locus binding rm acme");
     assert_eq!(actions(&p), ["delete"]);
-    assert!(std::path::Path::new(p["changes"][0]["target"].as_str().unwrap())
-        .ends_with("bindings/acme.toml"));
+    assert!(
+        std::path::Path::new(p["changes"][0]["target"].as_str().unwrap())
+            .ends_with("bindings/acme.toml")
+    );
 
     // An env: ref needs no migration: zero changes + the --write note.
     let p = plan(root, &["binding", "migrate-credential-refs", "acme"]);

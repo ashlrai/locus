@@ -9038,7 +9038,8 @@ fn cmd_agent_setup(
             // Every client with an on-disk config: one location table
             // (`client_mcp_config`), shared with `locus setup` and the probe.
             "claude" | "cursor" | "gemini" | "codex" | "grok" => {
-                match client_mcp_config(c, &project, locus_core::store::user_home_dir().as_deref()) {
+                match client_mcp_config(c, &project, locus_core::store::user_home_dir().as_deref())
+                {
                     // Project file, plus the user file only when it already
                     // exists. merge_mcp_json preserves other keys.
                     Some(ClientMcpConfig::Json {
@@ -10205,8 +10206,12 @@ fn cmd_setup(
         return Ok(());
     }
 
-    let config = client_mcp_config(client, &cwd(), locus_core::store::user_home_dir().as_deref())
-        .with_context(|| format!("no known MCP config path for client: {client}"))?;
+    let config = client_mcp_config(
+        client,
+        &cwd(),
+        locus_core::store::user_home_dir().as_deref(),
+    )
+    .with_context(|| format!("no known MCP config path for client: {client}"))?;
 
     if dry_run {
         let mut plan = dry_run::Plan::new(format!("locus setup --client {client}"));

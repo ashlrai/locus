@@ -419,9 +419,8 @@ fn apply_and_dry_run_choose_git_root_from_a_subdirectory() {
         &["autopin", "suggest", "--apply", "--dry-run", "--json"],
     );
     assert!(preview.status.success(), "{preview:?}");
-    let preview_target = std::path::PathBuf::from(
-        json(&preview)["changes"][0]["target"].as_str().unwrap(),
-    );
+    let preview_target =
+        std::path::PathBuf::from(json(&preview)["changes"][0]["target"].as_str().unwrap());
     assert_eq!(
         preview_target
             .parent()

@@ -240,7 +240,13 @@ fn plan_is_the_default_and_leaves_every_byte() {
             let changes = plan["changes"].as_array().unwrap();
             let targets: Vec<String> = changes
                 .iter()
-                .map(|c| format!("{} {}", c["action"], c["target"].as_str().unwrap_or_default().replace('\\', "/")))
+                .map(|c| {
+                    format!(
+                        "{} {}",
+                        c["action"],
+                        c["target"].as_str().unwrap_or_default().replace('\\', "/")
+                    )
+                })
                 .collect();
             for needle in [
                 "delete",

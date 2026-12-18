@@ -113,7 +113,14 @@ fn issue_177_older_npm_wrapper_preserves_newer_binary() {
     .env("USERPROFILE", home.path())
     .current_dir(root);
     #[cfg(windows)]
-    for key in ["SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC"] {
+    for key in [
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "COMSPEC",
+    ] {
         if let Some(val) = std::env::var_os(key) {
             cmd.env(key, val);
         }
