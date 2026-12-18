@@ -144,6 +144,8 @@ mod status_doctor_output;
 mod status_pin_expiry;
 #[path = "status_require_pin.rs"]
 mod status_require_pin;
+#[path = "status_session_states.rs"]
+mod status_session_states;
 #[path = "stdout_closed.rs"]
 mod stdout_closed;
 #[path = "switch_events_forensics.rs"]
