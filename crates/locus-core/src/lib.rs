@@ -67,38 +67,30 @@ mod sandbox_fail_closed_unreadable;
 pub(crate) mod test_support;
 
 pub use adapter_registry::{
-    build_release_manifest, build_release_manifest_from, builtin_manifest, ed25519_public_key_b64,
-    list_adapters, parse_ed25519_signing_key, parse_manifest, parse_release_manifest,
-    parse_trust_keys_env, release_manifest_json, sign_entry_ed25519, sign_entry_material,
-    sign_entry_material_ed25519, sign_release_manifest, verify_entry_with_keys,
-    verify_manifest_with_keys, verify_release_manifest_against, verify_release_manifest_with_keys,
-    AdapterManifestEntry, EntryVerifyStatus, RegistryKeyMaterial, RegistryTrustKey,
-    LOCUS_ADAPTER_TRUST_KEYS_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV, RELEASE_MANIFEST_SCHEMA,
-    SIG_SCHEME_ED25519, SIG_SCHEME_HMAC_SHA256,
+    build_release_manifest, builtin_manifest, ed25519_public_key_b64, list_adapters,
+    parse_ed25519_signing_key, parse_manifest, parse_release_manifest, release_manifest_json,
+    sign_release_manifest, verify_manifest_with_keys, verify_release_manifest_with_keys,
+    EntryVerifyStatus, RegistryTrustKey, LOCUS_REGISTRY_SIGNING_KEY_ENV,
 };
 pub use adapter_trust::{
     adapter_trust_keys_path, add_ed25519_trust_key, list_trust_keys_file,
-    list_trust_keys_with_origin, load_merged_trust_keys, load_merged_trust_keys_default,
-    TrustKeyListing, TrustKeyOrigin, ADAPTER_TRUST_DIR_NAME, ADAPTER_TRUST_KEYS_FILE_NAME,
-    ADAPTER_TRUST_KEYS_VERSION,
+    list_trust_keys_with_origin, load_merged_trust_keys, TrustKeyListing, TrustKeyOrigin,
 };
 pub use adapters::{
     call_tool, call_tool_gated, control_tool, control_tools, enforce_policy, known_providers,
-    tools_for_binding, validate_control_args, AdapterTool, ApprovalGate, ToolCallResult,
+    tools_for_binding, validate_control_args, AdapterTool, ApprovalGate,
 };
 pub use agent_report::{
     agent_md_content, agent_md_path, agent_report_from_doctor, client_mcp_config,
     compute_safe_next, mcp_agent_env, probe_agent_options, probe_mcp_registered, verify_session,
-    workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions, AgentStatus,
-    ClaudeMcpScope, ClientMcpConfig, McpRegistered, SessionVerificationPack,
-    AGENT_REPORT_JSON_KEYS, REQUIRED_SERVERS,
+    workspace_stub_toml, AgentReport, AgentStatus, ClientMcpConfig, McpRegistered,
+    SessionVerificationPack,
 };
 pub use approval::notifications_enabled;
 pub use approval::{
     args_digest, escape_applescript, external_approval_authority_enabled,
-    format_dual_control_progress, format_grants_progress, mint_approval_id, required_grant_count,
-    validate_approval_id, ApprovalAuthority, ApprovalGrant, ApprovalRecord, ApprovalStatus,
-    EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
+    format_dual_control_progress, format_grants_progress, required_grant_count, ApprovalRecord,
+    ApprovalStatus, EXTERNAL_APPROVAL_AUTHORITY_BLOCKER,
 };
 pub use authority_anchor::{
     capability_overwrite_refused, control_capability_file, control_capability_status,
@@ -107,91 +99,54 @@ pub use authority_anchor::{
     run_authority_anchor_server_if_requested, unpersist_control_capability,
     ControlCapabilityStatus, CONTROL_CAPABILITY_ENV, EXECUTOR_CAPABILITY_ENV,
 };
-pub use autopin::{resolve_auto_pin, AutoPinTarget};
 pub use binding::{
-    nearest_alias, validate_name_component, Binding, BindingBody, BindingSummary, Policy,
-    PolicyRule, ProviderBinding, Scope, UpstreamSpec,
+    nearest_alias, validate_name_component, Binding, BindingBody, Policy, PolicyRule,
+    ProviderBinding, Scope, UpstreamSpec,
 };
-pub use config::{
-    env_bool, env_truthy, load_config, parse_env_bool, AutopinConfig, AutopinRemote, AutopinStatus,
-    LocusConfig, NotifyConfig,
-};
+pub use config::{env_bool, env_truthy, load_config, LocusConfig, NotifyConfig};
 pub use credential::{
-    collect_unresolved_phm_refs, credential_metadata, inject_keys_for_provider,
-    migrate_legacy_phantom_ref, phantom_on_path, resolve, resolve_binding_secrets,
-    safe_provider_label, CredentialMetadata, CredentialRef, CredentialResolutionIssue,
+    collect_unresolved_phm_refs, credential_metadata, migrate_legacy_phantom_ref, phantom_on_path,
+    resolve, safe_provider_label, CredentialRef, CredentialResolutionIssue,
 };
 pub use doctor::{
-    build_doctor_report, control_capability_findings, count_near_misses, filter_audit_events,
-    gather_doctor_external, AuditSummary, DoctorExternal, DoctorIssue, DoctorPin, DoctorReport,
-    DoctorVerdict, IssueSeverity, McpMultiTenantHealth, NearMissSummary,
-};
-pub use engagement::{
-    client_binding_template, close_checklist, engagement_readme, EngagementCloseResult,
-    EngagementMeta,
+    build_doctor_report, control_capability_findings, filter_audit_events, gather_doctor_external,
+    DoctorExternal, DoctorReport, DoctorVerdict, IssueSeverity,
 };
 pub use error::{LocusError, Result};
 pub use events::{
-    assert_export_body_no_secrets, export_content_type, export_events, post_audit_webhook,
-    resolve_audit_webhook_url, webhook_url_safe_label, EventsExportFormat, EventsExportOptions,
-    EventsExportSink, FleetPulseEvent, AUDIT_WEBHOOK_TIMEOUT_SECS, AUDIT_WEBHOOK_URL_ENV,
+    export_content_type, export_events, post_audit_webhook, resolve_audit_webhook_url,
+    webhook_url_safe_label, EventsExportFormat, EventsExportOptions, EventsExportSink,
+    AUDIT_WEBHOOK_URL_ENV,
 };
-pub use forensics::{export_forensics_pack, ForensicsExportOptions, DEFAULT_AUDIT_LAST};
+pub use forensics::{export_forensics_pack, ForensicsExportOptions};
 pub use graph::{
-    decrypt_graph, default_export_filename, encrypt_graph, resolve_passphrase, source_host,
-    GraphEnvelope, GraphExportResult, GraphImportResult, GraphListEntry, GraphMeta,
-    WorkspaceTemplate, ENV_PASSPHRASE as GRAPH_PASSPHRASE_ENV, GRAPH_VERSION, MAGIC as GRAPH_MAGIC,
+    decrypt_graph, default_export_filename, encrypt_graph, resolve_passphrase, GraphEnvelope,
+    GraphMeta, ENV_PASSPHRASE as GRAPH_PASSPHRASE_ENV, MAGIC as GRAPH_MAGIC,
 };
 pub use isolation::{
     build_ci_env_map, build_isolated_env, build_isolated_env_for_provider_opts,
     build_isolated_env_opts, ci_secrets_allowed, find_executable_on_path, find_file_in_paths,
     find_on_path, is_executable_file, is_runtime_env_key, IsolatedEnv,
 };
-pub use marketplace::{
-    fetch_index, fetch_manifest, install_adapter, installed_manifests, load_index_sources,
-    load_installed_manifest, redact_url_for_display, save_index_sources, search_indexes,
-    uninstall_adapter, validate_index_url, CommunityAdapterManifest, CommunityIndexEntry,
-    IndexSource, ADAPTERS_DIR,
-};
 pub use offboard::{apply as offboard_apply, inventory as offboard_inventory, OffboardOutcome};
 pub use onboard::steps;
-pub use onboard::{
-    detect_ambient_candidates, DetectedCandidate, OnboardPlan, PlannedBinding, ONBOARD_PLAN_FILE,
-};
-pub use policy::{glob_match, Decision, PolicyVerdict};
-pub use recipes::{
-    all_recipes, get_recipe, recipe_toml_snippet, suggest_for_provider, RecipeReadiness,
-    SandboxCompatibility, UpstreamRecipe,
-};
+pub use onboard::{detect_ambient_candidates, OnboardPlan, PlannedBinding};
+pub use recipes::{all_recipes, recipe_toml_snippet, suggest_for_provider};
 pub use seal::{constant_time_eq, SealKey};
 pub use session::{
-    binding_fingerprint, namespace_tool, parse_ttl, split_namespaced_tool, PinSource, Session,
-    SessionAuthority, SessionAuthorityAnchor, SessionBackingType, SessionMode,
-    CURRENT_SEAL_VERSION,
+    parse_ttl, split_namespaced_tool, PinSource, Session, SessionAuthority, SessionBackingType,
+    SessionMode,
 };
-pub use siem_export::{events_since, parse_since, SIEM_SCHEMA};
 pub use store::{
-    approvals_dir, archives_dir, audit_dir, audit_events_path, bindings_dir, budgets_dir, cwd,
-    engagements_dir, is_safe_mcp_grant_id, list_approvals_in, locus_home, parse_mcp_grant_token,
-    renew_bounds, renew_identity_check, scan_audit_ops, seal_key_path, sessions_dir, workers_dir,
-    workspaces_dir, ApprovalsHealth, AuditEvent, CredentialRefMigration, McpGrant,
-    McpGrantAuthError, PinnedBindings, ProviderView, ResolvedSession, RuntimeDrift, Store, Whoami,
+    approvals_dir, audit_events_path, bindings_dir, cwd, is_safe_mcp_grant_id, list_approvals_in,
+    locus_home, parse_mcp_grant_token, renew_bounds, renew_identity_check, scan_audit_ops,
+    seal_key_path, sessions_dir, AuditEvent, McpGrant, McpGrantAuthError, PinnedBindings,
+    ResolvedSession, RuntimeDrift, Store, Whoami,
 };
 pub use swarm::SwarmGraph;
-pub use ticket::{
-    mint_ticket, verify_ticket, CapabilityTicket, DEFAULT_TICKET_TTL_SECS, TICKET_ID_PREFIX,
-};
-pub use verify::{
-    count_low_confidence_audit_signals, doctor_low_confidence_message, verify_claim,
-    ClaimVerification, DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN, DOCTOR_LOW_CONFIDENCE_AUDIT_THRESHOLD,
-};
+pub use verify::verify_claim;
 pub use workers::{
-    mcp_config_from_upstream, restricted_worker_path, sandbox_enabled, sandbox_from_env,
-    sandbox_no_network_enabled, sandbox_no_network_from_env, CompositeWorkerManager,
-    McpStdioBackend, McpStdioClient, McpStdioConfig, SyntheticBackend, UpstreamTool, WorkerBackend,
-    WorkerKey, WorkerManager, WorkerSlot, WorkerState, WorkerToolResult, ENV_WORKER_IDLE_SECS,
-    ENV_WORKER_SANDBOX, ENV_WORKER_SANDBOXED, ENV_WORKER_SANDBOX_BACKEND,
-    ENV_WORKER_SANDBOX_NO_NETWORK,
+    CompositeWorkerManager, McpStdioBackend, McpStdioConfig, SyntheticBackend, WorkerManager,
 };
 pub use workspace::{find_workspace, path_entry_exists, stage_file_replace, WorkspaceConfig};
 
