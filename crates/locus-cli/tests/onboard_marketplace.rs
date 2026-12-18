@@ -333,7 +333,7 @@ fn install_linear_fixture(
 fn binding_from_adapter_errors_keep_operator_input_out_of_diagnostics() {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
-    locus_core::Store::open(home.path()).unwrap();
+    common::open_store(home.path());
     install_linear_fixture(home.path());
 
     for (credential, scope, hint) in [

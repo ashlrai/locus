@@ -1378,6 +1378,60 @@ fn child_exit_code(status: &std::process::ExitStatus) -> i32 {
     1
 }
 
+/// After a child's spawn + audit record: surface the spawn error, then exit
+/// with the child's own code when it is non-zero. `Ok` only on exit 0.
+fn finish_child_run(spawned: Result<std::process::ExitStatus>) -> Result<()> {
+    let status = spawned?;
+    if !status.success() {
+        std::process::exit(child_exit_code(&status));
+    }
+    Ok(())
+}
+
+/// `env_clear` + the isolated vars (+ an optional executor grant) — the one
+/// way a credential-bearing child env is applied to a command.
+fn apply_isolated_child_env<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>>(
+    child: &mut Command,
+    vars: impl IntoIterator<Item = (K, V)>,
+    executor_capability: Option<&str>,
+) {
+    child.env_clear();
+    for (k, v) in vars {
+        child.env(k, v);
+    }
+    if let Some(cap) = executor_capability {
+        child.env(locus_core::EXECUTOR_CAPABILITY_ENV, cap);
+    }
+}
+
+/// A stdio-inheriting command for an isolated child ([`apply_isolated_child_env`]).
+fn isolated_child_command(
+    program: &str,
+    rest: &[String],
+    iso: &IsolatedEnv,
+    executor_capability: Option<&str>,
+) -> Command {
+    let mut child = Command::new(program);
+    child
+        .args(rest)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    apply_isolated_child_env(&mut child, iso.vars.iter(), executor_capability);
+    child
+}
+
+/// One stderr line per unresolved credential (never a value or locator).
+fn warn_unresolved_credentials(cred_lines: &[String]) {
+    for line in cred_lines {
+        eprintln!(
+            "{} unresolved credential, child runs without it (--strict-creds to fail): {}",
+            "warn".yellow(),
+            line
+        );
+    }
+}
+
 /// Set from CLI-owned arguments so early failures also report errors as JSON.
 static JSON_ERRORS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Set when `--debug` is passed so error formatting includes cause chains and backtraces.
@@ -1410,11 +1464,7 @@ fn raw_error_hint(e: &anyhow::Error) -> Option<String> {
         // A delegated-session variable makes Locus look only for that session;
         // "no active pin" alone sends the operator to re-pin, which cannot help.
         locus_core::LocusError::NotPinned => {
-            let id = std::env::var("LOCUS_SESSION_ID").ok()?;
-            let id = id.trim();
-            if id.is_empty() {
-                return None;
-            }
+            let id = locus_core::env_selected_session_id()?;
             return Some(format!(
                 "LOCUS_SESSION_ID={id} is set in this shell, so Locus ignores your `locus enter` pin and looks \
                  for that one session, which no longer exists (expired, or removed); run `unset LOCUS_SESSION_ID` to use your pin"
@@ -2332,17 +2382,11 @@ fn store() -> Result<Store> {
     Store::open_default().context("open locus store")
 }
 
-fn exact_session_selected() -> bool {
-    env::var("LOCUS_SESSION_ID")
-        .ok()
-        .is_some_and(|id| !id.trim().is_empty())
-}
-
 /// Environment selection is a confinement signal, never an authority signal.
 /// The selected session must exist and carry a valid store seal; run/CI/MCP
 /// sessions remain delegated even if their descriptive client labels are edited.
 fn delegated_child_session(s: &Store) -> Result<Option<Session>> {
-    let selected = exact_session_selected();
+    let selected = locus_core::explicit_session_selected();
     let session = match s.require_active() {
         Ok(session) => session,
         Err(_) if !selected && s.active_session()?.is_none() => return Ok(None),
@@ -4652,7 +4696,7 @@ fn cmd_exec(
     trace.mark("store_open");
     // An explicit session id is the delegated gate. It verifies the seal and
     // the broker once, and it refuses before --expect when that check fails.
-    if exact_session_selected() {
+    if locus_core::explicit_session_selected() {
         if let Some(session) = delegated_child_session(&s)? {
             return exec_delegated(&s, &session, &args, resolve_secrets, expect);
         }
@@ -4664,14 +4708,14 @@ fn cmd_exec(
             // A pin file that fails the seal or the broker matches
             // `delegated_child_session`: the error is the authority failure,
             // and --expect does not run.
-            if !exact_session_selected() && s.active_session()?.is_none() {
+            if !locus_core::explicit_session_selected() && s.active_session()?.is_none() {
                 if let Some(want) = expect {
                     check_expected_alias(&s, None, want)?;
                 }
                 // The store's "no active pin" text already names
                 // `locus enter <alias>`; a context prefix would repeat it.
                 return Err(wedged_session_recovery(anyhow::Error::new(e)));
-            } else if !exact_session_selected() {
+            } else if !locus_core::explicit_session_selected() {
                 return Err(e).context("verify selected session authority");
             }
             return Err(wedged_session_recovery(anyhow::Error::new(e)))
@@ -4730,8 +4774,7 @@ fn cmd_exec(
     if let Some(route) = &route {
         route.prepare_env(&mut iso)?;
     }
-    let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
-    let cred_lines = cred_diag::describe_unresolved(child_binding, &cred_issues, cred_phantom);
+    let cred_lines = cred_diag::refined_lines(&s, child_binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         return Err(strict_creds_refused(&child_binding.alias, &cred_lines));
     }
@@ -4740,23 +4783,14 @@ fn cmd_exec(
     trace.mark("executor_grant");
 
     let program = &args[0];
-    let rest = &args[1..];
-
-    let mut child = Command::new(program);
-    child
-        .args(rest)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .env_clear();
-    for (k, v) in &iso.vars {
-        child.env(k, v);
-    }
     // Verify operator launch authority above, but do not let a single-provider
     // CLI use that authority to start workers for sibling providers.
-    if route.is_none() {
-        child.env(locus_core::EXECUTOR_CAPABILITY_ENV, executor_capability);
-    }
+    let mut child = isolated_child_command(
+        program,
+        &args[1..],
+        &iso,
+        route.is_none().then_some(executor_capability.as_str()),
+    );
 
     eprintln!(
         "{} exec as {} ({}) — scrubbed {} ambient · resolved {} secret(s)",
@@ -4766,13 +4800,7 @@ fn cmd_exec(
         iso.scrubbed.len(),
         iso.secrets_resolved
     );
-    for line in &cred_lines {
-        eprintln!(
-            "{} unresolved credential, child runs without it (--strict-creds to fail): {}",
-            "warn".yellow(),
-            line
-        );
-    }
+    warn_unresolved_credentials(&cred_lines);
 
     let spawned = run_child(&mut child, program);
     trace.mark("spawn_wait");
@@ -4793,11 +4821,7 @@ fn cmd_exec(
     trace.mark("audit");
     // process::exit below does not run destructors.
     drop(route_home);
-    let status = spawned?;
-    if !status.success() {
-        std::process::exit(child_exit_code(&status));
-    }
-    Ok(())
+    finish_child_run(spawned)
 }
 
 fn cmd_ci(sub: CiCmd, json: bool, dry_run: bool) -> Result<()> {
@@ -4997,8 +5021,7 @@ fn cmd_ci_run(
 
     // Child gets full isolated env (may resolve secrets for the command to work).
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
-    let cred_lines = cred_diag::describe_unresolved(&binding, &cred_issues, cred_phantom);
+    let cred_lines = cred_diag::refined_lines(&s, &binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_ci_session(&ci_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5006,19 +5029,7 @@ fn cmd_ci_run(
     let executor_capability = s.grant_executor_capability(&session)?;
 
     let program = &args[0];
-    let rest = &args[1..];
-
-    let mut child = Command::new(program);
-    child
-        .args(rest)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .env_clear();
-    for (k, v) in &iso.vars {
-        child.env(k, v);
-    }
-    child.env(locus_core::EXECUTOR_CAPABILITY_ENV, executor_capability);
+    let mut child = isolated_child_command(program, &args[1..], &iso, Some(&executor_capability));
 
     eprintln!(
         "{} ci run as {} ({}) — ttl_until={} · scrubbed {} · resolved {} secret(s)",
@@ -5029,13 +5040,7 @@ fn cmd_ci_run(
         iso.scrubbed.len(),
         iso.secrets_resolved
     );
-    for line in &cred_lines {
-        eprintln!(
-            "{} unresolved credential, child runs without it (--strict-creds to fail): {}",
-            "warn".yellow(),
-            line
-        );
-    }
+    warn_unresolved_credentials(&cred_lines);
 
     let spawned = run_child(&mut child, program);
     let (exit, spawn_error) = child_audit_fields(&spawned);
@@ -5054,11 +5059,7 @@ fn cmd_ci_run(
 
     let _ = s.cleanup_ci_session(&ci_path, &session);
 
-    let status = spawned?;
-    if !status.success() {
-        std::process::exit(child_exit_code(&status));
-    }
-    Ok(())
+    finish_child_run(spawned)
 }
 
 /// One-shot temporary pin for a child command. Does not overwrite active.json
@@ -5146,8 +5147,7 @@ fn cmd_run(
     }
 
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let (cred_issues, cred_phantom) = cred_diag::refine_exec_issues(&s, &iso.secrets_failed);
-    let cred_lines = cred_diag::describe_unresolved(&binding, &cred_issues, cred_phantom);
+    let cred_lines = cred_diag::refined_lines(&s, &binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_run_session(&run_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5172,19 +5172,7 @@ fn cmd_run(
     }
 
     let program = &args[0];
-    let rest = &args[1..];
-
-    let mut child = Command::new(program);
-    child
-        .args(rest)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .env_clear();
-    for (k, v) in &iso.vars {
-        child.env(k, v);
-    }
-    child.env(locus_core::EXECUTOR_CAPABILITY_ENV, executor_capability);
+    let mut child = isolated_child_command(program, &args[1..], &iso, Some(&executor_capability));
 
     eprintln!(
         "{} run as {} ({}) — temporary={} · scrubbed {} · resolved {} secret(s)",
@@ -5199,13 +5187,7 @@ fn cmd_run(
         iso.scrubbed.len(),
         iso.secrets_resolved
     );
-    for line in &cred_lines {
-        eprintln!(
-            "{} unresolved credential, child runs without it (--strict-creds to fail): {}",
-            "warn".yellow(),
-            line
-        );
-    }
+    warn_unresolved_credentials(&cred_lines);
 
     let spawned = run_child(&mut child, program);
     let (exit, spawn_error) = child_audit_fields(&spawned);
@@ -5228,11 +5210,7 @@ fn cmd_run(
         let _ = s.cleanup_run_session(&run_path, &session);
     }
 
-    let status = spawned?;
-    if !status.success() {
-        std::process::exit(child_exit_code(&status));
-    }
-    Ok(())
+    finish_child_run(spawned)
 }
 
 /// Execute a credential-free child without minting or switching sessions.
@@ -5272,17 +5250,7 @@ fn run_exact_session_child(
     })?;
 
     let program = &args[0];
-    let mut child = Command::new(program);
-    child
-        .args(&args[1..])
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .env_clear();
-    for (k, v) in &iso.vars {
-        child.env(k, v);
-    }
-    child.env(locus_core::EXECUTOR_CAPABILITY_ENV, executor_capability);
+    let mut child = isolated_child_command(program, &args[1..], &iso, Some(&executor_capability));
 
     let spawned = run_child(&mut child, program);
     let (exit, spawn_error) = child_audit_fields(&spawned);
@@ -5298,11 +5266,7 @@ fn run_exact_session_child(
             "exact_session": true,
         })),
     )?;
-    let status = spawned?;
-    if !status.success() {
-        std::process::exit(child_exit_code(&status));
-    }
-    Ok(())
+    finish_child_run(spawned)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5466,13 +5430,10 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
         let launch = store().and_then(|s| prepare_supervised_mcp(&s).map(|l| (s, l)));
         match launch {
             Ok((s, launch)) => {
-                child.env_clear();
-                for (k, v) in &launch.vars {
-                    child.env(k, v);
-                }
-                child.env(
-                    locus_core::EXECUTOR_CAPABILITY_ENV,
-                    &launch.executor_capability,
+                apply_isolated_child_env(
+                    &mut child,
+                    launch.vars.iter().map(|(k, v)| (k, v)),
+                    Some(&launch.executor_capability),
                 );
                 // stderr only: stdout is the MCP protocol channel.
                 eprintln!(
@@ -5519,11 +5480,7 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
             })),
         )?;
     }
-    let status = spawned?;
-    if !status.success() {
-        std::process::exit(child_exit_code(&status));
-    }
-    Ok(())
+    finish_child_run(spawned)
 }
 
 fn cmd_mcp_sub(sub: McpCmd, json_flag: bool, dry_run: bool) -> Result<()> {

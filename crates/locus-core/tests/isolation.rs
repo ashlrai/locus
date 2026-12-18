@@ -6,43 +6,12 @@
 use locus_core::{
     build_isolated_env, build_isolated_env_for_provider_opts, build_isolated_env_opts,
     find_workspace, stage_file_replace, Binding, BindingBody, Policy, ProviderBinding, Scope,
-    Store,
 };
-use std::ffi::OsString;
-use std::sync::{Mutex, MutexGuard};
 use tempfile::tempdir;
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvGuard {
-    fn acquire() -> Self {
-        Self {
-            _lock: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
-            saved: Vec::new(),
-        }
-    }
-
-    fn set(&mut self, key: &'static str, value: &str) {
-        self.saved.push((key, std::env::var_os(key)));
-        std::env::set_var(key, value);
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in self.saved.drain(..).rev() {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::EnvGuard;
 
 #[test]
 fn empty_workspace_initializes_without_affecting_another_workspace() {
@@ -193,8 +162,7 @@ fn binding(
 #[test]
 fn pin_acme_vs_personal_exclusive_credential_refs() {
     let _env = EnvGuard::acquire();
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
 
     let acme = binding(
         "acme",
@@ -280,8 +248,7 @@ fn pin_acme_vs_personal_exclusive_credential_refs() {
 fn production_library_rejects_test_credentials_even_with_env_opt_in() {
     let mut env = EnvGuard::acquire();
     env.set("LOCUS_ALLOW_TEST_CREDS", "1");
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     let binding = binding(
         "release-probe",
         "release-probe",
@@ -300,8 +267,7 @@ fn production_library_rejects_test_credentials_even_with_env_opt_in() {
 #[test]
 fn resolution_failures_and_child_env_never_expose_locator_names() {
     let _env = EnvGuard::acquire();
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let binding = binding(
         "failure-probe",
         "failure-probe",
@@ -327,8 +293,7 @@ fn resolution_failures_and_child_env_never_expose_locator_names() {
 #[test]
 fn provider_worker_gets_only_its_named_provider_credential_and_scope() {
     let mut env = EnvGuard::acquire();
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let mut scoped = binding(
         "scoped",
         "scoped-corp",
@@ -379,8 +344,7 @@ fn call_tool_github_and_vercel_scope_under_pin() {
     use locus_core::call_tool;
     use serde_json::json;
 
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let acme = binding(
         "acme",
         "acme-corp",
@@ -430,8 +394,7 @@ fn gateway_and_proxy_variables_from_the_parent_never_reach_the_child() {
     // docs/gateway-base-urls.md says `locus exec` rebuilds the child env from an
     // allowlist, so a gateway URL or proxy exported in the parent shell is dropped.
     // This pins that behaviour: loosening the allowlist must be a deliberate change.
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let binding = binding(
         "gateway-probe",
         "gateway-probe",

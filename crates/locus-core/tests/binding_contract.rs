@@ -21,39 +21,10 @@ use locus_core::adapter_registry::{
 use locus_core::marketplace::{CommunityAdapterManifest, COMMUNITY_MANIFEST_VERSION};
 use locus_core::{Binding, BindingBody, Policy, PolicyRule, ProviderBinding, UpstreamSpec};
 use serde_json::json;
-use std::ffi::OsStr;
-use std::sync::Mutex;
 
-/// Serializes tests that mutate process env.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-/// Restore mutated env vars (including prior values) when the guard drops.
-struct EnvReset(Vec<(String, Option<std::ffi::OsString>)>);
-
-impl EnvReset {
-    fn set(key: &str, value: impl AsRef<OsStr>) -> Self {
-        Self(vec![]).and_set(key, value)
-    }
-
-    fn and_set(mut self, key: &str, value: impl AsRef<OsStr>) -> Self {
-        if !self.0.iter().any(|(k, _)| k == key) {
-            self.0.push((key.to_string(), std::env::var_os(key)));
-        }
-        std::env::set_var(key, value);
-        self
-    }
-}
-
-impl Drop for EnvReset {
-    fn drop(&mut self) {
-        for (key, old) in self.0.drain(..) {
-            match old {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::EnvGuard;
 
 fn policy(default: &str) -> Policy {
     Policy {
@@ -280,12 +251,12 @@ fn signed_manifest(
 
 /// Trust env overlay `id:ed25519:<b64-pub>` — picked up by
 /// `load_merged_trust_keys_default` whether or not a home resolves.
-fn trust_env(signing: &SigningKey) -> EnvReset {
+fn trust_env(env: &mut EnvGuard, signing: &SigningKey) {
     let b64 = ed25519_public_key_b64(&signing.verifying_key());
-    EnvReset::set(
+    env.set(
         "LOCUS_ADAPTER_TRUST_KEYS",
         format!("test-publisher:ed25519:{b64}"),
-    )
+    );
 }
 
 #[test]
@@ -303,9 +274,9 @@ fn community_adapter_pass_through_without_manifest() {
 
 #[test]
 fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env = EnvGuard::acquire();
     let signing = SigningKey::from_bytes(&[7u8; 32]);
-    let _env = trust_env(&signing);
+    trust_env(&mut env, &signing);
 
     let manifest = signed_manifest(
         "linear",
@@ -401,13 +372,13 @@ fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
 
 #[test]
 fn community_adapter_fails_closed_on_trust_and_identity() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env = EnvGuard::acquire();
     let signing = SigningKey::from_bytes(&[7u8; 32]);
     let wrong = SigningKey::from_bytes(&[9u8; 32]);
 
     // Untrusted key: signed by `wrong`, but only `signing`'s key is trusted —
     // `with_community_adapter` must refuse to attach.
-    let _env = trust_env(&signing);
+    trust_env(&mut env, &signing);
     let manifest = signed_manifest("linear", &["linear.issue"], &[], &[], &wrong);
     let err = provider("linear")
         .with_community_adapter(manifest)

@@ -36,11 +36,10 @@ pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> 
         .arg("--multi-tenant")
         .arg("--swarm")
         .arg(graph_path)
-        .env_clear()
-        .envs(child_env)
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    super::apply_isolated_child_env(&mut child, &child_env, None);
 
     store.audit(
         "swarm.serve",
@@ -55,11 +54,7 @@ pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> 
         "-",
         Some(json!({ "phase": "exit", "exit": exit, "spawn_failed": spawned.is_err() })),
     )?;
-    let status = spawned?;
-    if !status.success() {
-        std::process::exit(super::child_exit_code(&status));
-    }
-    Ok(())
+    super::finish_child_run(spawned)
 }
 
 /// Only live graph grants may contribute credential locator names to the

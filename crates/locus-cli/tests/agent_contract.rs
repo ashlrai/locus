@@ -340,7 +340,7 @@ fn contract_exit_codes_are_the_documented_values() {
 #[test]
 fn binding_show_json_is_versioned_and_keeps_redaction_and_human_toml() {
     let env = Env::new();
-    let store = locus_core::Store::open(env.home()).unwrap();
+    let store = common::open_store(&env.home());
     let fixture = locus_core::Binding::parse_toml(
         r#"id = "bnd_fixture"
 alias = "personal"

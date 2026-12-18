@@ -6,6 +6,9 @@ use std::{fs, path::Path, process::Command};
 #[path = "../src/autopin_write.rs"]
 mod autopin_write;
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 fn binding() -> Binding {
     Binding::from_body(BindingBody {
         id: "bnd_acme".into(),
@@ -37,7 +40,7 @@ fn seed(home: &Path, repo: &Path) -> Store {
             .status
             .success());
     }
-    let store = Store::open(home).unwrap();
+    let store = common::open_store(home);
     store.save_binding(&binding()).unwrap();
     let key = pin_history::history_key(home).unwrap();
     let hash = pin_history::keyed_hash(&key, &normalize_remote_url(url));

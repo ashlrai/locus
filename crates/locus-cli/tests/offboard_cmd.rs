@@ -101,7 +101,7 @@ fn fixture() -> Fixture {
     let home = root.path().join("locus");
     fs::create_dir(root.path().join("user")).unwrap();
     fs::create_dir(root.path().join("project")).unwrap();
-    let store = locus_core::Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     for alias in ["acme", "beta"] {
         fs::write(
             store.bindings_dir().join(format!("{alias}.toml")),

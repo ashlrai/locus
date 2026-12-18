@@ -9,6 +9,9 @@ use std::process::{Command, Output};
 
 use serde_json::{json, Value};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 const CAPABILITY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 const ACME_TOML: &str = r#"
@@ -42,14 +45,14 @@ fn fixture() -> tempfile::TempDir {
     let root = temp.path();
     fs::create_dir(root.join("user")).unwrap();
     fs::create_dir(root.join("project")).unwrap();
-    let store = locus_core::Store::open(root.join("locus")).unwrap();
+    let store = common::open_store(&root.join("locus"));
     fs::write(store.bindings_dir().join("acme.toml"), ACME_TOML).unwrap();
     fs::write(store.bindings_dir().join("life.toml"), LIFE_TOML).unwrap();
     temp
 }
 
 fn store(root: &Path) -> locus_core::Store {
-    locus_core::Store::open(root.join("locus")).unwrap()
+    common::open_store(&root.join("locus"))
 }
 
 /// `locus --dry-run <args> --json` against the fixture home. The preview must

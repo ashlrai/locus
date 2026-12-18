@@ -14,7 +14,7 @@ fn fixture() -> tempfile::TempDir {
     let root = temp.path();
     fs::create_dir(root.join("user")).unwrap();
     fs::create_dir(root.join("project")).unwrap();
-    let store = locus_core::Store::open(root.join("locus")).unwrap();
+    let store = common::open_store(&root.join("locus"));
     fs::write(
         store.bindings_dir().join("acme.toml"),
         r#"

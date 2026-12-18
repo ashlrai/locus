@@ -8,6 +8,19 @@ pub fn mcp_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_locus-mcp"))
 }
 
+/// Open (creating when needed) a store under `path`.
+pub fn open_store(path: &std::path::Path) -> locus_core::Store {
+    locus_core::Store::open(path).unwrap()
+}
+
+/// Fresh temp `LOCUS_HOME` plus an open store inside it. Keep the `TempDir`
+/// alive for the test's scope — dropping it removes the home.
+pub fn store_home() -> (tempfile::TempDir, locus_core::Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path());
+    (dir, store)
+}
+
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

@@ -19,14 +19,15 @@ use chrono::Duration;
 use locus_core::config::{ExecConfig, GatewayConfig, LocusConfig};
 use locus_core::seal::SealKey;
 use locus_core::session::{PinSource, Session};
-use locus_core::{
-    build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope, Store,
-};
+use locus_core::{build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use tempfile::tempdir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 const CHILD_FLAG: &str = "LOCUS_LITELLM_COMPAT_CHILD";
 const PLACEHOLDER: &str = "phm_litellmsession01";
@@ -172,7 +173,7 @@ fn litellm_proxy_end_to_end() {
     for (k, v) in CANARIES {
         std::env::set_var(k, v);
     }
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     let b = binding();
     let s = session(&b);
     let (base, stub) = litellm_stub();

@@ -167,7 +167,7 @@ fn world() -> World {
     let _ = control_cap();
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     store
         .save_binding(&Binding::from_body(BindingBody {
             id: "bnd_swarm".into(),

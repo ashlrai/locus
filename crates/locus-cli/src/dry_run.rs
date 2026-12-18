@@ -40,6 +40,13 @@ fn non_interactive_env() -> bool {
         .is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// Presence of a usable control capability in this shell. Presence only —
+/// never the value. Distinct from the bootstrap presence check, which treats
+/// even an empty/invalid variable as set (it must not be silently replaced).
+fn control_capability_in_env() -> bool {
+    std::env::var_os(locus_core::CONTROL_CAPABILITY_ENV).is_some_and(|v| !v.is_empty())
+}
+
 /// One planned effect.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct Change {
@@ -158,10 +165,9 @@ impl Plan {
             command: &self.command,
             changes: &self.changes,
             requires_control_capability: self.requires_control_capability,
-            // Presence only — never the value.
-            control_capability_in_env: self.requires_control_capability.then(|| {
-                std::env::var_os(locus_core::CONTROL_CAPABILITY_ENV).is_some_and(|v| !v.is_empty())
-            }),
+            control_capability_in_env: self
+                .requires_control_capability
+                .then(control_capability_in_env),
             notes: &self.notes,
             extra: &self.extra,
         }
@@ -199,8 +205,7 @@ impl Plan {
             }
         }
         if self.requires_control_capability {
-            let present =
-                std::env::var_os(locus_core::CONTROL_CAPABILITY_ENV).is_some_and(|v| !v.is_empty());
+            let present = control_capability_in_env();
             println!(
                 "  {}",
                 format!(

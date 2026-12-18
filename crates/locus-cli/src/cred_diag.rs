@@ -201,6 +201,17 @@ pub(crate) fn refine_exec_issues(
     (refined, phantom)
 }
 
+/// `refine_exec_issues` + `describe_unresolved`: the operator lines for a
+/// child-env failure set in one call.
+pub(crate) fn refined_lines(
+    store: &Store,
+    binding: &locus_core::Binding,
+    issues: &[CredentialResolutionIssue],
+) -> Vec<String> {
+    let (issues, phantom_on_path) = refine_exec_issues(store, issues);
+    describe_unresolved(binding, &issues, phantom_on_path)
+}
+
 /// One line per issue: binding, provider, env vars left unset, source, cause.
 /// Never includes locator names or values.
 pub(crate) fn describe_unresolved(

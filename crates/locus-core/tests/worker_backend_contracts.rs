@@ -16,39 +16,10 @@ use locus_core::{
 };
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::sync::Mutex;
 
-/// Serializes process-env mutation inside this test binary (same pattern as
-/// tests/exec_env_contract.rs). Every test that builds a worker command or
-/// touches env takes it — readers race a writer's marker otherwise.
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-/// Restores each mutated variable on drop, in reverse order.
-struct EnvReset(Vec<(String, Option<std::ffi::OsString>)>);
-
-impl EnvReset {
-    fn set(key: &str, value: impl AsRef<OsStr>) -> Self {
-        Self(Vec::new()).and_set(key, value)
-    }
-
-    fn and_set(mut self, key: &str, value: impl AsRef<OsStr>) -> Self {
-        self.0.push((key.to_string(), std::env::var_os(key)));
-        std::env::set_var(key, value);
-        self
-    }
-}
-
-impl Drop for EnvReset {
-    fn drop(&mut self) {
-        for (key, value) in self.0.drain(..).rev() {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::EnvGuard;
 
 fn github_provider(credential_ref: &str) -> ProviderBinding {
     ProviderBinding {
@@ -361,9 +332,9 @@ fn stdio_teardown_on_unspawned_slot_is_idempotent() {
 
 #[test]
 fn stdio_build_command_env_is_isolated_and_worker_tagged() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", dir.path().join("locus-home"))
+    let _env = EnvGuard::acquire()
+        .and_set("LOCUS_HOME", dir.path().join("locus-home"))
         .and_set("GH_TOKEN", "ambient-ghp-marker")
         .and_set("AWS_PROFILE", "ambient-aws-profile")
         .and_set("SUPABASE_ACCESS_TOKEN", "ambient-supabase-marker")
@@ -441,9 +412,8 @@ fn stdio_build_command_env_is_isolated_and_worker_tagged() {
 
 #[test]
 fn stdio_build_command_refuses_before_launch_when_secret_unresolved() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", dir.path().join("locus-home"));
+    let _env = EnvGuard::acquire().and_set("LOCUS_HOME", dir.path().join("locus-home"));
     let binding = binding(github_provider("env:LOCUS_WORKER_TEST_NEVER_SET"));
     let session = new_session(&binding, &dir.path().join("worker-home"));
     // resolve_secrets=true with a credential_ref whose env var is absent.
@@ -467,9 +437,9 @@ fn stdio_build_command_refuses_before_launch_when_secret_unresolved() {
 
 #[test]
 fn stdio_build_command_injects_resolved_secret_under_pinned_provider_keys() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", dir.path().join("locus-home"))
+    let _env = EnvGuard::acquire()
+        .and_set("LOCUS_HOME", dir.path().join("locus-home"))
         .and_set("LOCUS_WORKER_TEST_CRED", "resolved-marker-7f2a")
         .and_set("GH_TOKEN", "ambient-ghp-marker")
         .and_set("AWS_PROFILE", "ambient-aws-profile");

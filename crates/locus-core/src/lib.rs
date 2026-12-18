@@ -170,10 +170,11 @@ pub use session::{
 pub use siem_export::{events_since, parse_since, SIEM_SCHEMA};
 pub use store::{
     approvals_dir, archives_dir, audit_dir, audit_events_path, bindings_dir, budgets_dir, cwd,
-    engagements_dir, is_safe_mcp_grant_id, list_approvals_in, locus_home, parse_mcp_grant_token,
-    renew_bounds, renew_identity_check, scan_audit_ops, seal_key_path, sessions_dir, workers_dir,
-    workspaces_dir, ApprovalsHealth, AuditEvent, CredentialRefMigration, McpGrant,
-    McpGrantAuthError, PinnedBindings, ProviderView, ResolvedSession, RuntimeDrift, Store, Whoami,
+    engagements_dir, env_selected_session_id, explicit_session_selected, is_safe_mcp_grant_id,
+    list_approvals_in, locus_home, parse_mcp_grant_token, renew_bounds, renew_identity_check,
+    scan_audit_ops, seal_key_path, sessions_dir, workers_dir, workspaces_dir, ApprovalsHealth,
+    AuditEvent, CredentialRefMigration, McpGrant, McpGrantAuthError, PinnedBindings, ProviderView,
+    ResolvedSession, RuntimeDrift, Store, Whoami,
 };
 pub use swarm::SwarmGraph;
 pub use ticket::{

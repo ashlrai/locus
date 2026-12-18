@@ -1,5 +1,5 @@
 //! Credential compatibility fixtures: synthetic stores, no provider/vault access.
-use locus_core::{Binding, Store};
+use locus_core::Binding;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -16,7 +16,7 @@ fn command(home: &Path, cwd: &Path, args: &[&str]) -> Output {
 }
 
 fn store_with_phantom_binding(home: &Path) {
-    let store = Store::open(home).unwrap();
+    let store = common::open_store(home);
     let binding = Binding::parse_toml(
         r#"
 id = "bnd_contract"

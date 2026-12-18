@@ -830,8 +830,7 @@ fn http_mcp_session_delete_and_capabilities_advertise() {
 
 #[test]
 fn direct_http_with_pin_but_no_executor_capability_cannot_discover_or_call_provider() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let binding = Binding::from_body(BindingBody {
         id: "bnd_http_direct".into(),
         alias: "http-direct".into(),
@@ -924,7 +923,7 @@ fn http_require_approval_precedes_worker_and_credential_startup() {
     let dir = tempdir().unwrap();
     let marker = dir.path().join("http-worker-token.txt");
     let marker_arg = marker.display().to_string();
-    let store = Store::open(dir.path()).unwrap();
+    let store = common::open_store(dir.path());
     let binding = Binding::from_body(BindingBody {
         id: "bnd_http_hostile".into(),
         alias: "http-hostile".into(),
@@ -1122,7 +1121,7 @@ fn http_anchor_pin_swap_resume_and_adoption() {
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
     std::fs::create_dir_all(&home).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     anchor_test_bindings(&store);
     store
         .pin("acme", dir.path(), Some("http-anchor".into()), false)
@@ -1337,7 +1336,7 @@ fn http_legacy_session_record_without_anchor_adopts_once() {
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
     std::fs::create_dir_all(&home).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     anchor_test_bindings(&store);
     store
         .pin("acme", dir.path(), Some("http-legacy".into()), false)
@@ -1384,7 +1383,7 @@ fn http_sessionless_provider_calls_are_pin_swap_anchored() {
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
     std::fs::create_dir_all(&home).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     anchor_test_bindings(&store);
     store
         .pin(
@@ -1485,7 +1484,7 @@ fn http_sessionless_provider_calls_default_and_require_session_env() {
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
     std::fs::create_dir_all(&home).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     anchor_test_bindings(&store);
     store
         .pin("acme", dir.path(), Some("http-stateless".into()), false)

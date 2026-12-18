@@ -37,7 +37,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
 
 fn observe(store: &Store) -> State {
     match store.resolve_active_session() {
-        Ok(None) if super::exact_session_selected() => State::Unhealthy,
+        Ok(None) if locus_core::explicit_session_selected() => State::Unhealthy,
         Ok(None) => State::Unpinned,
         Ok(Some(_)) => {
             // require_active rejects expiry/freeze; whoami also requires the
