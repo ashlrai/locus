@@ -72,16 +72,24 @@ test('unset TMPDIR creates the initial home under /tmp and removes it on early e
   checkInitialHomeCleanup(t, false);
 });
 
-test('e2e.sh stops before running the suite when LOCUS_HOME creation fails', (t) => {
+function checkHomeAllocationFailure(t, preserveUnrelated) {
   const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-home-failure-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const home = join(fixture, 'home');
   const scratch = join(fixture, 'tmp with spaces');
+  const inheritedHome = join(scratch, 'locus-e2e.abc123');
   const bin = join(fixture, 'bin');
   const calls = join(fixture, 'calls');
   mkdirSync(home);
   mkdirSync(scratch);
   mkdirSync(bin);
+  if (preserveUnrelated) {
+    // A failed allocation owns no temporary paths, including an inherited home
+    // whose name matches the suite's usual allocation prefix.
+    mkdirSync(inheritedHome);
+    writeFileSync(join(inheritedHome, 'keep'), 'existing home contents');
+    writeFileSync(join(scratch, 'keep'), 'unrelated temporary file');
+  }
 
   // Satisfy the build preflight without Cargo or compiled binaries.
   writeFileSync(join(bin, 'cargo'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
@@ -104,6 +112,7 @@ exit 1
   const result = spawnSync('/bin/bash', [script], {
     env: {
       HOME: home, TMPDIR: scratch, PATH: `${bin}:/usr/bin:/bin`, CALLS: calls,
+      ...(preserveUnrelated ? { LOCUS_HOME: inheritedHome } : {}),
       LOCUS_BIN: join(bin, 'locus'), MCP_BIN: join(bin, 'locus-mcp'),
     },
     encoding: 'utf8',
@@ -116,7 +125,23 @@ exit 1
   assert.match(result.stderr, /FAIL could not create LOCUS_HOME/);
   assert.doesNotMatch(result.stdout, /^==> 2\. |^e2e PASS/m);
   assert.equal(readFileSync(calls, 'utf8'), 'home allocation failed\n');
-  assert.deepEqual(readdirSync(scratch), [], 'failed startup must leave TMPDIR empty');
+  if (preserveUnrelated) {
+    assert.deepEqual(readdirSync(scratch).sort(), ['keep', basename(inheritedHome)],
+      'failed startup must preserve unrelated temporary entries');
+    assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated temporary file');
+    assert.deepEqual(readdirSync(inheritedHome), ['keep']);
+    assert.equal(readFileSync(join(inheritedHome, 'keep'), 'utf8'), 'existing home contents');
+  } else {
+    assert.deepEqual(readdirSync(scratch), [], 'failed startup must leave TMPDIR empty');
+  }
+}
+
+test('e2e.sh stops before running the suite when LOCUS_HOME creation fails', (t) => {
+  checkHomeAllocationFailure(t, false);
+});
+
+test('e2e.sh preserves unrelated files when LOCUS_HOME creation fails', (t) => {
+  checkHomeAllocationFailure(t, true);
 });
 
 test('graph import stops and cleans up when its temporary home cannot be created', (t) => {
