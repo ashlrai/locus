@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.
+
 ### Changed
 
 - `locus-mcp` serves each request about a third faster. Every request used
@@ -144,9 +148,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `crates/locus-core/tests/example_bindings.rs`, checks that every example
   binding parses and validates, and that each one carrying a `phm:` ref says
   so in its header.
+- `locus fleet-denials` and `locus fleet-outcomes` scan audit operation names
+  without deserializing full event details for every record. The outcomes feed
+  still reads the details needed for exec and run results
+  ([#1279](https://github.com/ashlrai/locus/pull/1279)).
+- MCP control tools reuse the session and bindings already verified during a
+  request. Broker endpoint shape checks are cached for an identical endpoint
+  record, with supervisor liveness and peer authentication checked on each
+  connection ([#1306](https://github.com/ashlrai/locus/pull/1306),
+  [#1333](https://github.com/ashlrai/locus/pull/1333)).
+- MCP audit events are appended under the audit lock before the response, with
+  disk synchronization deferred to a background thread. A crash before that
+  synchronization can lose recently appended records. Short-lived CLI audit
+  writes still synchronize inline. Advisory pin history is replaced atomically
+  without waiting for a disk flush
+  ([#1306](https://github.com/ashlrai/locus/pull/1306),
+  [#1338](https://github.com/ashlrai/locus/pull/1338)).
+- Upstream worker and credential failures now include recovery guidance for
+  missing supervised executor authority, unsupported credential references,
+  signed community worker mismatches and failed MCP initialization
+  ([#1300](https://github.com/ashlrai/locus/pull/1300)).
 
 ### Fixed
 
+- Windows: verify credential-migration binding lock handles are regular files
+  with a single link and no reparse point, prevent the authority broker from
+  retaining its parent's stdio pipes, fix `locus --help` stack overflow, and
+  honor `USERPROFILE` and `HOME` overrides in home-path resolution
+  ([#1344](https://github.com/ashlrai/locus/pull/1344),
+  [#1345](https://github.com/ashlrai/locus/pull/1345),
+  [#1347](https://github.com/ashlrai/locus/pull/1347),
+  [#1348](https://github.com/ashlrai/locus/pull/1348)).
 - `curl -fsSL …/scripts/install.sh | bash`, the README's macOS and Linux
   install line, did nothing and exited 0: bash leaves `BASH_SOURCE` empty for a
   script read from stdin, so the run-unless-sourced guard never called `main`.
@@ -155,6 +187,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native Windows authority anchors use a local named pipe restricted to the
+  current user's security identifier (SID), reject remote clients, and
+  authenticate peers by process and token identity. Failed identity or
+  supervisor checks deny authority, preserving sealed, supervised pins on
+  Windows ([#1343](https://github.com/ashlrai/locus/pull/1343)).
 - `scripts/check-readme-links.mjs` fails on a dangling `#anchor` written after a
   Markdown link destination, outside the link
   ([#1206](https://github.com/ashlrai/locus/pull/1206)).
@@ -182,6 +219,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ashlr-hub to Phantom rename. Its five files differed from
   `integrations/phantom/` only in the hub's name and their own paths, and no
   doc linked to them. Copy the drop-in from `integrations/phantom/` instead.
+- Unused Rust library exports and helpers were removed or made internal across
+  the registry, approvals, doctor, session, reporting and worker modules.
+  Consumers that import these low-level `locus-core` APIs should review their
+  imports before upgrading
+  ([#1317](https://github.com/ashlrai/locus/pull/1317),
+  [#1309](https://github.com/ashlrai/locus/pull/1309),
+  [#1325](https://github.com/ashlrai/locus/pull/1325)).
 
 ## [0.7.2] - 2026-12-14
 
@@ -2067,7 +2111,9 @@ Synthetic identity/scope tools with hard freeze on account selectors:
 - Team binding graph / multi-namespace sessions — later (see [PLAN.md](./PLAN.md)); experimental `--ns` is local-only
 - Homebrew source `sha256` must be refreshed after each tag (see [docs/RELEASE.md](./docs/RELEASE.md))
 
-[Unreleased]: https://github.com/ashlrai/locus/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/ashlrai/locus/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/ashlrai/locus/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/ashlrai/locus/compare/v0.7.0...v0.7.2
 [0.7.0]: https://github.com/ashlrai/locus/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/ashlrai/locus/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/ashlrai/locus/compare/v0.6.0...v0.6.1
