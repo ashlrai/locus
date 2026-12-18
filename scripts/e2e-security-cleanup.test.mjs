@@ -180,6 +180,9 @@ case "$*" in
     [[ -L .locus.toml && ! -e .locus.toml ]] || exit 74
     if [[ "$*" == '--json doctor' ]]; then
       printf '%s\\n' "$PWD" > "$WORKSPACE_USED"
+      if [[ "\${STUB_MODE:-}" == doctor-error ]]; then
+        exit 73
+      fi
       printf '%s\\n' '{"verdict":"UNSAFE","workspace":{"valid":false}}'
       exit 2
     fi
@@ -271,6 +274,16 @@ test('completing section 24 leaves none of its three security workspaces after e
   const [liveWorkspace] = assertSecurityDirectoriesRemoved(observed, 3);
   assert.equal(readFileSync(observed.workspaceUsed, 'utf8').trimEnd(), liveWorkspace,
     'doctor must run in the first workspace with the broken policy link');
+});
+
+test('a failed doctor security probe removes the populated workspace it used', (t) => {
+  const observed = run(t, 'doctor-error', section24());
+  assert.equal(observed.result.status, 1, 'the unexpected doctor status must fail the suite');
+  assert.match(observed.result.stderr, /FAIL doctor did not report UNSAFE for broken workspace link/);
+  assert.doesNotMatch(observed.result.stdout, /ok broken workspace link blocks force\/run/);
+  const [workspace] = assertSecurityDirectoriesRemoved(observed);
+  assert.equal(readFileSync(observed.workspaceUsed, 'utf8').trimEnd(), workspace,
+    'the failing doctor must have used the workspace removed by exit cleanup');
 });
 
 test('a later suite failure removes the workspace used by the completed security probe', (t) => {
