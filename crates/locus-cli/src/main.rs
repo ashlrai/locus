@@ -51,8 +51,9 @@ use locus_core::{
     workspace_stub_toml, AgentStatus, Binding, BindingBody, ClientMcpConfig, CredentialRef,
     CredentialResolutionIssue, DoctorExternal, DoctorVerdict, EntryVerifyStatus,
     EventsExportFormat, EventsExportOptions, EventsExportSink, ForensicsExportOptions, IsolatedEnv,
-    LocusError, McpRegistered, Policy, ProviderBinding, Scope, Session, Store, TrustKeyOrigin,
-    WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV, VERSION,
+    LocusError, McpRegistered, Policy, ProviderBinding, ResolvedSession, Scope, Session, Store,
+    TrustKeyOrigin, WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV,
+    VERSION,
 };
 use serde_json::json;
 use std::env;
@@ -2341,10 +2342,13 @@ fn exact_session_selected() -> bool {
 /// Environment selection is a confinement signal, never an authority signal.
 /// The selected session must exist and carry a valid store seal; run/CI/MCP
 /// sessions remain delegated even if their descriptive client labels are edited.
-fn delegated_child_session(s: &Store) -> Result<Option<Session>> {
+/// Returns the resolved session so callers can reuse the seal verification
+/// and broker validation `require_active_resolved` just paid for instead of
+/// resolving and validating the same pin a second time in-process.
+fn delegated_child_session(s: &Store) -> Result<Option<ResolvedSession>> {
     let selected = exact_session_selected();
-    let session = match s.require_active() {
-        Ok(session) => session,
+    let resolved = match s.require_active_resolved() {
+        Ok(resolved) => resolved,
         Err(_) if !selected && s.active_session()?.is_none() => return Ok(None),
         // Name the recovery here: `locus mcp --supervised` prints this error
         // on its own fallback line, which never reaches the top-level hatch.
@@ -2353,8 +2357,8 @@ fn delegated_child_session(s: &Store) -> Result<Option<Session>> {
                 .context("verify selected session authority");
         }
     };
-    if selected || session.is_delegated() {
-        Ok(Some(session))
+    if selected || resolved.session.is_delegated() {
+        Ok(Some(resolved))
     } else {
         Ok(None)
     }
@@ -4603,11 +4607,12 @@ mod exec_drift_gate {
 /// Delegated or exact-session exec: no credential resolution, one child.
 fn exec_delegated(
     s: &Store,
-    session: &Session,
+    resolved: &ResolvedSession,
     args: &[String],
     resolve_secrets: bool,
     expect: Option<&str>,
 ) -> Result<()> {
+    let session = &resolved.session;
     if let Some(want) = expect {
         check_expected_alias(s, Some(&session.binding_alias), want)?;
     }
@@ -4617,7 +4622,7 @@ fn exec_delegated(
     let binding = s.load_binding(&session.binding_alias)?;
     run_exact_session_child(
         s,
-        session,
+        resolved,
         &binding,
         args,
         ChildLaunchSurface::Exec,
@@ -4653,8 +4658,8 @@ fn cmd_exec(
     // An explicit session id is the delegated gate. It verifies the seal and
     // the broker once, and it refuses before --expect when that check fails.
     if exact_session_selected() {
-        if let Some(session) = delegated_child_session(&s)? {
-            return exec_delegated(&s, &session, &args, resolve_secrets, expect);
+        if let Some(resolved) = delegated_child_session(&s)? {
+            return exec_delegated(&s, &resolved, &args, resolve_secrets, expect);
         }
     }
     let resolved = match s.require_active_resolved() {
@@ -4680,7 +4685,7 @@ fn cmd_exec(
     };
     trace.mark("pin_seal_broker");
     if resolved.session.is_delegated() {
-        return exec_delegated(&s, &resolved.session, &args, resolve_secrets, expect);
+        return exec_delegated(&s, &resolved, &args, resolve_secrets, expect);
     }
     if let Some(want) = expect {
         check_expected_alias(&s, Some(&resolved.session.binding_alias), want)?;
@@ -4730,11 +4735,7 @@ fn cmd_exec(
     if let Some(route) = &route {
         route.prepare_env(&mut iso)?;
     }
-    let cred_lines = cred_diag::describe_unresolved(
-        child_binding,
-        &iso.secrets_failed,
-        locus_core::phantom_on_path(),
-    );
+    let cred_lines = cred_diag::describe_unresolved(child_binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         return Err(strict_creds_refused(&child_binding.alias, &cred_lines));
     }
@@ -4950,7 +4951,8 @@ fn cmd_ci_run(
     let ttl_dur = parse_mint_ttl(&ttl)?;
 
     let s = store()?;
-    if let Some(session) = delegated_child_session(&s)? {
+    if let Some(resolved) = delegated_child_session(&s)? {
+        let session = &resolved.session;
         if binding_alias != session.binding_alias && binding_alias != session.binding_id {
             return Err(delegated_binding_refused(
                 "ci run",
@@ -4967,7 +4969,7 @@ fn cmd_ci_run(
         let binding = s.load_binding(&session.binding_alias)?;
         return run_exact_session_child(
             &s,
-            &session,
+            &resolved,
             &binding,
             &args,
             ChildLaunchSurface::CiRun,
@@ -5000,11 +5002,7 @@ fn cmd_ci_run(
 
     // Child gets full isolated env (may resolve secrets for the command to work).
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let cred_lines = cred_diag::describe_unresolved(
-        &binding,
-        &iso.secrets_failed,
-        locus_core::phantom_on_path(),
-    );
+    let cred_lines = cred_diag::describe_unresolved(&binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_ci_session(&ci_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5090,7 +5088,8 @@ fn cmd_run(
     reject_option_as_command("run", &args)?;
 
     let s = store()?;
-    if let Some(session) = delegated_child_session(&s)? {
+    if let Some(resolved) = delegated_child_session(&s)? {
+        let session = &resolved.session;
         if binding_alias != session.binding_alias && binding_alias != session.binding_id {
             return Err(delegated_binding_refused(
                 "run",
@@ -5110,7 +5109,7 @@ fn cmd_run(
         let binding = s.load_binding(&session.binding_alias)?;
         return run_exact_session_child(
             &s,
-            &session,
+            &resolved,
             &binding,
             &args,
             ChildLaunchSurface::Run,
@@ -5152,11 +5151,7 @@ fn cmd_run(
     }
 
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let cred_lines = cred_diag::describe_unresolved(
-        &binding,
-        &iso.secrets_failed,
-        locus_core::phantom_on_path(),
-    );
+    let cred_lines = cred_diag::describe_unresolved(&binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_run_session(&run_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5248,15 +5243,19 @@ fn cmd_run(
 /// This is the only raw-child path available to an agent-selected session.
 fn run_exact_session_child(
     s: &Store,
-    session: &Session,
+    resolved: &ResolvedSession,
     binding: &Binding,
     args: &[String],
     surface: ChildLaunchSurface,
     audit_op: &str,
 ) -> Result<()> {
+    let session = &resolved.session;
     preflight_child_launch(binding, false, surface)?;
 
-    let drift = s.check_drift_and_freeze()?;
+    // `resolved` was seal-verified and broker-validated moments ago by the
+    // caller's `require_active_resolved`; re-resolving the pin and paying the
+    // broker round trip again here checked the same session twice.
+    let drift = s.check_drift_and_freeze_fresh(resolved, binding)?;
     if !drift.ok {
         bail!(
             "delegated session is not healthy: {} — inspect with `locus status` or \
@@ -5397,19 +5396,31 @@ struct SupervisedMcpLaunch {
 /// `--no-resolve` upstream refusal: locus-mcp is the gate that owns upstream
 /// workers, and their credentials resolve inside it per tools/call.
 fn prepare_supervised_mcp(s: &Store) -> Result<SupervisedMcpLaunch> {
-    if delegated_child_session(s)?.is_some() {
+    // One resolve + seal verification + broker validation feeds the delegated
+    // refusal, the pin requirement and the drift gate — the same session was
+    // previously resolved and authority-checked three times per launch.
+    let selected = exact_session_selected();
+    let resolved = match s.require_active_resolved() {
+        Ok(resolved) => resolved,
+        Err(e) if !selected && s.active_session()?.is_none() => {
+            return Err(wedged_session_recovery(anyhow::Error::new(e)))
+                .context("need an active pin for a supervised MCP launch");
+        }
+        Err(e) => {
+            return Err(wedged_session_recovery(anyhow::Error::new(e)))
+                .context("verify selected session authority");
+        }
+    };
+    let session = resolved.session.clone();
+    if selected || session.is_delegated() {
         bail!(
             "supervised MCP launch refused: the selected session is delegated (`LOCUS_SESSION_ID` or child session), which cannot grant provider authority — \
              in an operator shell run `unset LOCUS_SESSION_ID && locus enter <alias>` and restart the MCP client"
         );
     }
-    let session = s
-        .require_active()
-        .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))
-        .context("need an active pin for a supervised MCP launch")?;
     let binding = s.load_binding(&session.binding_alias)?;
     let drift = s
-        .check_drift_and_freeze()
+        .check_drift_and_freeze_fresh(&resolved, &binding)
         .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))?;
     if drift.frozen {
         bail!(
