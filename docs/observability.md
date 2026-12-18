@@ -126,7 +126,7 @@ ticks):
 ```json
 {
   "schema": "locus.audit.v1",
-  "locus_version": "0.7.2",
+  "locus_version": "0.8.0",
   "exported_at": "2026-10-27T12:05:00Z",
   "ts": "2026-10-27T12:00:00Z",
   "op": "mcp.scope_freeze",
