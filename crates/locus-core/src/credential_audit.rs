@@ -110,12 +110,18 @@ fn material(rec: &InjectionRecord) -> Result<String> {
     serde_json::to_string(&unsigned).map_err(|e| LocusError::msg(e.to_string()))
 }
 
-fn last_mac(raw: &str) -> Result<String> {
+fn last_mac(raw: &str, log: &Path) -> Result<String> {
     match raw.lines().rev().find(|l| !l.trim().is_empty()) {
         None => Ok(GENESIS.to_string()),
         Some(line) => {
-            let rec: InjectionRecord = serde_json::from_str(line)
-                .map_err(|e| LocusError::msg(format!("credential audit log is unreadable: {e}")))?;
+            let rec: InjectionRecord = serde_json::from_str(line).map_err(|e| {
+                LocusError::msg(format!(
+                    "credential audit log {p} has a malformed last line ({e}); Locus fails \
+                     closed because each record is signed against the previous one — move the \
+                     log aside with `mv {p} {p}.bad` and it is rebuilt on the next write",
+                    p = log.display()
+                ))
+            })?;
             Ok(rec.mac)
         }
     }
@@ -146,7 +152,7 @@ pub fn record(home: &Path, inj: &Injection<'_>) -> Result<InjectionRecord> {
         target: inj.target.to_string(),
         credential_ref: loggable_ref(inj.credential_ref),
         env_keys,
-        prev: last_mac(&raw)?,
+        prev: last_mac(&raw, &log_path(home))?,
         mac: String::new(),
     };
     rec.mac = key.seal(&material(&rec)?);
@@ -309,6 +315,23 @@ mod tests {
         let r = verify(d.path()).unwrap();
         assert!(r.ok());
         assert_eq!(r.records, 2);
+    }
+
+    #[test]
+    fn corrupt_log_tail_names_the_file_and_the_move_aside_fix() {
+        let d = tempdir().unwrap();
+        record(d.path(), &inj("github", "env:EXAMPLE_GH")).unwrap();
+        // A truncated/edited tail line cannot be signed against — fail closed.
+        fs::write(log_path(d.path()), "{\"v\":1,\"ts\":\"x\"").unwrap();
+        let err = record(d.path(), &inj("vercel", "env:EXAMPLE_VC"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("malformed last line"), "{err}");
+        assert!(
+            err.contains(&log_path(d.path()).display().to_string()),
+            "{err}"
+        );
+        assert!(err.contains(".bad`"), "{err}");
     }
 
     #[test]

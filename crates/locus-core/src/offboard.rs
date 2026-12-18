@@ -370,7 +370,14 @@ pub fn apply(store: &Store, alias: &str) -> Result<OffboardOutcome> {
     // Pin history last: the steps above may append their own entries for
     // the alias (`leave`, `binding.remove`); scrub once at the end.
     let dropped_pin_history_entries = crate::pin_history::remove_alias(store.home(), alias)
-        .map_err(|e| LocusError::msg(format!("cannot rewrite pin history: {e}")))?;
+        .map_err(|e| {
+            LocusError::msg(format!(
+                "offboard incomplete: cannot rewrite pin history {}: {e} — check permissions \
+                 (`ls -ld {}`) and retry `locus offboard {alias}`",
+                crate::pin_history::path(store.home()).display(),
+                store.home().display(),
+            ))
+        })?;
 
     store.audit(
         "client.offboard",
@@ -604,6 +611,21 @@ mod tests {
             apply(&store, "ghost"),
             Err(LocusError::BindingNotFound(_))
         ));
+    }
+
+    #[test]
+    fn pin_history_rewrite_failure_names_the_file_and_retry() {
+        let (_home, store) = fixture();
+        // A directory where the log file belongs makes the rewrite fail.
+        fs::create_dir(crate::pin_history::path(store.home())).unwrap();
+        let err = apply(&store, "acme").unwrap_err().to_string();
+        assert!(err.contains("offboard incomplete"), "{err}");
+        assert!(err.contains("cannot rewrite pin history"), "{err}");
+        assert!(
+            err.contains(&crate::pin_history::path(store.home()).display().to_string()),
+            "{err}"
+        );
+        assert!(err.contains("`locus offboard acme`"), "{err}");
     }
 
     #[test]

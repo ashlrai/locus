@@ -16,7 +16,8 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
         let repo = parts.next().unwrap_or("").trim();
         if owner.is_empty() || repo.is_empty() {
             return Err(LocusError::msg(
-                "github.check_repo: full_name must be `owner/repo`",
+                "github.check_repo: full_name must be \"owner/name\" — \
+                 e.g. {\"full_name\": \"octocat/hello-world\"}",
             ));
         }
         return Ok((owner.into(), repo.into(), format!("{owner}/{repo}")));
@@ -43,7 +44,9 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
                 let r2 = parts.next().unwrap_or("");
                 if r2.is_empty() {
                     return Err(LocusError::msg(
-                        "github.check_repo: repo must be a name or owner/name",
+                        "github.check_repo: repo has a trailing '/' — pass it as \
+                         \"owner/name\" (e.g. {\"repo\": \"octocat/hello-world\"}) or a bare \
+                         name with \"org\" set",
                     ));
                 }
                 Ok((o2.into(), r2.into(), format!("{o2}/{r2}")))
@@ -57,13 +60,15 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
             let name = parts.next().unwrap_or("");
             if o.is_empty() || name.is_empty() {
                 return Err(LocusError::msg(
-                    "github.check_repo: repo must be `owner/repo` when org is omitted",
+                    "github.check_repo: repo must be \"owner/name\" when org is omitted — \
+                     e.g. {\"repo\": \"octocat/hello-world\"}",
                 ));
             }
             Ok((o.into(), name.into(), format!("{o}/{name}")))
         }
         _ => Err(LocusError::msg(
-            "github.check_repo: provide full_name, or org+repo (or owner+repo)",
+            "github.check_repo: no repo given — pass {\"repo\": \"owner/name\"} \
+             (e.g. {\"repo\": \"octocat/hello-world\"}), or \"org\" plus a bare \"repo\" name",
         )),
     }
 }
@@ -354,6 +359,21 @@ mod tests {
         ] {
             let err = parse_repo_ref(&args).unwrap_err().to_string();
             assert!(err.contains("github.check_repo"), "{args} → {err}");
+        }
+    }
+
+    #[test]
+    fn parse_repo_ref_errors_show_the_exact_arg_shape() {
+        // Every refusal shows the "owner/name" JSON form the caller can send next.
+        for (args, needle) in [
+            (json!({}), "no repo given"),
+            (json!({ "repo": "acme-corp/" }), "org is omitted"),
+            (json!({ "org": "x", "repo": "acme-corp/" }), "trailing '/'"),
+            (json!({ "full_name": "acme-only" }), "full_name must be"),
+        ] {
+            let err = parse_repo_ref(&args).unwrap_err().to_string();
+            assert!(err.contains(needle), "{args} → {err}");
+            assert!(err.contains("octocat/hello-world"), "{args} → {err}");
         }
     }
 

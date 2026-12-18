@@ -7248,7 +7248,7 @@ fn resolve_add_answers_interactive(s: &Store, args: &BindingAddArgs) -> Result<A
                     &format!("similar alias '{best}' already exists — continue with '{v}'?"),
                     false,
                 )? {
-                    bail!("aborted — nothing written");
+                    bail!("{}", binding_add_declined(&v, "similar-alias check"));
                 }
             }
             v
@@ -7616,7 +7616,13 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             format!("write binding '{}'?", answers.alias)
         };
         if !prompt_confirm(&question, !exists || args.force)? {
-            bail!("aborted — nothing written");
+            bail!(
+                "{}",
+                binding_add_declined(
+                    &answers.alias,
+                    "confirm prompt (pass --force to write without prompting)"
+                )
+            );
         }
     }
 
@@ -7738,6 +7744,15 @@ fn prompt_confirm(question: &str, default_yes: bool) -> Result<bool> {
         "y" | "yes" => true,
         _ => false,
     })
+}
+
+/// A `binding add` prompt declined: name the alias and the command that
+/// writes it, so an accidental `n` is a re-run away, not a dead end.
+fn binding_add_declined(alias: &str, stage: &str) -> String {
+    format!(
+        "binding '{alias}' not written — declined at the {stage}; \
+         re-run `locus binding add {alias} …` to try again"
+    )
 }
 
 /// `None` when `provider` has a built-in adapter; otherwise the warning that
@@ -13404,7 +13419,9 @@ mod pin_time_left_tests {
 
 #[cfg(test)]
 mod agent_contract_tests {
-    use super::{dry_run_support, error_exit_code, Cli, DryRunSupport, UsageError};
+    use super::{
+        binding_add_declined, dry_run_support, error_exit_code, Cli, DryRunSupport, UsageError,
+    };
     use clap::Parser;
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -13571,5 +13588,16 @@ mod agent_contract_tests {
         let _restore = Restore(std::env::var_os(crate::dry_run::NON_INTERACTIVE_ENV));
         std::env::set_var(crate::dry_run::NON_INTERACTIVE_ENV, "1");
         assert!(!crate::dry_run::interactive(false));
+    }
+
+    #[test]
+    fn declined_binding_add_names_the_alias_and_retry() {
+        let msg = binding_add_declined("acme", "confirm prompt");
+        assert!(msg.contains("binding 'acme' not written"), "{msg}");
+        assert!(msg.contains("confirm prompt"), "{msg}");
+        assert!(msg.contains("`locus binding add acme"), "{msg}");
+
+        let msg = binding_add_declined("acme", "similar-alias prompt");
+        assert!(msg.contains("similar-alias prompt"), "{msg}");
     }
 }
