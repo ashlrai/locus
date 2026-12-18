@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 280">
+  <defs>
+    <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".75" fill="#75819c" opacity=".32"/>
+    </pattern>
+    <linearGradient id="alloy" x1="0" y1="0" x2=".88" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#babfdb"/><stop offset=".22" stop-color="#79839f"/>
+      <stop offset=".62" stop-color="#495570"/><stop offset="1" stop-color="#333e56"/>
+    </linearGradient>
+    <linearGradient id="edge"><stop stop-color="#42495e"/><stop offset=".34" stop-color="#c3c9da"/><stop offset=".38" stop-color="#626e86"/><stop offset="1" stop-color="#252c41"/></linearGradient>
+    <linearGradient id="plate" x2="1" y2="1"><stop stop-color="#343d56"/><stop offset="1" stop-color="#141a29"/></linearGradient>
+    <linearGradient id="seal"><stop stop-color="#9799ff"/><stop offset=".6" stop-color="#6366f1"/><stop offset="1" stop-color="#4143ba"/></linearGradient>
+    <path id="shape" d="M15 0h196l15 15v102l-15 15H15L0 117V15z"/>
+    <path id="rim" d="M15 0h196l15 15v102l-15 15H15L0 117V15zM23 12l-11 11v86l11 11h180l11-11V23l-11-11z" fill-rule="evenodd"/>
+    <pattern id="brushing" width="3" height="3" patternUnits="userSpaceOnUse"><path d="M0 .5h3" stroke="#fff" opacity=".09" stroke-width=".6"/></pattern>
+  </defs>
+  <rect width="540" height="280" fill="url(#dots)"/>
+  <!-- Registration lines tie the raised identity plate to its single socket. -->
+  <g fill="none" stroke="#505a74" stroke-width=".7" stroke-dasharray="3 5">
+    <path d="M102 117v82m218-146v78m102-15v83m-215-24v85"/>
+  </g>
+  <!-- Lower carrier and the thin indigo seal between the two metal surfaces. -->
+  <g transform="translate(0 7)"><g transform="matrix(.99 -.31 .86 .57 92 180)">
+    <use href="#shape" fill="#0c101c" stroke="#4b5670"/><use href="#rim" fill="url(#edge)"/>
+  </g></g>
+  <g transform="matrix(.99 -.31 .86 .57 92 180)">
+    <use href="#shape" fill="url(#plate)" stroke="#76809b"/><use href="#rim" fill="#353f53" stroke="#717d95"/>
+    <rect x="26" y="25" width="174" height="82" rx="8" fill="#0e1321" stroke="#515e78"/>
+    <g stroke="#69738b" stroke-width="2"><path d="M47 50h34m-34 8h22m-22 8h32m60 7h35m-20 7h20"/></g>
+  </g>
+  <g transform="matrix(.99 -.31 .86 .57 92 155)">
+    <use href="#shape" fill="url(#seal)" fill-opacity=".78" stroke="#aaabff" stroke-width="1.5"/>
+    <use href="#rim" fill="none" stroke="#d3d2ff" stroke-opacity=".55"/>
+  </g>
+  <!-- Upper plate: machined edge, engraved fingerprint and registration marks. -->
+  <g transform="translate(0 6)"><g transform="matrix(.99 -.31 .86 .57 92 119)"><use href="#shape" fill="url(#edge)" stroke="#424e68"/></g></g>
+  <g transform="matrix(.99 -.31 .86 .57 92 119)">
+    <use href="#shape" fill="url(#alloy)" stroke="#d3d9eb" stroke-width="1.5"/>
+    <use href="#shape" fill="url(#brushing)"/>
+    <rect x="14" y="13" width="198" height="106" rx="4" fill="none" stroke="#dce1f2" stroke-opacity=".44"/>
+    <g fill="#303849" stroke="#cad0de"><circle cx="8" cy="22" r="2"/><circle cx="218" cy="22" r="2"/><circle cx="8" cy="110" r="2"/><circle cx="218" cy="110" r="2"/></g>
+    <g fill="none" stroke="#d4d9e9" stroke-width="1.4"><path d="M25 39V26h13m132 0h13v13m0 46v13h-13M38 98H25V85"/></g>
+    <g transform="translate(41 28)" fill="none" stroke="#20293f" stroke-width="2.4" stroke-linecap="round">
+      <path d="M0 29C1 7 17-4 36 0c15 3 24 16 23 32"/>
+      <path d="M0 40c5-7 4-13 7-20C16-2 47 0 53 24c3 13-3 26-9 35"/>
+      <path d="M2 47c8-8 8-18 12-27 6-12 25-13 32 0 8 16-2 33-10 42"/>
+      <path d="M6 53c9-7 11-21 14-29 4-9 16-10 21-1 6 12-2 28-14 38"/>
+      <path d="M12 57c11-10 13-22 15-30 1-5 8-6 9 0 2 11-6 23-16 32m22 5c11-9 16-20 18-29"/>
+      <path d="M16 63c11-9 16-22 16-32"/>
+    </g>
+    <g fill="#e2e6f3" font-family="monospace"><text x="115" y="47" font-size="8" letter-spacing="2">LOCUS</text><text x="114" y="68" font-size="16" font-weight="bold">ID / 01</text></g>
+    <path d="M116 81h59" stroke="#d2d8e8" stroke-width="9" stroke-dasharray="1 2 4 2 2 2 3 2"/>
+    <path d="M25 108h177" stroke="#b8c1d2" stroke-opacity=".65"/>
+  </g>
+  <g fill="none" stroke-width=".85">
+    <path d="M52 72h39l37 31" stroke="#8c97b0"/><circle cx="128" cy="103" r="2" fill="#c0c7df"/>
+    <path d="m403 154 30 20h49" stroke="#8586de"/><circle cx="403" cy="154" r="2" fill="#aaaafe"/>
+  </g>
+  <g font-family="monospace" font-size="9" letter-spacing="1">
+    <text x="50" y="66" fill="#aab4ca">BINDING</text><text x="448" y="168" fill="#abafff">SEAL</text>
+  </g>
+</svg>
