@@ -208,11 +208,13 @@ fn audit_anchor_event(op: &str, alias: &str, detail: Value) {
 /// never established from an unhealthy runtime.
 fn current_healthy_anchor() -> Option<SessionAnchor> {
     let s = store().ok()?;
-    let drift = s.check_drift_and_freeze().ok()?;
-    if !drift.ok {
-        return None;
-    }
-    let (session, bindings) = active_session_bindings().ok()??;
+    // One pin pass: a healthy drift check already proves seal, expiry, broker
+    // authority and every pinned binding — following it with a require_active
+    // + per-alias binding loads would re-read the session, re-verify the
+    // seal, re-ask the broker and re-parse the same bindings for one verdict.
+    let resolved = s.resolve_active_session().ok()??;
+    let (_drift, checked) = s.check_drift_and_freeze_checked(&resolved).ok()?;
+    let (session, bindings) = checked?;
     if session.is_frozen() {
         return None;
     }
@@ -1596,9 +1598,11 @@ fn http_mcp_capabilities(scope: &RequestScope) -> Value {
 
     let pin = match store() {
         Ok(s) => {
-            let _ = s.check_drift_and_freeze();
-            match s.whoami() {
-                Ok(w) => json!({
+            // One check_pin performs the drift heartbeat and proves the same
+            // session + seal + authority + binding whoami() would re-verify.
+            let whoami = s.check_pin().ok().flatten().and_then(|p| p.whoami.ok());
+            match whoami {
+                Some(w) => json!({
                     "pinned": true,
                     "binding_alias": w.binding_alias,
                     "tenant": w.tenant,
@@ -1610,7 +1614,7 @@ fn http_mcp_capabilities(scope: &RequestScope) -> Value {
                         "account": p.account,
                     })).collect::<Vec<_>>(),
                 }),
-                Err(_) => json!({
+                None => json!({
                     "pinned": false,
                     "hint": "Human must `locus pin <alias>` / `locus enter <alias>` (or CI mint). Agents cannot pin."
                 }),
@@ -2571,10 +2575,19 @@ fn rpc_error(code: i64, message: String) -> Value {
 /// Crisp agent rules for `initialize.instructions` — pin state reflects the
 /// operator-sealed store (the server never pins on its own).
 fn agent_instructions(session_anchor: Option<&SessionAnchor>) -> String {
-    let pin_line = match store() {
-        Ok(s) => {
-            let _ = s.check_drift_and_freeze();
-            match s.whoami() {
+    // When the caller just adopted an anchor, the pin was proven healthy by
+    // this request's drift check — a `whoami()` here would pay the same pin
+    // verification (session read, seal check, broker round trip, binding
+    // parses) a second time for an identical line.
+    let pin_line = match session_anchor {
+        Some(a) => format!(
+            "• Active pin: `{}` (tenant `{}`, mode {}). Catalog is exclusive to this binding — no ambient accounts.",
+            a.binding_alias,
+            a.tenant,
+            a.mode
+        ),
+        None => match store() {
+            Ok(s) => match s.whoami() {
                 Ok(w) => format!(
                     "• Active pin: `{}` (tenant `{}`, mode {}). Catalog is exclusive to this binding — no ambient accounts.",
                     w.binding_alias,
@@ -2582,9 +2595,9 @@ fn agent_instructions(session_anchor: Option<&SessionAnchor>) -> String {
                     w.mode
                 ),
                 Err(e) => unpinned_instruction_line(&e).into(),
-            }
-        }
-        Err(_) => "• Store unavailable — treat session as unpinned.".into(),
+            },
+            Err(_) => "• Store unavailable — treat session as unpinned.".into(),
+        },
     };
 
     let mut lines: Vec<String> = vec![
@@ -3045,21 +3058,22 @@ fn maybe_mcp_auto_pin() -> Option<String> {
         }
     };
 
-    match mcp_auto_pin_policy_enabled(s.home()) {
-        Ok(true) => {}
-        Ok(false) => return None,
-        Err(e) => {
-            eprintln!("locus-mcp: auto-pin blocked (workspace): {e}");
-            return None;
-        }
-    }
-
-    // Already pinned → nothing to do.
+    // Already pinned → nothing to do; check before the config/workspace probe
+    // so a pinned initialize skips the .locus.toml walk entirely.
     match s.active_session() {
         Ok(Some(_)) => return None,
         Ok(None) => {}
         Err(e) => {
             eprintln!("locus-mcp: auto-pin skipped (active session): {e}");
+            return None;
+        }
+    }
+
+    match mcp_auto_pin_policy_enabled(s.home()) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(e) => {
+            eprintln!("locus-mcp: auto-pin blocked (workspace): {e}");
             return None;
         }
     }
@@ -4953,17 +4967,17 @@ mod multi_tenant_tests {
         let whoami_needle = format!("{}{}", "s.", "whoami()");
         assert_eq!(
             src.matches(bindings_needle.as_str()).count(),
-            4,
+            3,
             "unexpected direct active-session read added outside scope helpers"
         );
         assert_eq!(
             src.matches(drift_needle.as_str()).count(),
-            5,
+            2,
             "unexpected direct drift read added outside scope helpers"
         );
         assert_eq!(
             src.matches(whoami_needle.as_str()).count(),
-            4,
+            3,
             "unexpected direct whoami read added outside scope helpers"
         );
     }
