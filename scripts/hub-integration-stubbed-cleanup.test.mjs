@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
@@ -214,6 +214,12 @@ exec bash "$1"
 // canned answers exercise the full successful path, including multi-tenant
 // MCP, without opening a socket. Filesystem operations remain real.
 const harness = `
+mktemp() {
+  local created
+  created="$(command mktemp "$@")" || return
+  printf '%s\\n' "$created" >> "$ALLOCATION_RECORD" || return
+  printf '%s\\n' "$created"
+}
 node() {
   cat >/dev/null || return
   [[ "\${HUB_MINT_JSON:-}" == EXPIRED ]] && return 1
@@ -291,15 +297,21 @@ locus() {
       # must remove it even when the rest of the smoke run succeeds.
       : > "$TMPDIR/.locus-hub-int-scan.$$.fixture"
       printf '%s\\n' "$TMPDIR/.locus-hub-int-scan.$$.fixture" > "$SCAN_RECORD"
+      if [[ -n "$NEIGHBOR" ]]; then
+        # Matching names outside the literal parent must survive even the
+        # PID-specific cleanup glob in the EXIT trap.
+        mkdir "$NEIGHBOR/\${SMOKE_HOME##*/}" "$NEIGHBOR/\${SMOKE_PROJ##*/}" || return 75
+        printf 'neighbor\\n' > "$NEIGHBOR/.locus-hub-int-scan.$$.fixture" || return 75
+      fi
       ;;
   esac
   return 0
 }
-export -f node jq cargo locus-mcp sleep curl find locus
+export -f mktemp node jq cargo locus-mcp sleep curl find locus
 exec bash "$1"
 `;
 
-function runStubbedSmoke(scratch, tmp, record, scanRecord) {
+function runStubbedSmoke(scratch, tmp, record, scanRecord, neighbor = '') {
   const home = join(scratch, 'user-home');
   mkdirSync(home);
   const result = spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
@@ -307,6 +319,8 @@ function runStubbedSmoke(scratch, tmp, record, scanRecord) {
     env: {
       PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record,
       SCAN_RECORD: scanRecord, FIND_RECORD: join(scratch, 'find.record'),
+      ALLOCATION_RECORD: join(scratch, 'allocations.record'), NEIGHBOR: neighbor,
+      UNEXPECTED_COMMAND: join(scratch, 'injected'),
     },
     encoding: 'utf8',
     timeout: 15_000,
@@ -363,17 +377,22 @@ test('successful run removes both directories under a relative TMPDIR after chan
   assert.deepEqual(readdirSync(tmp), [], 'no temporary file or directory may remain');
 });
 
-test('spaced TMPDIR paths reach find intact and cleanup preserves a sibling', (t) => {
+for (const [label, parent, neighborName] of [
+  ['spaced', 'temporary directory with spaces', 'temporary'],
+  ['shell metacharacter', 'tmp[ab]*;$(touch "$UNEXPECTED_COMMAND")', 'tmpa-neighbor;$(touch "$UNEXPECTED_COMMAND")'],
+]) test(`${label} TMPDIR paths reach find intact and cleanup preserves siblings`, (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-spaced-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const tmp = join(scratch, 'temporary directory with spaces');
+  const tmp = join(scratch, parent);
+  const neighbor = join(scratch, neighborName);
   const record = join(scratch, 'home.record');
   const scanRecord = join(scratch, 'scan.record');
   mkdirSync(tmp);
+  mkdirSync(neighbor);
   const sibling = join(tmp, 'existing sibling.txt');
   writeFileSync(sibling, 'keep this file\n');
 
-  runStubbedSmoke(scratch, tmp, record, scanRecord);
+  runStubbedSmoke(scratch, tmp, record, scanRecord, neighbor);
   const paths = readFileSync(record, 'utf8').trim().split('\n');
   assert.equal(paths.length, 2, 'both directories must be recorded during the run');
   const [home, project] = paths;
@@ -382,6 +401,11 @@ test('spaced TMPDIR paths reach find intact and cleanup preserves a sibling', (t
     assert.equal(dirname(path), tmp, 'temporary directory must be directly beneath TMPDIR');
     assert.equal(existsSync(path), false, 'temporary directory must be removed on exit');
   }
+  const allocations = readFileSync(join(scratch, 'allocations.record'), 'utf8').trim().split('\n');
+  assert.equal(allocations.length, 3, 'both smoke directories and the spaced-home probe must be allocated');
+  assert.deepEqual(allocations.slice(0, 2), paths);
+  assert.equal(dirname(allocations[2]), join(project, 'tmp with spaces'));
+  assert.equal(existsSync(allocations[2]), false, 'the spaced-home probe must be removed');
   // Each record has the single root argument followed by the listing that
   // existed while find ran. NUL delimiters preserve whitespace in both paths.
   const scans = readFileSync(join(scratch, 'find.record'), 'utf8').split('\0');
@@ -393,7 +417,12 @@ test('spaced TMPDIR paths reach find intact and cleanup preserves a sibling', (t
     assert.equal(existsSync(listing), false, 'scan listing must be removed');
   }
   assert.deepEqual(readdirSync(tmp), ['existing sibling.txt']);
-  assert.equal(existsSync(readFileSync(scanRecord, 'utf8').trim()), false,
-    'an outstanding scan listing must be removed from a spaced TMPDIR');
+  const listing = readFileSync(scanRecord, 'utf8').trim();
+  assert.equal(dirname(listing), tmp);
+  assert.equal(existsSync(listing), false, 'an outstanding scan listing must be removed from TMPDIR');
   assert.equal(readFileSync(sibling, 'utf8'), 'keep this file\n');
+  assert.deepEqual(readdirSync(neighbor).sort(), [basename(home), basename(project), basename(listing)].sort(),
+    'cleanup must preserve matching directories and scan files outside the literal parent');
+  assert.equal(readFileSync(join(neighbor, basename(listing)), 'utf8'), 'neighbor\n');
+  assert.equal(existsSync(join(scratch, 'injected')), false, 'path contents must never execute as shell commands');
 });
