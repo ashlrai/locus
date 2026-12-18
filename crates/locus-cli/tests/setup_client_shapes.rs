@@ -22,6 +22,9 @@ fn locus(home: &Path, cwd: &Path, cap: Option<&str>, args: &[&str]) -> Output {
     cmd.args(args)
         .env("LOCUS_HOME", home)
         .env("HOME", home)
+        // Windows resolves the user profile from USERPROFILE first; without
+        // this override `setup` would edit the runner's real client configs.
+        .env("USERPROFILE", home)
         .env("NO_COLOR", "1")
         .env_remove("LOCUS_CONTROL_CAPABILITY")
         .current_dir(cwd);

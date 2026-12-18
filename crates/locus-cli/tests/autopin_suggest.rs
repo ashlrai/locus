@@ -439,7 +439,18 @@ fn apply_and_dry_run_choose_git_root_from_a_subdirectory() {
         &["autopin", "suggest", "--apply", "--json"],
     );
     assert!(applied.status.success(), "{applied:?}");
-    assert_eq!(json(&applied)["written"], file.display().to_string());
+    // Compare resolved paths: Windows reports the canonical `\\\\?\` spelling of
+    // the temp dir while the CLI prints the path it resolved itself.
+    let written = std::path::PathBuf::from(json(&applied)["written"].as_str().unwrap());
+    assert_eq!(
+        written
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(written.file_name().unwrap()),
+        file
+    );
     assert!(file.is_file());
     assert!(!subdir.join(".locus.toml").exists());
 }
