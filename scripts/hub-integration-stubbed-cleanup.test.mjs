@@ -96,6 +96,75 @@ for (const tmpdirKind of ['absolute', 'relative']) {
   });
 }
 
+for (const prerequisite of ['readme', 'mcp-config']) {
+  test(`failure of the ${prerequisite} Node prerequisite removes both populated temporary directories`, (t) => {
+    const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-prerequisite-failure-'));
+    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+    const tmp = join(scratch, 'temporary directory');
+    const home = join(scratch, 'user-home');
+    const record = join(scratch, 'allocated');
+    const calls = join(scratch, 'calls');
+    mkdirSync(tmp);
+    mkdirSync(home);
+    writeFileSync(join(tmp, 'keep'), 'untouched');
+
+    const stub = `
+node() {
+  [[ -d "$SMOKE_HOME" && -d "$SMOKE_PROJ" && "$SMOKE_HOME" != "$SMOKE_PROJ" ]] || return 74
+  local prerequisite
+  if [[ "$#" == 2 && "$1" == --test && "$2" == "$ROOT/integrations/phantom/readme.test.mjs" ]]; then
+    prerequisite=readme
+  elif [[ "$1" == --experimental-strip-types && "$2" == --test && "$3" == "$ROOT/integrations/phantom/mcp-config.test.mjs" ]]; then
+    prerequisite=mcp-config
+  else
+    return 74
+  fi
+  printf '%s\\n' "$prerequisite" >> "$CALLS"
+  [[ "$prerequisite" == "$FAIL_PREREQUISITE" ]] || return 0
+  mkdir -p "$SMOKE_HOME/nested directory" "$SMOKE_PROJ/nested directory" || return 75
+  touch "$SMOKE_HOME/nested directory/fixture" "$SMOKE_PROJ/nested directory/fixture" || return 75
+  printf '%s\\n' "$SMOKE_HOME" "$SMOKE_PROJ" > "$RECORD"
+  printf 'injected Node prerequisite failure\\n' >&2
+  return 73
+}
+jq() { printf 'jq\\n' >> "$CALLS"; return 76; }
+cargo() { printf 'cargo\\n' >> "$CALLS"; return 76; }
+locus() { printf 'locus\\n' >> "$CALLS"; return 76; }
+locus-mcp() { printf 'locus-mcp\\n' >> "$CALLS"; return 76; }
+curl() { printf 'curl\\n' >> "$CALLS"; return 76; }
+export -f node jq cargo locus locus-mcp curl
+exec bash "$1"
+`;
+    const result = spawnSync('bash', ['-c', stub, 'prerequisite-failure', script], {
+      cwd: scratch,
+      env: {
+        PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record,
+        CALLS: calls, FAIL_PREREQUISITE: prerequisite, LOCUS_CONTROL_CAPABILITY: 'synthetic',
+      },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 73, 'the injected prerequisite failure must propagate');
+    assert.match(result.stderr, /injected Node prerequisite failure/);
+    assert.equal(result.stdout, '', 'integration output must not start');
+    const expectedCalls = prerequisite === 'readme' ? 'readme\n' : 'readme\nmcp-config\n';
+    assert.equal(readFileSync(calls, 'utf8'), expectedCalls, 'later integration commands must not run');
+    const paths = readFileSync(record, 'utf8').trim().split('\n');
+    assert.equal(paths.length, 2);
+    assert.notEqual(paths[0], paths[1]);
+    for (const path of paths) {
+      assert.equal(dirname(path), tmp);
+      assert.equal(existsSync(path), false, 'both populated temporary directories must be removed');
+    }
+    assert.deepEqual(readdirSync(tmp), ['keep']);
+    assert.equal(readFileSync(join(tmp, 'keep'), 'utf8'), 'untouched');
+    assert.deepEqual(readdirSync(home), [], 'the isolated caller home must remain untouched');
+  });
+}
+
 // Exported bash functions shadow the real commands in the child script. The
 // canned answers exercise the full successful path, including multi-tenant
 // MCP, without opening a socket. Filesystem operations remain real.
