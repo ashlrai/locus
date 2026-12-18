@@ -63,6 +63,75 @@ test('first temporary directory allocation failure stops integration commands', 
   assert.equal(result.status, 0, 'shell regression test must pass');
 });
 
+test('stubbed mktemp records distinct expected templates for home and project', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-templates-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const tmp = join(scratch, 'tmp with spaces');
+  const home = join(scratch, 'home');
+  const templates = join(scratch, 'templates');
+  const observed = join(scratch, 'observed');
+  mkdirSync(tmp);
+  mkdirSync(home);
+
+  const stub = `
+node() { :; }
+jq() { :; }
+cargo() { :; }
+mktemp() {
+  local template="\${!#}" path
+  printf '%s\\n' "$template" >> "$TEMPLATES"
+  path="$(command mktemp "$@")" || return
+  printf '%s\\n' "$path"
+}
+locus() {
+  if [[ "\${1:-}" == agent && "\${2:-}" == report && "\${3:-}" == --help ]]; then
+    return 0
+  fi
+  if [[ "\${1:-}" == --version ]]; then
+    printf 'locus-stub\\n'
+    return 0
+  fi
+  if [[ "\${1:-}" == init ]]; then
+    [[ -d "$SMOKE_HOME" && -d "$SMOKE_PROJ" && "$SMOKE_HOME" != "$SMOKE_PROJ" ]] || return 74
+    printf '%s\\n' "$SMOKE_HOME" "$SMOKE_PROJ" > "$OBSERVED"
+    return 73
+  fi
+  return 0
+}
+export -f node jq cargo mktemp locus
+exec bash "$1"
+`;
+
+  const result = spawnSync('bash', ['-c', stub, 'mktemp-templates', script], {
+    env: {
+      PATH: process.env.PATH,
+      HOME: home,
+      TMPDIR: tmp,
+      TEMPLATES: templates,
+      OBSERVED: observed,
+      LOCUS_CONTROL_CAPABILITY: 'synthetic',
+    },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 73, 'the injected init stop must propagate after recording the templates');
+  const seen = readFileSync(templates, 'utf8').trim().split('\n');
+  assert.deepEqual(seen, [
+    `${tmp}/locus-hub-int.XXXXXX`,
+    `${tmp}/locus-hub-int-proj.XXXXXX`,
+  ], 'mktemp must receive the distinct expected home and project templates');
+  const [smokeHome, smokeProj] = readFileSync(observed, 'utf8').trim().split('\n');
+  assert.notEqual(smokeHome, smokeProj, 'home and project must allocate different directories');
+  assert.match(basename(smokeHome), /^locus-hub-int\.[^/]+$/,
+    'SMOKE_HOME must use the home prefix');
+  assert.match(basename(smokeProj), /^locus-hub-int-proj\.[^/]+$/,
+    'SMOKE_PROJ must use the project prefix');
+  assert.equal(existsSync(smokeHome), false, 'cleanup must remove the temporary home');
+  assert.equal(existsSync(smokeProj), false, 'cleanup must remove the temporary project');
+});
+
 for (const tmpdirKind of ['absolute', 'relative']) {
   test(`second mktemp failure cleans the populated home with ${tmpdirKind} TMPDIR`, (t) => {
     const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-project-failure-'));
