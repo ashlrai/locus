@@ -4506,21 +4506,19 @@ mod platform {
         token_sid(unsafe { GetCurrentProcess() })
     }
 
-    fn parent_pid() -> Result<u32> {
+    fn parent_pid_of(target: u32) -> Result<u32> {
         // SAFETY: snapshot flags are valid; the handle is owned below.
         let snapshot = owned(
             unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) },
             "process snapshot",
         )?;
-        // SAFETY: GetCurrentProcessId has no preconditions.
-        let me = unsafe { GetCurrentProcessId() };
         // SAFETY: PROCESSENTRY32W is plain data; all-zero is valid.
         let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         // SAFETY: entry is a properly sized PROCESSENTRY32W.
         let mut ok = unsafe { Process32FirstW(raw(&snapshot), &mut entry) };
         while ok != 0 {
-            if entry.th32ProcessID == me {
+            if entry.th32ProcessID == target {
                 return match entry.th32ParentProcessID {
                     0 => unavailable("authority supervisor PID is unavailable"),
                     pid => Ok(pid),
@@ -4532,19 +4530,55 @@ mod platform {
         unavailable("authority supervisor PID is unavailable")
     }
 
+    fn is_cygwin_msys_runtime_executable(executable: &Path) -> bool {
+        executable.parent().is_some_and(|dir| {
+            dir.join("msys-2.0.dll").is_file() || dir.join("cygwin1.dll").is_file()
+        })
+    }
+
+    /// MSYS2 / Cygwin shells (e.g. Git Bash) cannot replace a forked child in
+    /// place when exec-ing a native Windows binary: the forked shell stays
+    /// alive solely as a wait stub and exits as soon as `locus.exe` returns.
+    /// Step up one hop to the calling shell when the parent is a Cygwin/MSYS2
+    /// binary whose own parent is the same executable, same user SID, and
+    /// started no later than the stub.
+    fn cygwin_msys_caller_shell(
+        stub: &SupervisorIdentity,
+        stub_start: u64,
+    ) -> Option<SupervisorIdentity> {
+        if !is_cygwin_msys_runtime_executable(Path::new(&stub.executable)) {
+            return None;
+        }
+        let gp_pid = parent_pid_of(stub.pid).ok()?;
+        if gp_pid == stub.pid {
+            return None;
+        }
+        let gp = process_identity(gp_pid).ok()?;
+        let gp_start = gp.start_token.parse::<u64>().ok()?;
+        if gp.executable == stub.executable && gp.uid == stub.uid && gp_start <= stub_start {
+            Some(gp)
+        } else {
+            None
+        }
+    }
+
     pub fn capture_supervisor_identity() -> Result<SupervisorIdentity> {
-        let pid = parent_pid()?;
+        // SAFETY: GetCurrentProcessId has no preconditions.
+        let me = unsafe { GetCurrentProcessId() };
+        let pid = parent_pid_of(me)?;
         let identity = process_identity(pid)?;
         // Windows does not reparent: a recorded parent PID can be reused by
         // an unrelated later process. A genuine parent started before us.
-        // SAFETY: GetCurrentProcessId has no preconditions.
-        let own = open_process(unsafe { GetCurrentProcessId() })?;
+        let own = open_process(me)?;
         let own_start = process_start(&own)?;
         let parent_start: u64 = identity.start_token.parse().map_err(|_| {
             LocusError::AuthorityAnchorUnavailable("supervisor start time is invalid".into())
         })?;
         if parent_start > own_start {
             return unavailable("authority supervisor PID was reused by a newer process");
+        }
+        if let Some(caller) = cygwin_msys_caller_shell(&identity, parent_start) {
+            return Ok(caller);
         }
         Ok(identity)
     }
