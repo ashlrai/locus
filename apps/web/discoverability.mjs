@@ -21,7 +21,7 @@
 //   <!-- disc:KEY --> ...generated... <!-- /disc:KEY -->
 //
 // Current keys: version (eyebrow label) and json-ld (the SoftwareApplication
-// script block). The marker namespace is `disc:`; freshness.mjs owns `fresh:`.
+// script block). The marker namespace is `disc:`; scripts/freshness owns `fresh:`.
 //
 // Usage:
 //   node apps/web/discoverability.mjs           rewrite all assets in place
