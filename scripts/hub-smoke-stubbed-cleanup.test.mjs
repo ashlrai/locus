@@ -219,6 +219,101 @@ rm() {
   assert.equal(existsSync(scratch), true);
 });
 
+
+test('a failing stubbed smoke command exits nonzero and removes every temporary path offline', (t) => {
+  const tmp = mkdtempSync('/tmp/locus-stub-command-failure-');
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const fakeRoot = join(tmp, 'repo');
+  const scratch = join(tmp, 'scratch with spaces');
+  const hook = join(tmp, 'hook');
+  const calls = join(tmp, 'calls');
+  const failureLog = join(tmp, 'failed-resources');
+  mkdirSync(join(fakeRoot, 'scripts'), { recursive: true });
+  mkdirSync(join(fakeRoot, 'target', 'debug'), { recursive: true });
+  mkdirSync(join(fakeRoot, 'schema'));
+  mkdirSync(join(fakeRoot, 'docs'));
+  mkdirSync(join(fakeRoot, 'integrations', 'phantom'), { recursive: true });
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'unrelated'), 'keep');
+  writeFileSync(hook, `
+mktemp() {
+  case "$1" in
+    -d) [[ $# -eq 2 && "\${2%/*}" == "$TMPDIR" ]] || return 91 ;;
+    *)  [[ $# -eq 1 && "\${1%/*}" == "$TMPDIR" ]] || return 91 ;;
+  esac
+  printf 'mktemp\n' >> "$CALLS"
+  command mktemp "$@"
+}
+rm() {
+  if [[ "\${1:-}" == -rf ]]; then
+    [[ $# -eq 5 && "$2" == -- && "\${3%/*}" == "$TMPDIR" &&
+       "\${4%/*}" == "$TMPDIR" && "\${5%/*}" == "$TMPDIR" ]] || return 92
+    printf 'cleanup\n' >> "$CALLS"
+  fi
+  command rm "$@"
+}
+`);
+  copyFileSync(script, join(fakeRoot, 'scripts', 'hub-smoke.sh'));
+  const bin = join(fakeRoot, 'target', 'debug', 'locus');
+  writeFileSync(bin, `#!/usr/bin/env bash
+case "$1 $2" in
+  "agent report")
+    [[ "\${3:-}" == "--json" ]] || exit 0
+    if [[ -f "$LOCUS_HOME/pinned" ]]; then
+      echo '{"status":"ready","ready":true,"exit_code":0,"status_oneline":"personal:t","mcp_command":"locus-mcp","required_servers":["locus","phantom"],"mcp_registered":true,"doctor":{"home":"h","verdict":"SAFE"},"commands":[],"home":"h"}'
+    else
+      echo '{"status":"protected","ready":false,"exit_code":1,"status_oneline":"unpinned","mcp_command":"locus-mcp","required_servers":["locus","phantom"],"mcp_registered":true,"doctor":{"home":"h","verdict":"SAFE"},"commands":[],"home":"h"}'
+    fi ;;
+  "pin personal") touch "$LOCUS_HOME/pinned" ;;
+  "leave "*|"leave ") rm -f "$LOCUS_HOME/pinned" ;;
+  "doctor --json") echo '{"version":"x","home":"h","seal_ok":true,"bindings":[],"runtime":{},"approvals":{},"pending_approvals":0,"dual_control_waiting":0,"phantom_on_path":false,"unresolved_phm":[],"autopin":{},"workspace":{},"audit":{},"findings":[],"issues":[],"verdict":"SAFE","ok":true}' ;;
+  "whoami --json") echo '{"session_id":"s","binding_alias":"personal","tenant":"t","providers":[],"seal_ok":true,"mode":"m"}' ;;
+  "status --json") echo '{"pinned":true,"binding":"personal","tenant":"t","session_id":"s"}' ;;
+  "status --oneline")
+    errors=("$TMPDIR"/locus-hub-smoke-err.*)
+    [[ -d "$LOCUS_HOME" && -f .mcp.json && \${#errors[@]} -eq 1 && -f "\${errors[0]}" ]] || exit 1
+    mkdir -p "$LOCUS_HOME/nested" nested
+    touch "$LOCUS_HOME/nested/content" nested/content
+    printf 'synthetic captured error\n' > "\${errors[0]}"
+    printf '%s\n' "$LOCUS_HOME" "$PWD" "\${errors[0]}" > "$FAILED_RESOURCES"
+    printf 'synthetic status failure\n' >&2
+    exit 37 ;;
+  "mcp mint") exit 1 ;;
+esac
+exit 0
+`);
+  chmodSync(bin, 0o755);
+  for (const f of ['agent-report', 'doctor', 'hub-gate', 'mcp-grant']) {
+    writeFileSync(join(fakeRoot, 'schema', `${f}.schema.json`), '{}');
+  }
+  for (const f of ['docs/hub-integration.md', 'integrations/phantom/README.md',
+    'integrations/phantom/fleet-preflight.md']) {
+    writeFileSync(join(fakeRoot, f), '');
+  }
+
+  const result = spawnSync('bash', [join(fakeRoot, 'scripts', 'hub-smoke.sh')], {
+    env: { ...process.env, BASH_ENV: hook, TMPDIR: scratch, CALLS: calls,
+      FAILED_RESOURCES: failureLog }, encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 37, `${result.stdout}${result.stderr}`);
+  assert.match(result.stderr, /synthetic status failure/);
+  assert.ok(result.stdout.includes('ok    status --json'));
+  assert.doesNotMatch(result.stdout, /== hub-smoke (OK|FAILED) ==/);
+  assert.equal(readFileSync(calls, 'utf8'), 'mktemp\nmktemp\nmktemp\ncleanup\n');
+  const resources = readFileSync(failureLog, 'utf8').trimEnd().split('\n');
+  assert.equal(resources.length, 3);
+  assert.equal(new Set(resources).size, 3, 'temporary resources must have distinct paths');
+  for (const [index, prefix] of ['locus-hub-smoke.', 'locus-hub-proj.', 'locus-hub-smoke-err.'].entries()) {
+    assert.equal(dirname(resources[index]), scratch);
+    assert.ok(resources[index].slice(scratch.length + 1).startsWith(prefix));
+    assert.equal(existsSync(resources[index]), false, `${prefix} resource must be removed`);
+  }
+  assert.deepEqual(readdirSync(scratch), ['unrelated']);
+  assert.equal(readFileSync(join(scratch, 'unrelated'), 'utf8'), 'keep');
+  assert.equal(existsSync(scratch), true);
+});
+
 test('a failing build prerequisite reports its error and removes every temporary path offline', (t) => {
   const tmp = mkdtempSync('/tmp/locus-stub-failure-');
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
