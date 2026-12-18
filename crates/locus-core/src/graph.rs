@@ -129,7 +129,7 @@ impl GraphEnvelope {
 
         Ok(Self {
             version: GRAPH_VERSION,
-            exported_at: Utc::now().to_rfc3339(),
+            exported_at: crate::time::now_rfc3339(),
             bindings: bodies,
             workspaces: wss,
             meta,

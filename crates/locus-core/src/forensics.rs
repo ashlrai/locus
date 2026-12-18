@@ -17,7 +17,6 @@ use crate::doctor::{
 };
 use crate::store::{AuditEvent, Store};
 use crate::VERSION;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -197,7 +196,7 @@ pub fn export_forensics_pack(
     Ok(ForensicsPack {
         pack_version: 1,
         locus_version: VERSION.to_string(),
-        exported_at: Utc::now().to_rfc3339(),
+        exported_at: crate::time::now_rfc3339(),
         home: store.home().display().to_string(),
         filter_binding: opts.binding,
         pin,
@@ -490,7 +489,7 @@ mod tests {
 
     #[test]
     fn near_miss_window_excludes_old() {
-        use chrono::Duration;
+        use chrono::{Duration, Utc};
         let events = vec![
             AuditEvent {
                 ts: (Utc::now() - Duration::hours(48)).to_rfc3339(),
@@ -499,13 +498,13 @@ mod tests {
                 detail: None,
             },
             AuditEvent {
-                ts: Utc::now().to_rfc3339(),
+                ts: crate::time::now_rfc3339(),
                 op: "mcp.scope_freeze".into(),
                 binding: "a".into(),
                 detail: None,
             },
             AuditEvent {
-                ts: Utc::now().to_rfc3339(),
+                ts: crate::time::now_rfc3339(),
                 op: "mcp.require_approval".into(),
                 binding: "b".into(),
                 detail: None,

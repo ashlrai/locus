@@ -5673,22 +5673,13 @@ fn mt_live_sessions_by_grant(
 ) -> Option<std::collections::HashMap<String, usize>> {
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let dir = dir?;
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(counts),
-        Err(_) => return None,
-    };
+    let entries = locus_core::fs_scan::list_files_text(dir, "json").ok()?;
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    for ent in entries {
-        let ent = ent.ok()?;
-        let path = ent.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let raw = std::fs::read_to_string(&path).ok()?;
+    for (_path, raw) in entries {
+        let raw = raw.ok()?;
         let v = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
         // Expired records are dead sessions awaiting sweep — never "live".
         let last_seen = v.get("last_seen_unix").and_then(|x| x.as_u64())?;
@@ -5784,17 +5775,11 @@ fn cmd_mcp_revoke(grant_id: Option<String>, binding: Option<String>, all: bool) 
                 // Best-effort sweep of this grant's tenant session records
                 // (same MT partition the server writes; expired records of
                 // the grant are removed too).
-                if let Some(entries) = locus_core::http_sessions::http_session_dir_mt()
-                    .and_then(|dir| std::fs::read_dir(dir).ok())
-                {
-                    for ent in entries.flatten() {
-                        let path = ent.path();
-                        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                            continue;
-                        }
-                        let Ok(raw) = std::fs::read_to_string(&path) else {
-                            continue;
-                        };
+                if let Some(dir) = locus_core::http_sessions::http_session_dir_mt() {
+                    for (path, raw) in
+                        locus_core::fs_scan::list_files_text(&dir, "json").unwrap_or_default()
+                    {
+                        let Ok(raw) = raw else { continue };
                         let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
                             continue;
                         };
@@ -9111,10 +9096,7 @@ fn cmd_agent_setup(
     actions.push(format!("agent guidance → {}", agent_path.display()));
     plan.write_file(&agent_path, Some("agent guidance".into()));
     if apply {
-        if let Some(parent) = agent_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&agent_path, agent_md_content())?;
+        write_file_with_parents(&agent_path, agent_md_content())?;
     }
 
     if write_workspace {
@@ -9322,10 +9304,7 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     env.insert("LOCUS_AUTO_PIN", value("cwd"));
     env.insert("LOCUS_CLIENT", value(client));
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, doc.to_string())?;
+    write_file_with_parents(path, doc.to_string())?;
     Ok(())
 }
 
@@ -10557,13 +10536,19 @@ struct EventsExportArgs {
     url: Option<String>,
 }
 
-fn write_events_export_file(path: &std::path::Path, body: &str) -> Result<()> {
+/// Write `body` to `path`, creating missing parent directories first.
+fn write_file_with_parents(path: &std::path::Path, body: impl AsRef<[u8]>) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
     std::fs::write(path, body)?;
+    Ok(())
+}
+
+fn write_events_export_file(path: &std::path::Path, body: &str) -> Result<()> {
+    write_file_with_parents(path, body)?;
     eprintln!(
         "{} wrote {} ({} bytes)",
         "events export".magenta().bold(),
@@ -10624,12 +10609,7 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
             }
 
             if let Some(path) = target {
-                if let Some(parent) = path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                }
-                std::fs::write(&path, &pretty)?;
+                write_file_with_parents(&path, &pretty)?;
                 if json {
                     // Still emit path metadata as JSON for machine consumers.
                     println!(

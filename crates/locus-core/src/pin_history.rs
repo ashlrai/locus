@@ -168,7 +168,7 @@ pub fn entry_for(
         None => (None, Vec::new()),
     };
     HistoryEntry {
-        ts: chrono::Utc::now().to_rfc3339(),
+        ts: crate::time::now_rfc3339(),
         event: event.to_string(),
         alias: alias.map(str::to_string),
         expected: expected.map(str::to_string),

@@ -576,16 +576,7 @@ impl HttpSessionMap {
         let Some(dir) = self.persist_dir.as_ref() else {
             return removed;
         };
-        let entries = match fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(_) => return removed,
-        };
-        for ent in entries.flatten() {
-            let path = ent.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                // Leave unrelated files alone (including `.*.tmp` writers).
-                continue;
-            }
+        for (path, raw) in locus_core::fs_scan::list_files_text(dir, "json").unwrap_or_default() {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -594,7 +585,7 @@ impl HttpSessionMap {
                 let _ = fs::remove_file(&path);
                 continue;
             }
-            let raw = match fs::read_to_string(&path) {
+            let raw = match raw {
                 Ok(s) => s,
                 Err(_) => {
                     let _ = fs::remove_file(&path);
@@ -632,7 +623,7 @@ impl HttpSessionMap {
 
 /// Hex-only 32-char ids (minted shape) — path-safe and collision-resistant.
 pub fn is_safe_http_session_id(id: &str) -> bool {
-    id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())
+    locus_core::seal::is_hex_of_len(id, 32)
 }
 
 fn is_expired(last_seen: SystemTime, now: SystemTime, ttl: Duration) -> bool {
@@ -659,19 +650,9 @@ fn count_disk_sessions(dir: &Path, ttl: Duration) -> usize {
 /// Non-expired, well-formed disk records (best-effort; values-free data only).
 fn read_disk_records(dir: &Path, ttl: Duration) -> Vec<HttpSessionDiskRecord> {
     let now = SystemTime::now();
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return Vec::new(),
-    };
     let mut out = Vec::new();
-    for ent in entries.flatten() {
-        let path = ent.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
+    for (_path, raw) in locus_core::fs_scan::list_files_text(dir, "json").unwrap_or_default() {
+        let Ok(raw) = raw else { continue };
         let Ok(rec) = serde_json::from_str::<HttpSessionDiskRecord>(&raw) else {
             continue;
         };

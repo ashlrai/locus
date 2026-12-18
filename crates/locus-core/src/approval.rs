@@ -243,10 +243,7 @@ pub fn notifications_enabled() -> bool {
     {
         return false;
     }
-    if std::env::var("CI")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false)
-    {
+    if crate::config::env_truthy("CI") {
         return false;
     }
     // Explicit enable

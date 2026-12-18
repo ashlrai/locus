@@ -11,10 +11,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use std::ffi::CString;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
-#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use rand::{rngs::OsRng, RngCore};
@@ -380,7 +376,7 @@ fn reconcile(
                     journal.original_identity,
                     alias,
                 )?;
-                atomic_rename_noreplace(&paths.binding, &paths.backup)
+                crate::fs_atomic::rename_noreplace(&paths.binding, &paths.backup)
                     .map_err(|_| safe_error(alias, "migration rename failed"))?;
                 authenticate_exact(
                     &paths.backup,
@@ -412,7 +408,7 @@ fn reconcile(
             journal.installed_identity,
             alias,
         )?;
-        atomic_rename_noreplace(&paths.staged, &paths.binding)
+        crate::fs_atomic::rename_noreplace(&paths.staged, &paths.binding)
             .map_err(|_| concurrent_error(alias))?;
         authenticate_exact(
             &paths.binding,
@@ -667,7 +663,7 @@ fn write_journal(path: &Path, journal: &MigrationJournal, replace: bool) -> Resu
     if replace {
         fs::rename(&temp, path)?;
     } else {
-        atomic_rename_noreplace(&temp, path)?;
+        crate::fs_atomic::rename_noreplace(&temp, path)?;
     }
     authenticate_exact(path, &expected_hash, staged.identity, &journal.alias)?;
     crate::fs_atomic::sync_dir(parent)?;
@@ -716,7 +712,7 @@ fn append_audit_once(store: &Store, journal: &MigrationJournal) -> std::io::Resu
             file.sync_all()?;
         }
         let event = serde_json::json!({
-            "ts": chrono::Utc::now().to_rfc3339(),
+            "ts": crate::time::now_rfc3339(),
             "op": "binding.credential_refs_migrated",
             "binding": journal.alias,
             "detail": {
@@ -883,54 +879,6 @@ fn transaction_id(alias: &str, original_hash: &str, target_hash: &str) -> String
     hasher.update(b"\0");
     hasher.update(target_hash.as_bytes());
     hex::encode(hasher.finalize())[..24].to_string()
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn atomic_rename_noreplace(source: &Path, target: &Path) -> std::io::Result<()> {
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let target = CString::new(target.as_os_str().as_bytes())?;
-    // SAFETY: both C strings are owned for the duration of the syscall.
-    let result = unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn atomic_rename_noreplace(source: &Path, target: &Path) -> std::io::Result<()> {
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let target = CString::new(target.as_os_str().as_bytes())?;
-    // SAFETY: both C strings are owned for the duration of the syscall.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            target.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "linux",
-    target_os = "android"
-)))]
-fn atomic_rename_noreplace(_source: &Path, _target: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "atomic no-replace rename is unavailable",
-    ))
 }
 
 fn ensure_direct_child(parent: &Path, path: &Path) -> Result<()> {

@@ -384,8 +384,7 @@ pub fn build_ci_env_map(
     binding: &Binding,
     resolve_secrets: bool,
 ) -> BTreeMap<String, String> {
-    let allow_secrets =
-        resolve_secrets && std::env::var("LOCUS_CI_ALLOW_SECRETS").ok().as_deref() == Some("1");
+    let allow_secrets = resolve_secrets && ci_secrets_allowed();
 
     // Start empty — no parent env.
     let mut vars = BTreeMap::new();

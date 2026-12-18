@@ -16,7 +16,7 @@
 use crate::doctor::filter_audit_events;
 use crate::store::AuditEvent;
 use crate::VERSION;
-use chrono::Utc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -119,7 +119,7 @@ pub fn export_events(events: &[AuditEvent], opts: &EventsExportOptions) -> crate
         None => events,
     };
     let filtered = filter_audit_events(pool, last, opts.op.as_deref(), opts.binding.as_deref());
-    let exported_at = Utc::now().to_rfc3339();
+    let exported_at = crate::time::now_rfc3339();
     match opts.format {
         EventsExportFormat::JsonLines => Ok(to_json_lines(&filtered, &exported_at)),
         EventsExportFormat::Otlp => Ok(to_otlp_json(

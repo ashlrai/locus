@@ -1313,8 +1313,7 @@ fn serve_connection(
         LocusError::AuthorityAnchorUnavailable("invalid authenticated broker request".into())
     })?;
     if envelope.version != AUTHORITY_ENDPOINT_VERSION
-        || envelope.nonce.len() != 64
-        || !envelope.nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !crate::seal::is_hex_of_len(&envelope.nonce, 64)
     {
         return Err(LocusError::AuthorityAnchorUnavailable(
             "invalid authenticated broker request shape".into(),
@@ -1744,7 +1743,7 @@ fn lease_generation_is_current(
 }
 
 fn valid_subject_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+    crate::seal::is_hex_of_len(value, 64)
 }
 
 fn response_ok(state: &AnchorState, generation: Option<u64>) -> AnchorResponse {

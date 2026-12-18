@@ -857,7 +857,7 @@ pub fn parse_ed25519_signing_key(raw: &str) -> Result<SigningKey> {
     if s.is_empty() {
         return Err(LocusError::msg("ed25519 signing key is empty"));
     }
-    let bytes = if s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()) {
+    let bytes = if crate::seal::is_hex_of_len(s, 64) {
         hex::decode(s).map_err(|_| LocusError::msg("ed25519 signing key: bad hex"))?
     } else {
         B64.decode(s).map_err(|_| {
