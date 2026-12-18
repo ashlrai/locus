@@ -285,67 +285,70 @@ exit 73
     'the workspace the doctor probe used must be among those removed');
 });
 
-test('security home creation failure removes all previously allocated temporary paths', (t) => {
+function assertSecurityHomeAllocationFailure(t, { resetGraphHome = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-failure-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const scratch = join(dir, 'scratch with spaces');
   const seen = join(dir, 'seen');
   const attempts = join(dir, 'attempts');
+  const failure = join(dir, 'failure');
   const probe = join(dir, 'probe');
   const stub = join(dir, 'locus-stub');
   mkdirSync(scratch);
   writeFileSync(join(scratch, 'keep'), 'unrelated');
   writeFileSync(stub, '#!/usr/bin/env bash\ntouch "$PROBE"\n');
   chmodSync(stub, 0o755);
-  // Use the real creators for populated earlier fixtures; fail only the
-  // security-home allocation. No cargo or provider is called.
+  // Use the real setup, trap installation and creators. Fail only the
+  // security-home allocation, after checking that earlier fixtures are live.
   const script = `set -euo pipefail
-${piece(/^e2e_cleanup\(\) \{[\s\S]*?^\}/m, 'e2e_cleanup')}
-${piece(/^e2e_install_traps\(\) \{[\s\S]*?^\}/m, 'e2e_install_traps')}
 mktemp() {
   printf '%s\\n' "\${2:-}" >> "$ATTEMPTS"
-  if [[ "\${2:-}" == */locus-security-e2e.XXXXXX ]]; then
+  if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-security-e2e.XXXXXX" ]]; then
     while IFS= read -r path; do
       [[ -f "$path/cleanup-sentinel" ]] || return 74
     done < "$SEEN"
+    touch "$FAILURE" || return 74
     return 73
   fi
   local created
   created="$(command mktemp "$@")" || return $?
-  touch "$created/cleanup-sentinel"
-  printf '%s\\n' "$created" >> "$SEEN"
+  touch "$created/cleanup-sentinel" || return $?
+  printf '%s\\n' "$created" >> "$SEEN" || return $?
   printf '%s\\n' "$created"
 }
-${piece(/^create_locus_home\(\) \{[\s\S]*?^\}/m, 'create_locus_home')}
 ${piece(/^create_workspace\(\) \{[\s\S]*?^\}/m, 'create_workspace')}
 ${piece(/^create_graph_home\(\) \{[\s\S]*?^\}/m, 'create_graph_home')}
 ${piece(/^create_security_home\(\) \{[\s\S]*?^\}/m, 'create_security_home')}
 ${piece(/^create_security_workspace\(\) \{[\s\S]*?^\}/m, 'create_security_workspace')}
 log() { :; }
 ok() { :; }
-die() { printf 'FAIL %s\\n' "$*" >&2; exit 1; }
+fail=0
+${piece(/^die\(\)[^\n]+/m, 'die')}
 LOCUS_BIN="$STUB"
-WS_DIR="" GRAPH_HOME="" GRAPH_HOMES="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
-create_locus_home
-e2e_install_traps
+${piece(/^create_locus_home\(\) \{[\s\S]*?^ok "isolated home ready"$/m, 'isolated home setup')}
 create_workspace
 create_graph_home
+${resetGraphHome ? 'create_graph_home\nGRAPH_HOME=""' : ''}
 ${section24Head()}
 `;
   const result = spawnSync('bash', ['-c', script], {
-    env: { ...process.env, TMPDIR: scratch, STUB: stub, ATTEMPTS: attempts, PROBE: probe, SEEN: seen },
+    env: { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: scratch, STUB: stub,
+      ATTEMPTS: attempts, PROBE: probe, SEEN: seen, FAILURE: failure },
     encoding: 'utf8', timeout: 30_000,
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
   assert.equal(result.status, 1, 'the allocation failure must fail the suite');
   assert.match(result.stderr, /FAIL failed to create security home/);
+  assert.ok(existsSync(failure), 'the targeted stub must fail while all previous fixtures still exist');
   const prefixes = ['locus-e2e.', 'locus-ws.', 'locus-graph-imp.'];
+  if (resetGraphHome) prefixes.push('locus-graph-imp.');
   assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'),
     [...prefixes, 'locus-security-e2e.'].map((prefix) => join(scratch, `${prefix}XXXXXX`)),
     'only security-home creation must fail; security-workspace allocation must not run');
   const paths = readFileSync(seen, 'utf8').trim().split('\n');
-  assert.equal(paths.length, prefixes.length, 'all three earlier allocations must succeed');
+  assert.equal(paths.length, prefixes.length, 'all earlier allocations must succeed');
+  assert.equal(new Set(paths).size, paths.length, 'earlier allocations must be distinct');
   for (const [index, path] of paths.entries()) {
     assert.equal(dirname(path), scratch);
     assert.ok(path.startsWith(join(scratch, prefixes[index])));
@@ -355,6 +358,14 @@ ${section24Head()}
   assert.ok(!existsSync(probe), 'the security checks must not run');
   assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated files');
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+}
+
+test('security home creation failure removes all previously allocated temporary paths', (t) => {
+  assertSecurityHomeAllocationFailure(t);
+});
+
+test('security home creation failure removes graph homes after GRAPH_HOME is reset', (t) => {
+  assertSecurityHomeAllocationFailure(t, { resetGraphHome: true });
 });
 
 test('security workspace creation failure removes the security home and all earlier resources', (t) => {
