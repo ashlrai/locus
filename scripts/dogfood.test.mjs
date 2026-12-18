@@ -1693,6 +1693,90 @@ test('default pack path and project dir stay one argument under a space-containi
   assert.deepEqual(readdirSync(scratch), []);
 });
 
+test('DOGFOOD_MT=1 stops with a nonzero exit when mktemp fails for locus-mt-dogfood and never starts probe setup', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-mt-mktemp-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'tmp with spaces');
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'keep'), 'preserve');
+  const fixtureRoot = writeSuccessFixture(root);
+  const bin = join(fixtureRoot, 'target', 'debug');
+  const locusBin = join(bin, 'locus');
+  const mcpBin = join(bin, 'locus-mcp');
+  const mktempBin = join(bin, 'mktemp');
+  const probe = join(root, 'probe');
+  const mktempTrace = join(root, 'mktemp-trace');
+  const mtTrace = join(root, 'mt-trace');
+  const mcpTrace = join(root, 'mcp-trace');
+
+  writeFileSync(locusBin, `#!/bin/bash
+if [[ "$LOCUS_HOME" == "$TMPDIR"/locus-mt-dogfood.*/home ]]; then
+  printf '%s\\n' "$1 ${'${2:-}'}" >> "$MT_TRACE"
+fi
+case "$1 $2" in
+  'init ')
+    if [[ "$LOCUS_HOME" == "$TMPDIR"/locus-dogfood.* ]]; then
+      [[ "$PWD" == "$LOCUS_HOME/project" && -d "$LOCUS_HOME" ]] || exit 89
+      printf '%s\\n' "$LOCUS_HOME" > "$PROBE_FILE"
+      touch "$LOCUS_HOME/sentinel"
+    fi ;;
+  'binding add') mkdir -p "$LOCUS_HOME/bindings"; touch "$LOCUS_HOME/bindings/$3.toml" ;;
+  'exec --no-resolve') printf '%s\\n' '{"id":2,"result":{"tools":[]}}' '{"id":3,"result":{"isError":false,"content":[{"text":"{\\"isError\\":false,\\"content\\":[{\\"text\\":\\"sandboxed=1 backend=sandbox-exec\\"}]}"}]}}' ;;
+  'agent report') cat "$FIXTURE_ROOT/report.json" ;;
+  'verify session') [[ "${'${3:-}'}" == --help ]] || cat "$FIXTURE_ROOT/verify.json" ;;
+  'forensics export') printf '{}\\n' > "$4" ;;
+  'goal status') exit 1 ;;
+  'mcp mint') [[ "${'${3:-}'}" == --help ]] || exit 91 ;;
+  'mcp list'|'mcp revoke') exit 91 ;;
+  '--version '|'quickstart '|'pin sandbox-probe'|'agent setup'|'doctor ') ;;
+  *) exit 90 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(mcpBin, `#!/bin/bash
+if [[ "${'${1:-}'}" == --help ]]; then
+  printf '%s\\n' 'Usage: locus-mcp --multi-tenant'
+  exit 0
+fi
+printf '%s\\n' "$*" >> "$MCP_TRACE"
+exit 92
+`, { mode: 0o755 });
+  writeFileSync(mktempBin, `#!/usr/bin/env bash
+last="${'${!#}'}"
+printf '%s\\n' "$last" >> "$MKTEMP_TRACE"
+if [[ "$last" == "$TMPDIR"/locus-mt-dogfood.XXXXXX ]]; then
+  printf 'stubbed mktemp failure for %s\\n' "$last" >&2
+  exit 55
+fi
+exec /usr/bin/mktemp "$@"
+`, { mode: 0o755 });
+
+  const result = spawnSync('bash', [join(fixtureRoot, 'scripts', 'dogfood.sh')], {
+    cwd: root,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: scratch, DOGFOOD_MT: '1', PROBE_FILE: probe,
+      FIXTURE_ROOT: root, MKTEMP_TRACE: mktempTrace, MT_TRACE: mtTrace, MCP_TRACE: mcpTrace },
+    encoding: 'utf8',
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.notEqual(result.status, 0, 'mktemp failure in the multi-tenant root must fail the dogfood run');
+  assert.match(result.stderr, /stubbed mktemp failure/);
+  assert.match(result.stderr, /multi-tenant probe failed/);
+  assert.doesNotMatch(result.stdout, /DOGFOOD READY/);
+  assert.deepEqual(readFileSync(mktempTrace, 'utf8').trim().split('\n'), [
+    `${scratch}/locus-dogfood.XXXXXX`,
+    `${scratch}/locus-sandbox-dogfood.XXXXXX`,
+    `${scratch}/locus-mt-dogfood.XXXXXX`,
+  ]);
+  assert.equal(existsSync(mtTrace), false, 'multi-tenant probe setup must not call locus after allocation fails');
+  assert.equal(existsSync(mcpTrace), false, 'multi-tenant probe server must never start after allocation fails');
+  const home = readFileSync(probe, 'utf8').trim();
+  assert.equal(dirname(home), scratch);
+  assert.equal(existsSync(home), false, 'cleanup must still remove the dogfood home on probe failure');
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'preserve');
+});
+
 for (const setting of ['unset', 'empty']) {
   test(`multi-tenant probe root falls back to /tmp when TMPDIR is ${setting}`, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'locus-mt-fallback-test-'));
