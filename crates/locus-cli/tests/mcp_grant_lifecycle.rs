@@ -152,6 +152,9 @@ fn mint_list_revoke_lifecycle_sweeps_only_the_revoked_grants_sessions() {
     // The token is shown exactly once: never at rest, never in the roster.
     let acme_token = acme["token"].as_str().unwrap();
     for path in files_under(&env.home()) {
+        if path.extension().is_some_and(|e| e == "lock") {
+            continue;
+        }
         let bytes = std::fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(

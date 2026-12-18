@@ -217,8 +217,8 @@ fn apply_commits_the_replacement_with_no_staging_debris() {
     let v = json(&o);
     assert_eq!(v["applied"], true);
     assert_eq!(
-        v["written"],
-        file.canonicalize().unwrap().display().to_string()
+        std::fs::canonicalize(v["written"].as_str().unwrap()).unwrap(),
+        file.canonicalize().unwrap()
     );
     let written: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(written["default_binding"].as_str(), Some("acme"));

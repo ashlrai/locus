@@ -419,9 +419,16 @@ fn apply_and_dry_run_choose_git_root_from_a_subdirectory() {
         &["autopin", "suggest", "--apply", "--dry-run", "--json"],
     );
     assert!(preview.status.success(), "{preview:?}");
+    let preview_target =
+        std::path::PathBuf::from(json(&preview)["changes"][0]["target"].as_str().unwrap());
     assert_eq!(
-        json(&preview)["changes"][0]["target"],
-        file.display().to_string()
+        preview_target
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(preview_target.file_name().unwrap()),
+        file
     );
     assert!(!file.exists(), "dry-run wrote its target");
     let applied = locus(

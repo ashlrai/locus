@@ -28,18 +28,24 @@ impl Sandbox {
     }
 
     fn normalized(&self, bytes: &[u8]) -> String {
-        String::from_utf8(bytes.to_vec())
-            .unwrap()
-            .replace(
-                self.home.path().canonicalize().unwrap().to_str().unwrap(),
-                "<HOME>",
-            )
-            .replace(
-                self.cwd.path().canonicalize().unwrap().to_str().unwrap(),
-                "<CWD>",
-            )
-            .replace(self.home.path().to_str().unwrap(), "<HOME>")
-            .replace(self.cwd.path().to_str().unwrap(), "<CWD>")
+        let mut out = String::from_utf8(bytes.to_vec()).unwrap();
+        let home_canon = self.home.path().canonicalize().unwrap();
+        let cwd_canon = self.cwd.path().canonicalize().unwrap();
+        for (path, token) in [
+            (home_canon.as_path(), "<HOME>"),
+            (cwd_canon.as_path(), "<CWD>"),
+            (self.home.path(), "<HOME>"),
+            (self.cwd.path(), "<CWD>"),
+        ] {
+            let raw = path.to_str().unwrap();
+            let json_escaped = raw.replace('\\', "\\\\");
+            out = out.replace(&json_escaped, token).replace(raw, token);
+        }
+        #[cfg(windows)]
+        {
+            out = out.replace("\\\\", "/").replace('\\', "/");
+        }
+        out
     }
 }
 

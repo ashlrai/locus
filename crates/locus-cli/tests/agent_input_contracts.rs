@@ -170,7 +170,7 @@ fn setup_honors_json() {
     assert_eq!(v["client"], "cursor");
     let written = v["written"].as_array().unwrap();
     assert_eq!(written.len(), 1, "{v}");
-    assert!(written[0].as_str().unwrap().ends_with(".cursor/mcp.json"));
+    assert!(std::path::Path::new(written[0].as_str().unwrap()).ends_with(".cursor/mcp.json"));
     assert!(cwd.path().join(".cursor/mcp.json").exists());
     assert!(v["supervised_command"]
         .as_str()
