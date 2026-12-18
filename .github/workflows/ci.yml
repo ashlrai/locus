@@ -119,6 +119,7 @@ jobs:
           # Offline install.sh suite, including the documented `curl | bash` form.
           bash scripts/test-install.sh
           node --test scripts/hub-smoke-syntax.test.mjs scripts/hub-smoke-home-exit-cleanup.test.mjs
+          node --test scripts/hub-smoke-command-exit-status.test.mjs
           node --test scripts/hub-smoke-temp-failures.test.mjs
           node --test scripts/hub-smoke-err-cleanup.test.mjs scripts/hub-smoke-err-create-failure.test.mjs scripts/hub-smoke-spaced-tmpdir.test.mjs
           node --test scripts/dogfood-syntax.test.mjs scripts/dogfood-success-cleanup.test.mjs
