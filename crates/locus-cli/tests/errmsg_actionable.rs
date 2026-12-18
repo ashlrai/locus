@@ -182,7 +182,13 @@ fn serve_port_zero_and_corrupt_onboard_plan_name_exact_fix_commands() {
         &["onboard", "--yes"],
     ));
     assert!(err.contains("is not valid JSON"), "{err}");
-    assert!(err.contains(&plan.display().to_string()), "{err}");
+    assert!(
+        err.contains(&plan.display().to_string())
+            || plan
+                .canonicalize()
+                .is_ok_and(|p| err.contains(&p.display().to_string())),
+        "{err}"
+    );
     assert!(err.contains("`locus onboard --reset`"), "{err}");
 }
 

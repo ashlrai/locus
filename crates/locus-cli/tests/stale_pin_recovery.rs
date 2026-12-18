@@ -530,6 +530,7 @@ fn stale_pin_recovery_never_names_a_missing_binding() {
 /// capability exported: the hook exports it, `locus enter` replaces the dead
 /// pin on its own (audited `session.replace_stale`), and the forced-leave
 /// fallback remains a comment and never runs.
+#[cfg(unix)]
 #[test]
 fn printed_dead_broker_hint_works_verbatim() {
     let home = tempfile::tempdir().unwrap();
@@ -581,6 +582,7 @@ fn printed_dead_broker_hint_works_verbatim() {
 /// An unrelated enter failure must not force-clear the old session when the
 /// operator runs the printed line. In this case the binding disappears after
 /// the hint was generated.
+#[cfg(unix)]
 #[test]
 fn printed_dead_broker_hint_does_not_force_leave_on_enter_failure() {
     let home = tempfile::tempdir().unwrap();
@@ -635,11 +637,14 @@ fn supervised_mcp_fallback_on_dead_pin_names_the_recovery() {
     let cap = pin_in_exited_shell(home.path(), cwd.path());
 
     // Stub locus-mcp that exits at once; only locus's own stderr is asserted.
+    #[cfg(unix)]
     let stub = cwd.path().join("fake-locus-mcp");
+    #[cfg(not(unix))]
+    let stub = cwd.path().join("fake-locus-mcp.cmd");
     #[cfg(unix)]
     common::write_executable_script(&stub, "#!/bin/sh\nexit 0\n", 0o755);
     #[cfg(not(unix))]
-    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(&stub, "@exit /b 0\r\n").unwrap();
 
     let out = locus_fail_closed(
         home.path(),

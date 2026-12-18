@@ -4658,11 +4658,26 @@ pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
     Ok(out)
 }
 
+/// Resolve the user's home directory, honoring explicit `USERPROFILE` / `HOME`
+/// environment overrides on Windows where `dirs::home_dir()` queries the OS
+/// known-folder API and ignores process-level env overrides.
+pub fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        for key in ["USERPROFILE", "HOME"] {
+            if let Some(h) = std::env::var_os(key).filter(|h| !h.is_empty()) {
+                return Some(PathBuf::from(h));
+            }
+        }
+    }
+    dirs::home_dir()
+}
+
 pub fn locus_home() -> Result<PathBuf> {
     if let Some(h) = std::env::var_os("LOCUS_HOME").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
     }
-    let home = dirs::home_dir().ok_or_else(|| {
+    let home = user_home_dir().ok_or_else(|| {
         LocusError::msg(
             "cannot find the Locus home: LOCUS_HOME is unset and this user has no home directory — \
              set one explicitly, e.g. `export LOCUS_HOME=/path/to/.locus`, then run `locus init`",

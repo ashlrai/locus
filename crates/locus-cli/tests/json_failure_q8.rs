@@ -13,6 +13,7 @@ fn assert_failure(args: &[&str], blocked_store: bool) {
         .args(args)
         .env_clear()
         .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
         .current_dir(cwd.path())
         .output()
         .unwrap();

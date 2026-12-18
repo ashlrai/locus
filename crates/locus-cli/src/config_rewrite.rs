@@ -31,7 +31,7 @@ fn native_binary() -> Result<PathBuf> {
     {
         candidates.push(dir.join(NAME));
     }
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = locus_core::store::user_home_dir() {
         candidates.push(home.join(".locus/bin").join(NAME));
     }
     if let Some(path) = std::env::var_os("PATH") {
@@ -216,7 +216,7 @@ pub(crate) const HOME_CONFIGS: [(&str, u8); 3] = [
 pub fn prepare() -> Result<Rewrite> {
     let binary = native_binary()?;
     let binary = binary.to_str().context("locus-mcp path is not UTF-8")?;
-    let home = dirs::home_dir().context(
+    let home = locus_core::store::user_home_dir().context(
         "cannot find your home directory: `--rewrite-configs` edits client configs under $HOME — \
          set HOME and re-run `locus pin <alias> --rewrite-configs`, or pin without rewriting (`locus pin <alias>`)",
     )?;

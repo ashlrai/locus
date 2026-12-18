@@ -8773,7 +8773,7 @@ fn gather_doctor_external_with_phantom_status(
 
 fn build_hub_agent_report(s: &Store) -> Result<locus_core::AgentReport> {
     let doctor = gather_doctor_report(s)?;
-    let user_home = dirs::home_dir();
+    let user_home = locus_core::store::user_home_dir();
     let mut opts = probe_agent_options(&cwd(), user_home.as_deref());
     opts.home_ready = s.seal_key_path().exists() && s.home().exists();
     Ok(agent_report_from_doctor(doctor, opts))
@@ -9038,7 +9038,7 @@ fn cmd_agent_setup(
             // Every client with an on-disk config: one location table
             // (`client_mcp_config`), shared with `locus setup` and the probe.
             "claude" | "cursor" | "gemini" | "codex" | "grok" => {
-                match client_mcp_config(c, &project, dirs::home_dir().as_deref()) {
+                match client_mcp_config(c, &project, locus_core::store::user_home_dir().as_deref()) {
                     // Project file, plus the user file only when it already
                     // exists. merge_mcp_json preserves other keys.
                     Some(ClientMcpConfig::Json {
@@ -9133,7 +9133,7 @@ fn cmd_agent_setup(
     let mut verified: Option<McpRegistered> = None;
     let mut verify_failures: Vec<String> = Vec::new();
     if apply {
-        let user_home = dirs::home_dir();
+        let user_home = locus_core::store::user_home_dir();
         let probe = probe_mcp_registered(&project, user_home.as_deref());
         // User-scope claude is CLI-managed (~/.claude.json) — the file probe
         // cannot see it, so it is verified via the claude CLI below instead.
@@ -10205,7 +10205,7 @@ fn cmd_setup(
         return Ok(());
     }
 
-    let config = client_mcp_config(client, &cwd(), dirs::home_dir().as_deref())
+    let config = client_mcp_config(client, &cwd(), locus_core::store::user_home_dir().as_deref())
         .with_context(|| format!("no known MCP config path for client: {client}"))?;
 
     if dry_run {

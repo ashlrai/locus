@@ -1,4 +1,5 @@
 //! End-to-end feed contract with a live, shell-owned authority broker.
+#![cfg(unix)]
 use serde_json::{json, Value};
 use std::process::Command;
 

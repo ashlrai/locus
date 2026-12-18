@@ -99,19 +99,26 @@ fn issue_173_whoami_reports_presence_without_disclosing_credentials() {
 fn issue_177_older_npm_wrapper_preserves_newer_binary() {
     let home = tempfile::tempdir().unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = Command::new("node")
-        .args([
-            "--test",
-            "--test-reporter=tap",
-            "--test-name-pattern",
-            "an older wrapper preserves a newer executable",
-            "npm/test/no-downgrade.test.js",
-        ])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .current_dir(root)
+    let mut cmd = Command::new("node");
+    cmd.args([
+        "--test",
+        "--test-reporter=tap",
+        "--test-name-pattern",
+        "an older wrapper preserves a newer executable",
+        "npm/test/no-downgrade.test.js",
+    ])
+    .env_clear()
+    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+    .env("HOME", home.path())
+    .env("USERPROFILE", home.path())
+    .current_dir(root);
+    #[cfg(windows)]
+    for key in ["SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC"] {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    let status = cmd
         .output()
         .expect("Node.js is required to test the npm wrapper");
     assert!(status.status.success(), "npm downgrade regression failed");

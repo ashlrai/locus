@@ -157,7 +157,9 @@ fn quickstart_then_enter_from_a_new_shell_reaches_exec() {
 
     let audit = std::fs::read_dir(home.path().join("audit"))
         .unwrap()
-        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
         .collect::<String>();
     assert_eq!(audit.matches("session.replace_stale").count(), 1, "{audit}");
 }
