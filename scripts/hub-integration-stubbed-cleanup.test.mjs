@@ -3,13 +3,58 @@
 // and curl functions, so no build, broker or network is needed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'hub-integration-test.sh');
+
+for (const [missing, diagnostic] of [
+  ['jq', 'error: jq is required'],
+  ['node', 'error: node is required for pure helper checks'],
+]) {
+  test(`missing ${missing} exits nonzero before starting integration commands`, (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'locus-hub-int-prerequisite-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const bin = join(root, 'bin');
+    const home = join(root, 'home');
+    const scratch = join(root, 'tmp');
+    const scripts = join(root, 'scripts');
+    const calls = join(root, 'unexpected-calls');
+    for (const path of [bin, home, scratch, scripts]) mkdirSync(path);
+
+    // The script prepends its own target directories and HOME's Cargo bin to
+    // PATH. Run an unchanged copy under a fresh root to isolate all lookups.
+    const isolatedScript = join(scripts, 'hub-integration-test.sh');
+    copyFileSync(script, isolatedScript);
+    for (const tool of ['dirname', 'od', 'tr']) {
+      symlinkSync(`/usr/bin/${tool}`, join(bin, tool));
+    }
+    // Only the other prerequisite is available. Any attempted workload or
+    // allocation is recorded and fails locally, without running real tools.
+    for (const tool of [missing === 'jq' ? 'node' : 'jq', 'mktemp', 'cargo', 'locus', 'locus-mcp', 'curl']) {
+      writeFileSync(join(bin, tool), '#!/bin/bash\nprintf "%s\\n" "$0" >> "$CALLS"\nexit 99\n', { mode: 0o755 });
+    }
+
+    const result = spawnSync('/bin/bash', [isolatedScript], {
+      cwd: root,
+      env: { PATH: bin, HOME: home, TMPDIR: scratch, CALLS: calls },
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1, 'missing prerequisite must cause a failure exit');
+    assert.equal(result.stderr, `${diagnostic}\n`);
+    assert.equal(result.stdout, '');
+    assert.equal(existsSync(calls), false, 'no integration commands or allocations must run');
+    assert.deepEqual(readdirSync(home), []);
+    assert.deepEqual(readdirSync(scratch), []);
+  });
+}
 
 test('first temporary directory allocation failure stops integration commands', () => {
   const result = spawnSync('bash', [join(dirname(script), 'tests/hub-integration-first-mktemp.sh')]);
