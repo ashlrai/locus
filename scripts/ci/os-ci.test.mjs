@@ -172,7 +172,12 @@ test("the required fast and wrapper jobs cover checks shared with the Linux full
     assert.ok(fast.includes(command));
     assert.ok(!full.includes(command));
   }
-  for (const command of ["node scripts/check-crypto.mjs", "node --test scripts/e2e-workspace-selection.test.mjs", "node --test scripts/e2e-workspace-success-cleanup.test.mjs"]) {
+  for (const command of [
+    "node scripts/check-crypto.mjs",
+    "node --test scripts/e2e-workspace-selection.test.mjs",
+    "node --test scripts/e2e-workspace-spaced-tmpdir.test.mjs",
+    "node --test scripts/e2e-workspace-success-cleanup.test.mjs",
+  ]) {
     assert.ok(wrappers.includes(command));
     assert.ok(!full.includes(command));
   }
