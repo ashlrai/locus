@@ -259,7 +259,6 @@ fn bash_path_with_bin(bin_dir: &Path) -> String {
     format!("{dir}{sep}{}", std::env::var("PATH").unwrap_or_default())
 }
 
-
 /// Render `_locus_prompt` from `locus hook bash` (raw, with color codes).
 fn hook_prompt(home: &Path, cwd: &Path, cap: &str) -> String {
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
