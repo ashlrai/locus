@@ -9,13 +9,24 @@ import { test } from 'node:test';
 
 const script = fileURLToPath(new URL('./e2e.sh', import.meta.url));
 
-test('early failure removes the initial home under a spaced TMPDIR', (t) => {
+function checkInitialHomeCleanup(t, useTmpdir) {
   const fixture = mkdtempSync(join(tmpdir(), 'locus-e2e-early-exit-'));
-  t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const home = join(fixture, 'home');
   const scratch = join(fixture, 'tmp with spaces');
   const bin = join(fixture, 'bin');
   const observed = join(fixture, 'observed');
+  const expectedParent = useTmpdir ? scratch : '/tmp';
+  t.after(() => {
+    // A broken EXIT trap may leave the real /tmp allocation behind. Remove
+    // only the recorded, test-owned home after the cleanup assertion runs.
+    if (existsSync(observed)) {
+      const allocated = readFileSync(observed, 'utf8');
+      if (/^\/tmp\/locus-e2e\.[A-Za-z0-9]{6}$/.test(allocated)) {
+        rmSync(allocated, { recursive: true, force: true });
+      }
+    }
+    rmSync(fixture, { recursive: true, force: true });
+  });
   for (const dir of [home, scratch, bin]) mkdirSync(dir);
   writeFileSync(join(scratch, 'keep'), 'untouched');
   writeFileSync(join(bin, 'cargo'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
@@ -23,14 +34,21 @@ test('early failure removes the initial home under a spaced TMPDIR', (t) => {
     writeFileSync(join(bin, name), '#!/bin/bash\nexit 99\n', { mode: 0o755 });
   }
   // Fail at the first operation after the real script has installed its trap.
-  // Record only after checking that the initial home exists and is in TMPDIR.
+  // Record only after checking that the initial home exists at the expected
+  // location. Use real mktemp and real cleanup in both cases.
   writeFileSync(join(bin, 'mkdir'), `#!/bin/bash
-[[ -d "$LOCUS_HOME" && "\${LOCUS_HOME%/*}" == "$TMPDIR" && "\${LOCUS_HOME##*/}" == locus-e2e.* ]] || exit 98
+if [[ "$EXPECTED_PARENT" == /tmp ]]; then
+  [[ "\${TMPDIR+x}" != x ]] || exit 97
+fi
+[[ -d "$LOCUS_HOME" && ! -L "$LOCUS_HOME" && "\${LOCUS_HOME%/*}" == "$EXPECTED_PARENT" && "\${LOCUS_HOME##*/}" == locus-e2e.* ]] || exit 98
 printf '%s' "$LOCUS_HOME" > "$OBSERVED"
+touch "$LOCUS_HOME/cleanup-sentinel" || exit 96
 exit 73
 `, { mode: 0o755 });
   const result = spawnSync('/bin/bash', [script], {
-    env: { HOME: home, TMPDIR: scratch, PATH: `${bin}:/usr/bin:/bin`, OBSERVED: observed,
+    env: { HOME: home, ...(useTmpdir ? { TMPDIR: scratch } : {}),
+      TMP: scratch, TEMP: scratch, EXPECTED_PARENT: expectedParent,
+      PATH: `${bin}:/usr/bin:/bin`, OBSERVED: observed,
       LOCUS_BIN: join(bin, 'locus'), MCP_BIN: join(bin, 'locus-mcp') },
     encoding: 'utf8', timeout: 5_000,
   });
@@ -39,9 +57,19 @@ exit 73
   assert.equal(result.status, 73, 'the injected early failure must propagate');
   assert.ok(existsSync(observed), 'the initial home existed before the failure');
   const allocated = readFileSync(observed, 'utf8');
-  assert.equal(existsSync(allocated), false, 'the exit trap must remove the initial home');
+  assert.equal(dirname(allocated), expectedParent);
+  assert.throws(() => lstatSync(allocated), { code: 'ENOENT' },
+    'the exit trap must remove the populated initial home');
   assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated entries');
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'untouched');
+}
+
+test('early failure removes the initial home under a spaced TMPDIR', (t) => {
+  checkInitialHomeCleanup(t, true);
+});
+
+test('unset TMPDIR creates the initial home under /tmp and removes it on early exit', (t) => {
+  checkInitialHomeCleanup(t, false);
 });
 
 test('e2e.sh stops before running the suite when LOCUS_HOME creation fails', (t) => {
