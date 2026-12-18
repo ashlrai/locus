@@ -5,8 +5,8 @@
 // directory entry — alongside the dogfood home when both are live, without
 // drifting to TMP, TEMP or the working directory, and failing closed with no
 // /tmp retry when the supplied root does not exist. The end-to-end probe runs
-// the script's real mainline; fixture stubs provide cargo, locus-mcp (a real
-// local HTTP server) and a recording locus.
+// the script's real mainline; fixture stubs provide cargo, locus-mcp (a local
+// sleeping process), curl (offline HTTP responses) and a recording locus.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,11 +17,48 @@ import { test } from 'node:test';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'dogfood.sh');
 
+function writeOfflineCurl(bin) {
+  writeFileSync(join(bin, 'curl'), `#!/usr/bin/env bash
+output=''
+code_mode=0
+url=''
+token=''
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) output="$2"; shift 2 ;;
+    -w) code_mode=1; shift 2 ;;
+    -H)
+      [[ "$2" == X-Locus-Tenant-Token:* ]] && token="\${2#X-Locus-Tenant-Token: }"
+      shift 2 ;;
+    --max-time|-X|-d) shift 2 ;;
+    -s|-S|-f|-fsS) shift ;;
+    http://*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "$url" == */health ]]; then
+  for _ in {1..100}; do
+    [[ -f "$MT_PID_FILE" ]] && exit 0
+    /bin/sleep 0.01
+  done
+  exit 1
+fi
+if [[ -z "$token" || -f "$MT_STATE_DIR/revoked" ]]; then
+  body='invalid_grant'
+  code='401'
+else
+  body='{}'
+  code='200'
+fi
+[[ -n "$output" ]] && printf '%s' "$body" > "$output"
+[[ "$code_mode" -eq 1 ]] && printf '%s' "$code"
+`, { mode: 0o755 });
+}
+
 // A dogfood checkout whose every external command is stubbed: the locus stub
 // drives the whole mainline to readiness and answers the probe's grant
-// lifecycle from state on disk; the locus-mcp stub is a real local server so
-// the probe's health, tenantless-401, granted-200 and revoked-401 checks run
-// against live HTTP.
+// lifecycle from state on disk; the locus-mcp stub is a local sleeping
+// process, and a curl stub returns the offline health and HTTP responses.
 function fixture(root) {
   const fixtureRoot = join(root, 'fixture');
   const bin = join(fixtureRoot, 'target', 'debug');
@@ -32,33 +69,15 @@ function fixture(root) {
   writeFileSync(join(fixtureRoot, 'scripts', 'hub-smoke.sh'), '#!/bin/sh\nexit 0\n');
   writeFileSync(join(bin, 'cargo'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(join(bin, 'uname'), '#!/bin/sh\nprintf Darwin\n', { mode: 0o755 });
-  writeFileSync(join(bin, 'locus-mcp'), String.raw`#!/usr/bin/env node
-const http = require('node:http');
-const fs = require('node:fs');
-if (process.argv[2] === '--help') {
-  process.stdout.write('usage: locus-mcp [--http <addr> --multi-tenant]\n');
-  process.exit(0);
-}
-if (process.env.MT_FAIL_MARKER && fs.existsSync(process.env.MT_FAIL_MARKER)) fs.writeFileSync(process.env.MT_AFTER_FAILURE, 'server');
-if (process.argv[2] !== '--http' || process.argv[4] !== '--multi-tenant') process.exit(2);
-const [host, port] = process.argv[3].split(':');
-const server = http.createServer((req, res) => {
-  if (req.method === 'GET' && req.url === '/health') { res.writeHead(200).end(); return; }
-  let body = '';
-  req.on('data', (c) => { body += c; });
-  req.on('end', () => {
-    try { JSON.parse(body); } catch { res.writeHead(400).end(); return; }
-    const token = req.headers['x-locus-tenant-token'];
-    const revoked = fs.existsSync(process.env.MT_STATE_DIR + '/revoked');
-    if (req.headers.authorization === 'Bearer ' + process.env.LOCUS_MCP_HTTP_TOKEN &&
-        token === 'lmt_fixture' && !revoked) {
-      res.writeHead(200).end('{}');
-      return;
-    }
-    res.writeHead(401).end('invalid_grant');
-  });
-});
-server.listen(Number(port), host, () => fs.writeFileSync(process.env.MT_PID_FILE, String(process.pid)));
+  writeFileSync(join(bin, 'locus-mcp'), `#!/usr/bin/env bash
+if [[ "$1" == --help ]]; then
+  printf 'usage: locus-mcp [--http <addr> --multi-tenant]\n'
+  exit 0
+fi
+[[ -z "${'$'}{MT_FAIL_MARKER:-}" || ! -f "$MT_FAIL_MARKER" ]] || printf 'server' > "$MT_AFTER_FAILURE"
+[[ "$1" == --http && "$3" == --multi-tenant ]] || exit 2
+printf '%s\n' "$$" > "$MT_PID_FILE"
+while :; do sleep 1; done
 `, { mode: 0o755 });
 
   const pin = { alias: 'dogfood', tenant: 'dogfood', binding_id: 'bnd_fixture', expires_at: '2030-01-01', seal_ok: true, expired: false };
@@ -77,6 +96,7 @@ server.listen(Number(port), host, () => fs.writeFileSync(process.env.MT_PID_FILE
   writeFileSync(join(root, 'report.json'), JSON.stringify(report));
   writeFileSync(join(root, 'verify.json'), JSON.stringify(verify));
 
+  writeOfflineCurl(bin);
   writeFileSync(join(bin, 'locus'), `#!/usr/bin/env bash
 if [[ -n "\${MT_FAIL_MARKER:-}" && -f "$MT_FAIL_MARKER" ]]; then touch "$MT_AFTER_FAILURE"; fi
 case "$1 $2" in
