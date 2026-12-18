@@ -389,12 +389,14 @@ fn canary_scan_unreadable_path_exits_nonzero() {
     if let Some(path) = std::env::var_os(CHILD_PATH).map(PathBuf::from) {
         let root = path.parent().unwrap();
         // Privileged runners may read mode-000 files. Inject the same OS error
-        // in that case so the exit-status regression still runs everywhere.
+        // (EACCES, not a bare ErrorKind, whose text is lowercase "permission
+        // denied") so the exit-status regression and its stderr check still
+        // run everywhere.
         let result = if fs::read(&path).is_err() {
             scan(root, "fixture")
         } else {
             scan_with(root, "fixture", &mut |_| {
-                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                Err(io::Error::from_raw_os_error(libc::EACCES))
             })
         };
         assert_canary_absent(root, result);
