@@ -1,5 +1,7 @@
 //! `locus engagement init` / `close` end to end: what a user gets on disk,
 //! what is refused, and that closing keeps its first timestamp and audit slice.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use serde_json::Value;
 use std::path::Path;
@@ -33,10 +35,7 @@ fn setup() -> Env {
         .output()
         .unwrap();
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     Env { home, cwd, cap }
 }
 

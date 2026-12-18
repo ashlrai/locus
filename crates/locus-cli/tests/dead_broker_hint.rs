@@ -1,6 +1,9 @@
 //! Regression: an intact pin whose broker exited can be replaced directly.
 #![cfg(unix)]
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 use std::process::Command;
 use std::time::Duration;
 
@@ -19,7 +22,7 @@ fn dead_broker_surfaces_suggest_enter_before_manual_force_leave() {
         .status()
         .unwrap();
     assert!(status.success());
-    let capability = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let capability = common::read_cap(home.path());
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_locus"))
             .args(args)

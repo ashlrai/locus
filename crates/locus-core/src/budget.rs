@@ -57,10 +57,7 @@ fn valid_session_id(id: &str) -> bool {
 }
 
 fn state_path(store: &Store, session_id: &str) -> PathBuf {
-    store
-        .home()
-        .join("budgets")
-        .join(format!("{session_id}.json"))
+    crate::store::budgets_dir(store.home()).join(format!("{session_id}.json"))
 }
 
 /// Count one call for `session_id` and say whether it may proceed.
@@ -83,7 +80,7 @@ pub fn charge(
             reason: "session id is not usable for budget tracking".into(),
         });
     }
-    let dir = store.home().join("budgets");
+    let dir = crate::store::budgets_dir(store.home());
     fs::create_dir_all(&dir)?;
     let path = state_path(store, session_id);
 

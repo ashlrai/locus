@@ -2,6 +2,8 @@
 //! the provider's env credential variable is set — probed without reading or
 //! printing its value. Unset ⇒ `present: false`, and the credential object
 //! carries no value field.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::process::{Command, Output};
 
@@ -39,10 +41,7 @@ fn pinned() -> (tempfile::TempDir, tempfile::TempDir, String) {
     let cwd = tempfile::tempdir().unwrap();
     let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .expect("quickstart persists the control capability")
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     let enter = locus(home.path(), cwd.path(), Some(&cap), &["enter", "personal"]);
     assert!(
         enter.status.success(),

@@ -85,11 +85,13 @@ fn result_of(event: &AuditEvent) -> (Result, Option<i64>) {
 /// Pending approval records, or `None` when the directory cannot be listed.
 /// A missing directory is a real zero, not unknown data.
 fn pending_approvals(home: &Path) -> Option<usize> {
-    list_approvals_in(&home.join("approvals")).ok().map(|recs| {
-        recs.into_iter()
-            .filter(|r| r.status == ApprovalStatus::Pending)
-            .count()
-    })
+    list_approvals_in(&locus_core::approvals_dir(home))
+        .ok()
+        .map(|recs| {
+            recs.into_iter()
+                .filter(|r| r.status == ApprovalStatus::Pending)
+                .count()
+        })
 }
 
 /// One pass: keep outcomes among the last `WINDOW` parsed records.

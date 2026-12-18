@@ -385,11 +385,8 @@ mod tests {
     #[test]
     fn mcp_stdio_sandbox_requires_real_backend_and_private_temp() {
         let dir = tempdir().unwrap();
-        let worker_home = dir
-            .path()
-            .join("custom-locus-home")
-            .join("workers")
-            .join("sess_test");
+        let worker_home =
+            crate::store::workers_dir(&dir.path().join("custom-locus-home")).join("sess_test");
         std::fs::create_dir_all(&worker_home).unwrap();
         let session = sample_session(&worker_home.display().to_string());
         let binding = sample_binding();

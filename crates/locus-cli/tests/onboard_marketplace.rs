@@ -5,6 +5,8 @@
 //! covered by `locus-core` unit tests; here we assert the CLI contract:
 //! NDJSON detect events, index add/list/remove, search output, and the
 //! fail-closed install behavior without trust keys.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -19,7 +21,7 @@ fn locus(home: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> std::p
         .current_dir(cwd);
     // Explicit operator adoption from this synthetic test home only; no
     // production control guard or persisted-capability default is relaxed.
-    if let Ok(capability) = std::fs::read_to_string(home.join("control_capability")) {
+    if let Some(capability) = common::try_read_cap(home) {
         command.env("LOCUS_CONTROL_CAPABILITY", capability.trim());
     }
     command.output().expect("locus binary runs")

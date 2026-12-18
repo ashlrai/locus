@@ -71,7 +71,8 @@ pub fn answer_if_requested(args: &[String], version: &str) -> bool {
     if !args.iter().any(|a| a == FLAG) {
         return false;
     }
-    let home = locus_core::locus_home().is_ok_and(|h| h.join("daemon.key").exists() || h.is_dir());
+    let home = locus_core::locus_home()
+        .is_ok_and(|h| locus_core::seal_key_path(&h).exists() || h.is_dir());
     let phantom = locus_core::find_on_path("phantom").is_some();
     let body = build_body(version, home, phantom);
     let _ = crate::json_out::print_line(crate::json_out::ASHLR_HANDSHAKE, &body);

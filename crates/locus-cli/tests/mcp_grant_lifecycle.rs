@@ -31,10 +31,7 @@ impl Env {
         };
         let out = env.run_with(None, &["init", "--with-samples"]);
         assert!(out.status.success(), "{}", stderr(&out));
-        let cap = std::fs::read_to_string(env.home().join("control_capability"))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let cap = common::read_cap(env.home()).trim().to_owned();
         Self { cap, ..env }
     }
 

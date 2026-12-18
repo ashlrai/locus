@@ -1,6 +1,8 @@
 //! User-visible errors name what happened, why, and the exact command to fix it.
 //! Stack traces are suppressed by default (even with `RUST_BACKTRACE=1`) and
 //! shown only under `--debug`.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use serde_json::Value;
 use std::path::Path;
@@ -51,10 +53,7 @@ fn init_samples(home: &Path, cwd: &Path) -> String {
         "init failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    std::fs::read_to_string(home.join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string()
+    common::read_cap(home).trim().to_string()
 }
 
 fn stderr_str(out: &Output) -> String {
@@ -1018,7 +1017,7 @@ fn graph_export_and_import_errors_name_exact_fix_commands() {
     let cwd = tempfile::tempdir().unwrap();
     let init = run_locus(home.path(), cwd.path(), None, &[], &["init"]);
     assert!(init.status.success(), "{init:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let cap = cap.trim();
     let graph = |home: &Path, cap: &str, passphrase: &str, args: &[&str]| {
         run_locus(

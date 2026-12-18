@@ -191,7 +191,7 @@ pub fn inventory(store: &Store, alias: &str) -> Result<OffboardInventory> {
     // file names the alias — unreadable files never block the inventory.
     let mut sessions = Vec::new();
     let mut active_pin = false;
-    let sessions_dir = home.join("sessions");
+    let sessions_dir = crate::store::sessions_dir(home);
     if sessions_dir.is_dir() {
         let mut entries: Vec<_> = fs::read_dir(&sessions_dir)?
             .filter_map(|e| e.ok())
@@ -466,7 +466,7 @@ mod tests {
 
     fn write_session(store: &Store, alias: &str, file: &str, worker_dir: &str) -> PathBuf {
         let key = store.seal_key().unwrap();
-        let worker = store.home().join("workers").join(worker_dir);
+        let worker = store.workers_dir().join(worker_dir);
         fs::create_dir_all(&worker).unwrap();
         let session = crate::session::Session::new(
             &format!("bnd_{alias}"),
@@ -479,7 +479,7 @@ mod tests {
             worker.display().to_string(),
             &key,
         );
-        let path = store.home().join("sessions").join(file);
+        let path = store.sessions_dir().join(file);
         fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
         path
     }

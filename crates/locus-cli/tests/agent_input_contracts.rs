@@ -1,6 +1,8 @@
 //! Agent-facing CLI input contracts: out-of-range mint TTLs fail before
 //! anything is minted, a `--provider` typo is named on stderr, and
 //! `locus --json setup` emits JSON instead of ignoring the flag.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use serde_json::Value;
 use std::path::Path;
@@ -26,10 +28,7 @@ fn locus(home: &Path, cwd: &Path, cap: Option<&str>, args: &[&str]) -> Output {
 fn init(home: &Path, cwd: &Path) -> String {
     let out = locus(home, cwd, None, &["init", "--with-samples"]);
     assert!(out.status.success(), "{out:?}");
-    std::fs::read_to_string(home.join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string()
+    common::read_cap(home).trim().to_string()
 }
 
 fn text(b: &[u8]) -> String {

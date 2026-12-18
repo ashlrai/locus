@@ -17,7 +17,7 @@ use std::process::{Command, Output};
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::{stderr, stdout};
+use common::{ev, stderr, stdout};
 
 struct Env {
     root: tempfile::TempDir,
@@ -41,8 +41,7 @@ impl Env {
         let mut env = Self::bare();
         let qs = env.run(&["quickstart"]);
         assert!(qs.status.success(), "quickstart: {}", stderr(&qs));
-        let cap = std::fs::read_to_string(env.home().join("control_capability"))
-            .expect("quickstart persists the control capability");
+        let cap = common::read_cap(env.home());
         env.cap = Some(cap.trim().to_string());
         let enter = env.run(&["enter", "personal", "--force"]);
         assert!(enter.status.success(), "enter personal: {}", stderr(&enter));
@@ -124,10 +123,6 @@ impl Env {
             .filter_map(|v| v["op"].as_str().map(str::to_string))
             .collect()
     }
-}
-
-fn ev(ts: &str, op: &str, binding: &str, detail: Value) -> Value {
-    json!({"ts": ts, "op": op, "binding": binding, "detail": detail})
 }
 
 // ─────────────────────────────── switch ───────────────────────────────

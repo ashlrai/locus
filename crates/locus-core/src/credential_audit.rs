@@ -63,7 +63,7 @@ pub struct Injection<'a> {
 }
 
 pub fn log_path(home: &Path) -> PathBuf {
-    home.join("audit").join("credential-injections.jsonl")
+    crate::store::audit_dir(home).join("credential-injections.jsonl")
 }
 
 pub fn key_path(home: &Path) -> PathBuf {
@@ -123,7 +123,7 @@ fn last_mac(raw: &str) -> Result<String> {
 
 /// Append one signed record. Callers check [`enabled`] first.
 pub fn record(home: &Path, inj: &Injection<'_>) -> Result<InjectionRecord> {
-    fs::create_dir_all(home.join("audit"))?;
+    fs::create_dir_all(crate::store::audit_dir(home))?;
     let key = load_or_create_key(home)?;
     let mut f = fs::OpenOptions::new()
         .create(true)

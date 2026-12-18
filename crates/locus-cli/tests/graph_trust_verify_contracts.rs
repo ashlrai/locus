@@ -46,10 +46,7 @@ impl Env {
             },
         );
         assert!(out.status.success(), "init: {}", stderr(&out));
-        env.cap = std::fs::read_to_string(env.home().join("control_capability"))
-            .expect("init persists the control capability")
-            .trim()
-            .to_string();
+        env.cap = common::read_cap(env.home()).trim().to_string();
         env
     }
 

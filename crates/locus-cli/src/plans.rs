@@ -6,6 +6,7 @@
 //! the authority broker, mints anything, or prints a secret.
 
 use super::*;
+use locus_core::sessions_dir;
 
 /// The control-capability step of init/quickstart, planned without minting.
 /// Mirrors [`bootstrap_control_capability`]; never reads or prints a value.
@@ -42,7 +43,7 @@ pub(super) fn plan_init(
     persist: bool,
 ) -> dry_run::Plan {
     let mut plan = dry_run::Plan::new(command);
-    if !home.join("daemon.key").exists() {
+    if !seal_key_path(home).exists() {
         plan.change(
             "create",
             home.display().to_string(),
@@ -61,7 +62,7 @@ pub(super) fn plan_init(
     if with_samples {
         for alias in ["personal", "acme"] {
             plan.write_file(
-                &home.join("bindings").join(format!("{alias}.toml")),
+                &bindings_dir(home).join(format!("{alias}.toml")),
                 Some(format!("sample binding {alias}")),
             );
         }
@@ -76,7 +77,7 @@ pub(super) fn plan_init(
 /// bindings), then the pin quickstart would make, resolved read-only.
 pub(super) fn plan_quickstart(persist_capability: bool, json: bool) -> Result<()> {
     let home = locus_core::locus_home()?;
-    let initialized = home.join("daemon.key").exists();
+    let initialized = seal_key_path(&home).exists();
     let s = if initialized {
         Some(dry_run::existing_store()?)
     } else {
@@ -121,7 +122,7 @@ pub(super) fn plan_quickstart(persist_capability: bool, json: bool) -> Result<()
                 plan.change("pin", alias.clone(), None);
                 plan.change(
                     "create",
-                    home.join("sessions")
+                    sessions_dir(&home)
                         .join("active.json")
                         .display()
                         .to_string(),
@@ -354,7 +355,7 @@ pub(super) fn plan_graph(sub: GraphCmd, json: bool) -> Result<()> {
             }
             for name in &preview.workspaces_imported {
                 plan.write_file(
-                    &s.home().join("workspaces").join(format!("{name}.toml")),
+                    &s.workspaces_dir().join(format!("{name}.toml")),
                     Some(format!("workspace template {name}")),
                 );
             }
@@ -404,7 +405,7 @@ pub(super) fn plan_engagement(sub: EngagementCmd, json: bool) -> Result<()> {
         EngagementCmd::Close { alias, archive } => {
             validate_name_component("alias", &alias)?;
             let binding = s.load_binding(&alias).ok();
-            let meta_path = s.home().join("engagements").join(format!("{alias}.json"));
+            let meta_path = s.engagements_dir().join(format!("{alias}.json"));
             if binding.is_none() && !meta_path.exists() {
                 return Err(LocusError::BindingNotFound(alias).into());
             }
@@ -422,9 +423,7 @@ pub(super) fn plan_engagement(sub: EngagementCmd, json: bool) -> Result<()> {
             if archive {
                 let date = chrono::Utc::now().format("%Y%m%d");
                 plan.write_file(
-                    &s.home()
-                        .join("archives")
-                        .join(format!("{alias}-{date}.jsonl")),
+                    &s.archives_dir().join(format!("{alias}-{date}.jsonl")),
                     Some("audit events for this binding".into()),
                 );
             }
@@ -455,11 +454,7 @@ pub(super) fn plan_ci_mint(
     let mut plan = dry_run::Plan::new(format!("{command} -b {}", r.binding.alias));
     plan.change(
         "mint",
-        s.home()
-            .join("sessions")
-            .join("ci-<id>.json")
-            .display()
-            .to_string(),
+        s.sessions_dir().join("ci-<id>.json").display().to_string(),
         Some(format!(
             "sealed CI session, tenant={} ttl={}; active pin unchanged",
             r.binding.tenant,

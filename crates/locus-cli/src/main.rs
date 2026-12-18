@@ -38,21 +38,21 @@ use clap_complete::{generate, Shell};
 use colored::Colorize;
 use locus_core::{
     adapter_trust_keys_path, add_ed25519_trust_key, agent_md_content, agent_md_path,
-    agent_report_from_doctor, all_recipes, build_ci_env_map, build_doctor_report,
+    agent_report_from_doctor, all_recipes, bindings_dir, build_ci_env_map, build_doctor_report,
     build_isolated_env_opts, build_release_manifest, builtin_manifest, ci_secrets_allowed,
-    client_mcp_config, default_export_filename, export_content_type, export_events,
+    client_mcp_config, cwd, default_export_filename, export_content_type, export_events,
     export_forensics_pack, find_workspace, known_providers, list_adapters,
     list_trust_keys_with_origin, load_merged_trust_keys, mcp_agent_env, migrate_legacy_phantom_ref,
     parse_ed25519_signing_key, parse_manifest, parse_release_manifest, parse_ttl, phantom_on_path,
     post_audit_webhook, probe_agent_options, probe_mcp_registered, recipe_toml_snippet,
-    release_manifest_json, resolve_audit_webhook_url, resolve_passphrase, sign_release_manifest,
-    suggest_for_provider, validate_name_component, verify_claim, verify_manifest_with_keys,
-    verify_release_manifest_with_keys, verify_session, workspace_stub_toml, AgentStatus, Binding,
-    BindingBody, ClientMcpConfig, CredentialRef, CredentialResolutionIssue, DoctorExternal,
-    DoctorVerdict, EntryVerifyStatus, EventsExportFormat, EventsExportOptions, EventsExportSink,
-    ForensicsExportOptions, IsolatedEnv, LocusError, McpRegistered, Policy, ProviderBinding, Scope,
-    Session, Store, TrustKeyOrigin, WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV,
-    LOCUS_REGISTRY_SIGNING_KEY_ENV, VERSION,
+    release_manifest_json, resolve_audit_webhook_url, resolve_passphrase, seal_key_path,
+    sign_release_manifest, suggest_for_provider, validate_name_component, verify_claim,
+    verify_manifest_with_keys, verify_release_manifest_with_keys, verify_session,
+    workspace_stub_toml, AgentStatus, Binding, BindingBody, ClientMcpConfig, CredentialRef,
+    CredentialResolutionIssue, DoctorExternal, DoctorVerdict, EntryVerifyStatus,
+    EventsExportFormat, EventsExportOptions, EventsExportSink, ForensicsExportOptions, IsolatedEnv,
+    LocusError, McpRegistered, Policy, ProviderBinding, Scope, Session, Store, TrustKeyOrigin,
+    WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV, VERSION,
 };
 use serde_json::json;
 use std::env;
@@ -2661,10 +2661,6 @@ fn isolated_child_env(
         .vars
         .insert("LOCUS_HOME".into(), store.home().display().to_string());
     isolated
-}
-
-fn cwd() -> PathBuf {
-    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// `$HOME`, falling back to the Locus home when unset (ambient-credential detection root).
@@ -7457,7 +7453,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
     // A dry run against an uninitialized home validates flags only: opening
     // the store would create the home and its seal key.
     let home = locus_core::locus_home()?;
-    if args.dry_run && !home.join("daemon.key").exists() {
+    if args.dry_run && !seal_key_path(&home).exists() {
         if args.from_adapter.is_some() {
             bail!(
                 "{} is not initialized: `--from-adapter` needs an installed community adapter and none can exist yet — \
@@ -7472,9 +7468,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
         let toml = binding_from_answers(&answers).to_toml()?;
         return plans::emit_binding_add_plan(
             plans::binding_add_plan(
-                &home
-                    .join("bindings")
-                    .join(format!("{}.toml", answers.alias)),
+                &bindings_dir(&home).join(format!("{}.toml", answers.alias)),
                 &answers.alias,
                 &toml,
                 false,
@@ -8148,7 +8142,7 @@ fn cmd_doctor_fix(json: bool, apply: bool, dry_run: bool) -> Result<()> {
     // gated capability `doctor-fix`).
     // A dry run never opens (and so never creates) the store either.
     let home = locus_core::store::locus_home()?;
-    let initialized = home.join("daemon.key").is_file();
+    let initialized = seal_key_path(&home).is_file();
     if !apply && (!home.exists() || (dry_run && !initialized)) {
         let plan = locus_core::doctor_fix::FixPlan::default();
         // No bindings exist yet, so no Phantom name list is needed.
@@ -8966,7 +8960,7 @@ fn cmd_agent_setup(
         store()?.home().to_path_buf()
     } else {
         let home = locus_core::locus_home()?;
-        if !home.join("daemon.key").exists() {
+        if !seal_key_path(&home).exists() {
             plan.change(
                 "create",
                 home.display().to_string(),
