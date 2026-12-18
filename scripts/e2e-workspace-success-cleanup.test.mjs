@@ -99,6 +99,7 @@ for (const [outcome, status, failAllocation] of [
     const scratch = join(root, 'scratch  with spaces');
     const record = join(root, 'workspace-used');
     const homeRecord = join(root, 'home-at-allocation');
+    const allocations = join(root, 'allocation-args');
     const sibling = join(scratch, 'locus-ws.unrelated');
     mkdirSync(sibling, { recursive: true });
     writeFileSync(join(sibling, 'keep'), 'unrelated');
@@ -117,6 +118,7 @@ log() { :; }
 ok() { :; }
 die() { printf '%s\\n' "$*" >&2; exit 1; }
 mktemp() {
+  printf '%s\\0' "$#" "$@" >> "$ALLOCATIONS" || return
   if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-ws.XXXXXX" ]]; then
     [[ -d "$LOCUS_HOME" && "\${LOCUS_HOME%/*}" == "$TMPDIR" &&
        -f "$LOCUS_HOME/cleanup-sentinel" ]] || return 76
@@ -147,7 +149,7 @@ ${source.slice(workspace, workspaceEnd)}
 `], {
       env: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch,
         HOME_RECORD: homeRecord, FAIL_ALLOCATION: String(failAllocation),
-        WORKSPACE_RECORD: record, WORKSPACE_STATUS: String(status) },
+        WORKSPACE_RECORD: record, WORKSPACE_STATUS: String(status), ALLOCATIONS: allocations },
       encoding: 'utf8',
       timeout: 5_000,
     });
@@ -155,6 +157,10 @@ ${source.slice(workspace, workspaceEnd)}
     assert.ifError(result.error);
     assert.equal(result.signal, null);
     assert.equal(result.status, status, result.stderr);
+    assert.deepEqual(readFileSync(allocations, 'utf8').split('\0'), [
+      '2', '-d', `${scratch}/locus-e2e.XXXXXX`,
+      '2', '-d', `${scratch}/locus-ws.XXXXXX`, '',
+    ], 'the main home and workspace must request distinct templates under the supplied TMPDIR');
     const home = readFileSync(homeRecord, 'utf8');
     assert.equal(dirname(home), scratch);
     assert.match(home, /\/locus-e2e\.[^/]+$/);
