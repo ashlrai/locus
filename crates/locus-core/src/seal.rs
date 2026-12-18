@@ -17,6 +17,26 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(value)
 }
 
+/// `value` is all ASCII hex digits, any case — the shared shape check for
+/// ids, nonces, digests and secrets minted through [`random_hex`].
+pub fn is_hex(value: &str) -> bool {
+    value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// [`is_hex`] plus an exact length — most minted values are fixed-width.
+pub fn is_hex_of_len(value: &str, len: usize) -> bool {
+    value.len() == len && is_hex(value)
+}
+
+/// [`is_hex_of_len`] with lowercase digits only — for ids and secrets whose
+/// on-disk name must be case-canonical (grant ids, token secrets).
+pub fn is_lower_hex_of_len(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 /// 256-bit daemon sealing key. Zeroized on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct SealKey([u8; 32]);

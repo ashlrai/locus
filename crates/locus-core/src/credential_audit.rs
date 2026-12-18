@@ -139,7 +139,7 @@ pub fn record(home: &Path, inj: &Injection<'_>) -> Result<InjectionRecord> {
     env_keys.dedup();
     let mut rec = InjectionRecord {
         v: 1,
-        ts: chrono::Utc::now().to_rfc3339(),
+        ts: crate::time::now_rfc3339(),
         session_id: inj.session_id.to_string(),
         binding: inj.binding.to_string(),
         provider: inj.provider.to_string(),

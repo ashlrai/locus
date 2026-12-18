@@ -923,22 +923,13 @@ impl Store {
         let _lock = self.lock_bindings_for_read()?;
         let mut out = Vec::new();
         let dir = self.bindings_dir();
-        if !dir.exists() {
-            return Ok(out);
-        }
-        let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("toml") {
-                continue;
-            }
+        for (path, raw) in crate::fs_scan::list_files_text(&dir, "toml")? {
             let label = path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .filter(|s| validate_name_component("alias", s).is_ok())
                 .unwrap_or("unknown");
-            let raw = fs::read_to_string(&path).map_err(|e| binding_unreadable_error(label, &e))?;
+            let raw = raw.map_err(|e| binding_unreadable_error(label, &e))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
             out.push(binding);
@@ -1000,16 +991,7 @@ impl Store {
     pub fn list_workspace_templates(&self) -> Result<Vec<WorkspaceTemplate>> {
         let mut out = Vec::new();
         let dir = self.workspaces_dir();
-        if !dir.exists() {
-            return Ok(out);
-        }
-        let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("toml") {
-                continue;
-            }
+        for (path, raw) in crate::fs_scan::list_files_text(&dir, "toml")? {
             let name = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1018,8 +1000,7 @@ impl Store {
             if name.is_empty() {
                 continue;
             }
-            let raw = fs::read_to_string(&path)?;
-            match WorkspaceConfig::parse(&raw) {
+            match WorkspaceConfig::parse(&raw?) {
                 Ok(config) => out.push(WorkspaceTemplate { name, config }),
                 Err(_) => continue,
             }
@@ -1551,7 +1532,7 @@ impl Store {
             session_id: session.session_id.clone(),
             binding_alias: session.binding_alias.clone(),
             tenant: session.tenant.clone(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: crate::time::now_rfc3339(),
             expires_at: session.expires_at,
             label,
             revoked: false,
@@ -1608,15 +1589,8 @@ impl Store {
     /// All grant records (operator surface: `locus mcp list`, doctor).
     pub fn list_mcp_grants(&self) -> Result<Vec<McpGrant>> {
         let dir = self.mcp_grants_dir();
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
         let mut out = Vec::new();
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+        for path in crate::fs_scan::list_files(&dir, "json")? {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -1758,15 +1732,8 @@ impl Store {
             }
         }
         // Scan remaining session files
-        for ent in fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
-            let path = ent.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let raw = match fs::read_to_string(&path) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
+        for (path, raw) in crate::fs_scan::list_files_text(&dir, "json")? {
+            let Ok(raw) = raw else { continue };
             if let Ok(s) = serde_json::from_str::<Session>(&raw) {
                 if s.session_id == session_id {
                     return Ok(Some(path));
@@ -3305,25 +3272,13 @@ impl Store {
     /// lines skipped), so counts match; only the per-event JSON tree
     /// allocation is avoided, which dominates on a large log.
     pub fn read_audit_events_light(&self, full_tail: usize) -> Result<Vec<AuditEvent>> {
-        #[derive(serde::Deserialize)]
-        struct Light<'a> {
-            #[serde(borrow)]
-            ts: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            op: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            binding: std::borrow::Cow<'a, str>,
-            #[serde(default)]
-            #[allow(dead_code)]
-            detail: Option<serde::de::IgnoredAny>,
-        }
         // Stream with the shared line loop: no whole-file String, and only the
         // last `full_tail` raw lines are retained for the full re-parse.
         let mut out: Vec<AuditEvent> = Vec::new();
         let mut tail: std::collections::VecDeque<String> =
             std::collections::VecDeque::with_capacity(full_tail + 1);
         for_each_audit_line(&self.audit_path(), |_, line| {
-            let l = serde_json::from_str::<Light>(line).ok()?;
+            let l = serde_json::from_str::<AuditLineLight>(line).ok()?;
             out.push(AuditEvent {
                 ts: l.ts.into_owned(),
                 op: l.op.into_owned(),
@@ -3365,22 +3320,9 @@ impl Store {
         op_substr: Option<&str>,
         binding: Option<&str>,
     ) -> Result<Vec<AuditEvent>> {
-        #[derive(serde::Deserialize)]
-        struct Light<'a> {
-            #[serde(borrow)]
-            #[allow(dead_code)]
-            ts: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            op: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            binding: std::borrow::Cow<'a, str>,
-            #[serde(default)]
-            #[allow(dead_code)]
-            detail: Option<serde::de::IgnoredAny>,
-        }
         let mut keep: std::collections::VecDeque<String> = std::collections::VecDeque::new();
         for_each_audit_line(&self.audit_path(), |_, line| {
-            let light = serde_json::from_str::<Light>(line).ok()?;
+            let light = serde_json::from_str::<AuditLineLight>(line).ok()?;
             let matches = op_substr.is_none_or(|o| light.op.contains(o))
                 && binding.is_none_or(|b| light.binding == b);
             if matches && last > 0 {
@@ -3687,36 +3629,30 @@ impl Store {
         if exists {
             writable = dir_is_writable(&dir);
 
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for ent in entries.flatten() {
-                    let path = ent.path();
-                    if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            for (_path, raw) in crate::fs_scan::list_files_text(&dir, "json").unwrap_or_default() {
+                total += 1;
+                let raw = match raw {
+                    Ok(r) => r,
+                    Err(_) => {
+                        corrupt += 1;
                         continue;
                     }
-                    total += 1;
-                    let raw = match fs::read_to_string(&path) {
-                        Ok(r) => r,
-                        Err(_) => {
-                            corrupt += 1;
-                            continue;
-                        }
-                    };
-                    match serde_json::from_str::<ApprovalRecord>(&raw) {
-                        Ok(rec) => match rec.status {
-                            ApprovalStatus::Pending => pending += 1,
-                            ApprovalStatus::Denied => denied += 1,
-                            ApprovalStatus::Approved => {
-                                if rec.is_valid_grant() {
-                                    approved += 1;
-                                } else if rec.is_expired_authenticated_grant() {
-                                    expired_grants += 1;
-                                } else {
-                                    untrusted_approved += 1;
-                                }
+                };
+                match serde_json::from_str::<ApprovalRecord>(&raw) {
+                    Ok(rec) => match rec.status {
+                        ApprovalStatus::Pending => pending += 1,
+                        ApprovalStatus::Denied => denied += 1,
+                        ApprovalStatus::Approved => {
+                            if rec.is_valid_grant() {
+                                approved += 1;
+                            } else if rec.is_expired_authenticated_grant() {
+                                expired_grants += 1;
+                            } else {
+                                untrusted_approved += 1;
                             }
-                        },
-                        Err(_) => corrupt += 1,
-                    }
+                        }
+                    },
+                    Err(_) => corrupt += 1,
                 }
             }
         }
@@ -3755,7 +3691,7 @@ pub(crate) fn audit_event_line(
     source: Option<&str>,
 ) -> String {
     let mut record = serde_json::json!({
-        "ts": chrono::Utc::now().to_rfc3339(),
+        "ts": crate::time::now_rfc3339(),
         "op": op,
         "binding": binding,
         "detail": detail.map(sanitize_audit_value),
@@ -4384,10 +4320,7 @@ pub enum McpGrantAuthError {
 
 /// Grant ids are 16 lowercase hex chars — path-safe by construction.
 pub fn is_safe_mcp_grant_id(id: &str) -> bool {
-    id.len() == 16
-        && id
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    crate::seal::is_lower_hex_of_len(id, 16)
 }
 
 /// Parse `lmt_<grant_id>.<secret>` without any store access. Charset-strict
@@ -4398,11 +4331,7 @@ pub fn parse_mcp_grant_token(token: &str) -> Option<(&str, &str)> {
     if !is_safe_mcp_grant_id(grant_id) {
         return None;
     }
-    if secret.len() != 64
-        || !secret
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    {
+    if !crate::seal::is_lower_hex_of_len(secret, 64) {
         return None;
     }
     Some((grant_id, secret))
@@ -4632,26 +4561,30 @@ pub fn scan_audit_ops(
     path: &Path,
     mut visit: impl FnMut(usize, &str, &str) -> std::ops::ControlFlow<()>,
 ) -> std::io::Result<Option<usize>> {
-    #[derive(serde::Deserialize)]
-    struct Light<'a> {
-        #[serde(borrow)]
-        #[allow(dead_code)]
-        ts: std::borrow::Cow<'a, str>,
-        #[serde(borrow)]
-        op: std::borrow::Cow<'a, str>,
-        #[serde(borrow)]
-        #[allow(dead_code)]
-        binding: std::borrow::Cow<'a, str>,
-        #[serde(default)]
-        #[allow(dead_code)]
-        detail: Option<serde::de::IgnoredAny>,
-    }
     for_each_audit_line(path, |parsed, line| {
-        match serde_json::from_str::<Light>(line) {
+        match serde_json::from_str::<AuditLineLight>(line) {
             Ok(light) => Some(visit(parsed, &light.op, line)),
             Err(_) => None,
         }
     })
+}
+
+/// Borrowed audit-line shape for the light scans ([`scan_audit_ops`],
+/// [`Store::read_audit_events_light`], [`Store::tail_audit_events`]): parses a
+/// line under the same validity rule as [`AuditEvent`] (string `ts`, `op`,
+/// `binding`; any `detail`) without building the `detail` JSON tree.
+#[derive(serde::Deserialize)]
+struct AuditLineLight<'a> {
+    #[serde(borrow)]
+    #[allow(dead_code)]
+    ts: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    op: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    binding: std::borrow::Cow<'a, str>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    detail: Option<serde::de::IgnoredAny>,
 }
 
 /// Shared line loop: one reused buffer, blank lines skipped, `each` returns
@@ -4692,22 +4625,9 @@ fn for_each_audit_line(
 /// Read all valid [`ApprovalRecord`] files under `dir`, sorted by file name.
 /// Returns an empty list if `dir` does not exist; skips corrupt/unreadable entries.
 pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
-    let entries_iter = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
     let mut out = Vec::new();
-    let mut entries: Vec<_> = entries_iter.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for ent in entries {
-        let path = ent.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
+    for (_path, raw) in crate::fs_scan::list_files_text(dir, "json")? {
+        let Ok(raw) = raw else { continue };
         if let Ok(rec) = serde_json::from_str::<ApprovalRecord>(&raw) {
             out.push(rec);
         }
