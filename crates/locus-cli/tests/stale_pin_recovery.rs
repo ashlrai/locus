@@ -143,11 +143,7 @@ fn documented_broker_recovery_commands_work_in_order() {
                 edit_active(home.path(), false, |s| s.seal = "deadbeef".into());
             }
             let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-            let path = format!(
-                "{}:{}",
-                bin_dir.display(),
-                std::env::var("PATH").unwrap_or_default()
-            );
+            let path = bash_path_with_bin(bin_dir);
             // Preserve the hooked shell between enter and the conditional manual
             // fallback, just as the guide instructs the operator to do.
             let script = if damaged {
@@ -237,14 +233,37 @@ fn pin_in_exited_shell(home: &Path, cwd: &Path) -> String {
     panic!("pin stayed verifiable after its supervising shell exited");
 }
 
+/// PATH for a Bash child with the locus binary directory prepended. Bash (Git
+/// Bash on Windows too) splits PATH on `:`, so a native `D:\dir` entry would
+/// be cut at the drive colon; hand Bash the POSIX spelling `/d/dir` instead.
+fn bash_path_with_bin(bin_dir: &Path) -> String {
+    let dir = bin_dir.display().to_string();
+    #[cfg(windows)]
+    let dir = {
+        let forward = dir
+            .strip_prefix(r"\\?\\")
+            .unwrap_or(&dir)
+            .replace('\\', "/");
+        let bytes = forward.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+            format!(
+                "/{}/{}",
+                (bytes[0] as char).to_ascii_lowercase(),
+                forward[2..].trim_start_matches('/')
+            )
+        } else {
+            forward
+        }
+    };
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    format!("{dir}{sep}{}", std::env::var("PATH").unwrap_or_default())
+}
+
+
 /// Render `_locus_prompt` from `locus hook bash` (raw, with color codes).
 fn hook_prompt(home: &Path, cwd: &Path, cap: &str) -> String {
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = bash_path_with_bin(bin_dir);
     let out = Command::new("bash")
         .arg("-c")
         .arg("eval \"$(locus hook bash)\"; _locus_prompt")
@@ -548,11 +567,7 @@ fn printed_dead_broker_hint_works_verbatim() {
     let before = replace_stale_audits(home.path());
 
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = bash_path_with_bin(bin_dir);
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!("set -e\n{hint}\nlocus whoami\nexit $?"))
@@ -600,11 +615,7 @@ fn printed_dead_broker_hint_does_not_force_leave_on_enter_failure() {
     let before = std::fs::read(&active_path).unwrap();
     std::fs::remove_file(home.path().join("bindings/personal.toml")).unwrap();
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = bash_path_with_bin(bin_dir);
     let out = Command::new("bash")
         .arg("-c")
         .arg(hint)

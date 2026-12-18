@@ -43,7 +43,23 @@ impl Sandbox {
         }
         #[cfg(windows)]
         {
-            out = out.replace("\\\\", "/").replace('\\', "/");
+            // Path separators only: a blanket backslash rewrite would also turn
+            // the JSON escape \" (as in `\\"$(locus hook bash)\\"`) into `/"`.
+            out = out.replace("\\\\", "/");
+            let mut normalized = String::with_capacity(out.len());
+            let mut chars = out.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.peek() {
+                        Some('"') | Some('\\') | Some('n') | Some('r') | Some('t') | Some('u')
+                        | Some('/') => normalized.push(c),
+                        _ => normalized.push('/'),
+                    }
+                } else {
+                    normalized.push(c);
+                }
+            }
+            out = normalized;
         }
         out
     }

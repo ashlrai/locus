@@ -11007,9 +11007,14 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
             use std::time::{Duration as StdDuration, Instant};
 
             // `Instant + Duration` panics on overflow; an absurd --timeout is
-            // a usage error, not a crash.
+            // a usage error, not a crash. How far ahead `Instant` can reach is
+            // platform-dependent (Windows clocks accept spans Unix rejects), so
+            // also refuse any span beyond what a signed 64-bit nanosecond
+            // clock (~292 years) can express; the verdict is the same on every OS.
+            let timeout_duration = StdDuration::from_secs(timeout);
             let deadline = Instant::now()
-                .checked_add(StdDuration::from_secs(timeout))
+                .checked_add(timeout_duration)
+                .filter(|_| timeout_duration.as_nanos() <= i64::MAX as u128)
                 .ok_or_else(|| {
                     anyhow!(
                         "--timeout {timeout}s is too large for the system clock — \

@@ -159,7 +159,7 @@ fn quickstart_then_enter_from_a_new_shell_reaches_exec() {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .map(|p| std::fs::read_to_string(p).unwrap())
+        .map(|p| read_when_unlocked(&p))
         .collect::<String>();
     assert_eq!(audit.matches("session.replace_stale").count(), 1, "{audit}");
 }
@@ -215,4 +215,22 @@ fn binaries_do_not_link_core_foundation() {
             "{path} links CoreFoundation again; check `cargo tree -i core-foundation-sys`"
         );
     }
+}
+
+/// Windows byte-range locks are mandatory: the broker may still hold the audit
+/// file lock for a moment after `exec` returns, so a plain read can fail with
+/// "locked a portion of the file". Retry briefly instead of failing.
+fn read_when_unlocked(path: &std::path::Path) -> String {
+    let mut last = None;
+    for _ in 0..100 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return text,
+            Err(err) if cfg!(windows) => {
+                last = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(err) => panic!("read {}: {err}", path.display()),
+        }
+    }
+    panic!("read {}: {:?}", path.display(), last);
 }

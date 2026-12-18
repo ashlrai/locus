@@ -48,6 +48,7 @@ os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
             .args(["-c", script])
             .current_dir(root.path())
             .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
             .env("LOCUS_BIN", &wrapper)
             .env_remove("LLVM_PROFILE_FILE");
         let profiles = root.path().join(kind);
@@ -79,8 +80,9 @@ os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
         } else {
             assert!(
                 output.status.success(),
-                "{kind} ({}): {}",
+                "{kind} ({}): {}{}",
                 output.status,
+                String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(String::from_utf8_lossy(&output.stdout).contains("PASS: help, planned actions"));
@@ -123,7 +125,13 @@ fn procedure_requires_fixture_broker_retirement_before_baselining() {
             .env("HOME", root.path())
             .output()
             .unwrap();
-        assert_eq!(output.status.success(), state == "retired", "{state}");
+        assert_eq!(
+            output.status.success(),
+            state == "retired",
+            "{state}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         if state != "retired" {
             assert!(String::from_utf8_lossy(&output.stderr)
                 .contains("FAIL: fixture authority broker did not retire"));

@@ -221,11 +221,14 @@ fn manual_verification_procedure_runs_from_the_checkout() {
         .arg(script)
         .env("LOCUS_BIN", env!("CARGO_BIN_EXE_locus"))
         .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
         .output()
         .expect("run manual verification");
     assert!(
         output.status.success(),
-        "manual verification failed: {}",
+        "manual verification failed ({}): {}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("PASS: help, planned actions"));
