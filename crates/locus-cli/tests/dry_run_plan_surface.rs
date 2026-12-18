@@ -107,12 +107,16 @@ fn notes(plan: &Value) -> Vec<String> {
         .collect()
 }
 
+fn normalized_target(target: &str) -> String {
+    target.replace('\\', "/")
+}
+
 fn targets(plan: &Value) -> Vec<String> {
     plan["changes"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| c["target"].as_str().unwrap_or_default().to_string())
+        .map(|c| normalized_target(c["target"].as_str().unwrap_or_default()))
         .collect()
 }
 
