@@ -65,6 +65,64 @@ mktemp() {
   assert.equal(readFileSync(join(inheritedHome, 'keep'), 'utf8'), 'inherited');
 });
 
+test('e2e.sh cleans startup resources when the first security workspace allocation fails', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-ws-startup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scratch = join(dir, 'scratch with spaces');
+  const calls = join(dir, 'calls');
+  const seen = join(dir, 'seen');
+  const hook = join(dir, 'hook');
+  const stub = join(dir, 'locus-stub');
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'keep'), 'unrelated');
+  writeFileSync(stub, `#!/bin/bash
+if [[ ! -e "$CALLS" && "$*" == init && "$LOCUS_HOME" == "$TMPDIR"/locus-e2e.* ]]; then
+  touch "$LOCUS_HOME/init-stamp"
+  exit $?
+fi
+printf 'unexpected locus call\\n' >> "$CALLS"
+exit 74
+`, { mode: 0o755 });
+  writeFileSync(hook, `cargo() { :; }
+mktemp() {
+  if [[ -e "$CALLS" ]]; then
+    printf 'unexpected allocation\\n' >> "$CALLS"
+    return 74
+  fi
+  if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-security-ws.XXXXXX" ]]; then
+    [[ -d "$SECURITY_HOME" && -d "$LOCUS_HOME" ]] || return 74
+    touch "$SECURITY_HOME/cleanup-sentinel" || return 74
+    printf 'security workspace allocation failed\\n' > "$CALLS"
+    return 73
+  fi
+  local created
+  created="$(command mktemp "$@")" || return $?
+  printf '%s\\n' "$created" >> "$SEEN"
+  printf '%s\\n' "$created"
+}
+`);
+  const result = spawnSync('/bin/bash', [e2e], {
+    env: { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: scratch, BASH_ENV: hook,
+      CALLS: calls, SEEN: seen, LOCUS_BIN: stub, MCP_BIN: stub },
+    encoding: 'utf8', timeout: 5_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(calls, 'utf8'), 'security workspace allocation failed\n');
+  assert.match(result.stderr, /FAIL security directories were not created distinctly/);
+  const paths = readFileSync(seen, 'utf8').trimEnd().split('\n');
+  const mainHome = paths[0];
+  assert.equal(dirname(mainHome), scratch);
+  assert.match(mainHome, /\/locus-e2e\.[^/]+$/);
+  assert.equal(paths.length, 4, 'three initial homes and the security home must be allocated');
+  assert.equal(dirname(paths[3]), join(mainHome, 'custom temp'));
+  assert.match(paths[3], /\/locus-security-e2e\.[^/]+$/);
+  for (const path of paths) assert.throws(() => lstatSync(path), { code: 'ENOENT' });
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+});
+
 // Use the suite's setup, cleanup, and section 24 probes. The recording mktemp
 // delegates to the real allocator and the locus binary is an offline fixture.
 function piece(re, what) {
@@ -299,7 +357,7 @@ ${section24Head()}
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
 });
 
-test('security workspace creation failure removes the allocated security home', (t) => {
+test('security workspace creation failure removes the security home and all earlier resources', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'locus-e2e-security-ws-failure-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const scratch = join(dir, 'scratch with spaces');
@@ -314,19 +372,27 @@ test('security workspace creation failure removes the allocated security home', 
   writeFileSync(join(scratch, 'keep'), 'unrelated');
   writeFileSync(stub, '#!/usr/bin/env bash\ntouch "$PROBE"\n');
   chmodSync(stub, 0o755);
-  // Run the suite's actual setup through trap installation, then jump to
-  // section 24 so the failure runs without a build or provider calls.
+  // Run the actual setup and populate earlier resources before section 24.
+  // Two graph homes exercise the registry as well as the current graph path.
   const script = `set -euo pipefail
 mktemp() {
+  [[ "$#" == 2 && "$1" == -d ]] || return 74
   printf '%s\\n' "$2" >> "$ATTEMPTS"
   if [[ "$2" == "$TMPDIR/locus-security-ws.XXXXXX" ]]; then
     [[ -d "$SECURITY_HOME" && -d "$LOCUS_HOME" && -z "$SECURITY_WS" ]] || return 74
-    touch "$SECURITY_HOME/cleanup-sentinel"
-    printf '%s' "$SECURITY_HOME" > "$SEEN"
+    while IFS= read -r path; do
+      [[ -f "$path/cleanup-sentinel" ]] || return 74
+    done < "$SEEN"
     return 73
   fi
-  command mktemp "$@"
+  local created
+  created="$(command mktemp "$@")" || return $?
+  touch "$created/cleanup-sentinel" || return 74
+  printf '%s\\n' "$created" >> "$SEEN"
+  printf '%s\\n' "$created"
 }
+${piece(/^create_workspace\(\) \{[\s\S]*?^\}/m, 'create_workspace')}
+${piece(/^create_graph_home\(\) \{[\s\S]*?^\}/m, 'create_graph_home')}
 ${piece(/^create_security_home\(\) \{[\s\S]*?^\}/m, 'create_security_home')}
 ${piece(/^create_security_workspace\(\) \{[\s\S]*?^\}/m, 'create_security_workspace')}
 log() { :; }
@@ -334,6 +400,9 @@ ok() { :; }
 die() { exit 1; }
 LOCUS_BIN="$STUB"
 ${piece(/^create_locus_home\(\) \{[\s\S]*?^ok "isolated home ready"$/m, 'isolated home setup')}
+create_workspace
+create_graph_home
+create_graph_home
 ${section24Head()}
 `;
   const result = spawnSync('bash', ['-c', script], {
@@ -344,16 +413,19 @@ ${section24Head()}
   assert.ifError(result.error);
   assert.equal(result.signal, null);
   assert.equal(result.status, 73, 'workspace allocation failure must fail the suite');
-  assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'), [
-    join(scratch, 'locus-e2e.XXXXXX'),
-    join(scratch, 'locus-security-e2e.XXXXXX'),
-    join(scratch, 'locus-security-ws.XXXXXX'),
-  ]);
-  const home = readFileSync(seen, 'utf8');
-  assert.equal(dirname(home), scratch);
-  assert.match(home, /\/locus-security-e2e\.[^/]+$/);
-  assert.throws(() => lstatSync(home), { code: 'ENOENT' },
-    'the allocated SECURITY_HOME must be removed on failure');
+  const prefixes = ['locus-e2e.', 'locus-ws.', 'locus-graph-imp.', 'locus-graph-imp.', 'locus-security-e2e.'];
+  assert.deepEqual(readFileSync(attempts, 'utf8').trim().split('\n'),
+    [...prefixes, 'locus-security-ws.'].map((prefix) => join(scratch, `${prefix}XXXXXX`)),
+    'only the security workspace allocation must fail');
+  const paths = readFileSync(seen, 'utf8').trimEnd().split('\n');
+  assert.equal(paths.length, prefixes.length, 'all earlier allocations must succeed');
+  assert.equal(new Set(paths).size, paths.length, 'all resources must be distinct');
+  for (const [index, path] of paths.entries()) {
+    assert.equal(dirname(path), scratch);
+    assert.ok(path.startsWith(join(scratch, prefixes[index])));
+    assert.throws(() => lstatSync(path), { code: 'ENOENT' },
+      'each previously populated temporary directory must be removed');
+  }
   assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated files');
   assert.equal(readFileSync(join(inheritedWorkspace, 'keep'), 'utf8'), 'inherited');
   assert.ok(!existsSync(probe), 'security checks must not run after allocation failure');
