@@ -1,6 +1,6 @@
 // Run: node --test scripts/hub-integration-stubbed-cleanup.test.mjs
 // Hermetic: runs hub-integration-test.sh against stub locus/node/jq/cargo
-// functions, so no build, broker or network is needed.
+// and curl functions, so no build, broker or network is needed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -97,14 +97,56 @@ for (const tmpdirKind of ['absolute', 'relative']) {
 }
 
 // Exported bash functions shadow the real commands in the child script. The
-// canned answers satisfy every check; `mcp` fails so the multi-tenant slice
-// soft-skips. At init, record both real directories before the EXIT trap runs.
+// canned answers exercise the full successful path, including multi-tenant
+// MCP, without opening a socket. Filesystem operations remain real.
 const harness = `
-node() { [[ "\${HUB_MINT_JSON:-}" == EXPIRED ]] && return 1; return 0; }
-jq() { [[ "$*" == *'has("credential_ref")'* || "$*" == *dogfood-ready.jq* ]] && return 1; return 0; }
+node() {
+  cat >/dev/null || return
+  [[ "\${HUB_MINT_JSON:-}" == EXPIRED ]] && return 1
+  if [[ -n "\${HUB_INT_MCP_OUT:-}" ]]; then
+    printf '{}\\n' > "$HUB_INT_MCP_OUT" || return
+  fi
+  if [[ -n "\${HUB_MT_MINT_JSON:-}" ]]; then
+    [[ -f "$SMOKE_HOME/nested directory/store.txt" &&
+       -f "$SMOKE_PROJ/.mcp.json" && -f "$SMOKE_PROJ/hub-merged.mcp.json" &&
+       -f "$SMOKE_PROJ/mt-body.json" && -f "$SMOKE_PROJ/mt-init.headers" ]] || return 76
+  fi
+  return 0
+}
+jq() {
+  case "$*" in
+    '-r .token'|'-r .grant_id') cat ;;
+    *)
+      # Drain the pipe before returning, so pipefail cannot observe SIGPIPE
+      # if the producer is scheduled after this stub.
+      cat >/dev/null || return
+      [[ "$*" != *'has("credential_ref")'* && "$*" != *dogfood-ready.jq* ]]
+      ;;
+  esac
+}
 cargo() { :; }
 locus-mcp() { :; }
 sleep() { :; }
+curl() {
+  # Only the expected local HTTP requests are simulated. No real curl runs.
+  local status
+  case "$*" in
+    *'/health') return 0 ;;
+    *'"id":1,'*)
+      printf 'Mcp-Session-Id: fixture-session\\r\\n' > "$SMOKE_PROJ/mt-init.headers" || return
+      status=200 ;;
+    *'"id":2,'*) status=200 ;;
+    *'"id":3,'*) status=403 ;;
+    *'"id":4,'*) status=400 ;;
+    *'"id":5,'*) status=401 ;;
+    *'X-Locus-Tenant-Token: grant-exp '*) status=401 ;;
+    *'X-Locus-Tenant-Token: grant-a '*) status=200 ;;
+    *'Authorization: Bearer '*'/mcp') status=401 ;;
+    *) return 76 ;;
+  esac
+  printf '{}\\n' > "$MT_BODY" || return
+  printf '%s' "$status"
+}
 find() (
   [[ "$#" == 4 && "$2" == -type && "$3" == f && "$4" == -print0 ]] || return 76
   shopt -s nullglob
@@ -115,7 +157,12 @@ find() (
 )
 locus() {
   case " $* " in
-    *" mcp "*) return 1 ;;
+    *" mcp mint --help "*|*" mcp revoke "*) return 0 ;;
+    *" mcp mint "*" --label hub-int-a "*) echo grant-a ;;
+    *" mcp mint "*" --label hub-int-b "*) echo grant-b ;;
+    *" mcp mint "*" --label hub-int-exp "*) echo grant-exp ;;
+    *" mcp list "*) echo '[]' ;;
+    *" mcp "*) return 76 ;;
     *" status --oneline "*) [[ -f "$LOCUS_HOME/unpinned" ]] && echo unpinned || echo personal:t ;;
     *" leave "*) : > "$LOCUS_HOME/unpinned" ;;
     *" pin "*) rm -f "$LOCUS_HOME/unpinned" ;;
@@ -134,14 +181,14 @@ locus() {
   esac
   return 0
 }
-export -f node jq cargo locus-mcp sleep find locus
+export -f node jq cargo locus-mcp sleep curl find locus
 exec bash "$1"
 `;
 
 function runStubbedSmoke(scratch, tmp, record, scanRecord) {
   const home = join(scratch, 'user-home');
   mkdirSync(home);
-  return spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
+  const result = spawnSync('bash', ['-c', harness, 'stub-cleanup', script], {
     cwd: scratch,
     env: {
       PATH: process.env.PATH, HOME: home, TMPDIR: tmp, RECORD: record,
@@ -151,6 +198,13 @@ function runStubbedSmoke(scratch, tmp, record, scanRecord) {
     timeout: 15_000,
     maxBuffer: 4 * 1024 * 1024,
   });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.doesNotMatch(result.stdout, /^skip\s/m);
+  assert.match(result.stdout, /^ok\s+mt: live drop-in slice /m);
+  assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
+  assert.deepEqual(readdirSync(home), [], 'the isolated caller home must remain untouched');
 }
 
 test('stubbed successful run removes both temporary directories', (t) => {
@@ -161,11 +215,7 @@ test('stubbed successful run removes both temporary directories', (t) => {
   const tmp = join(scratch, 'tmp');
   mkdirSync(tmp);
 
-  const result = runStubbedSmoke(scratch, tmp, record, scanRecord);
-
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-  assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
+  runStubbedSmoke(scratch, tmp, record, scanRecord);
   const paths = readFileSync(record, 'utf8').trim().split('\n');
   assert.equal(paths.length, 2, 'both directories must be recorded during the run');
   const [home, project] = paths;
@@ -180,7 +230,7 @@ test('stubbed successful run removes both temporary directories', (t) => {
   assert.deepEqual(readdirSync(tmp), [], 'no temporary file or directory may remain');
 });
 
-test('successful run removes SMOKE_HOME under a relative TMPDIR after changing directories', (t) => {
+test('successful run removes both directories under a relative TMPDIR after changing directories', (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'locus-hub-int-relative-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const tmpName = 'relative tmp';
@@ -188,14 +238,14 @@ test('successful run removes SMOKE_HOME under a relative TMPDIR after changing d
   const record = join(scratch, 'home.record');
   mkdirSync(tmp);
 
-  const result = runStubbedSmoke(scratch, tmpName, record, join(scratch, 'scan.record'));
-
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-  assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
-  const [home] = readFileSync(record, 'utf8').trim().split('\n');
-  assert.equal(realpathSync(dirname(home)), realpathSync(tmp));
-  assert.equal(existsSync(home), false, 'SMOKE_HOME must be removed after the successful run');
+  runStubbedSmoke(scratch, tmpName, record, join(scratch, 'scan.record'));
+  const paths = readFileSync(record, 'utf8').trim().split('\n');
+  assert.equal(paths.length, 2);
+  assert.notEqual(paths[0], paths[1]);
+  for (const path of paths) {
+    assert.equal(realpathSync(dirname(path)), realpathSync(tmp));
+    assert.equal(existsSync(path), false, 'temporary directory must be removed after the successful run');
+  }
   assert.deepEqual(readdirSync(tmp), [], 'no temporary file or directory may remain');
 });
 
@@ -209,11 +259,7 @@ test('spaced TMPDIR paths reach find intact and cleanup preserves a sibling', (t
   const sibling = join(tmp, 'existing sibling.txt');
   writeFileSync(sibling, 'keep this file\n');
 
-  const result = runStubbedSmoke(scratch, tmp, record, scanRecord);
-
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-  assert.match(result.stdout, /^== hub-integration-test OK ==$/m);
+  runStubbedSmoke(scratch, tmp, record, scanRecord);
   const paths = readFileSync(record, 'utf8').trim().split('\n');
   assert.equal(paths.length, 2, 'both directories must be recorded during the run');
   const [home, project] = paths;
