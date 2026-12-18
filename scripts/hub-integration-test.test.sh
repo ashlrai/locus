@@ -214,3 +214,94 @@ if [[ $home_count -ne 1 || $project_count -ne 1 ]] || [[ -n "$(ls -A "$test_root
   exit 1
 fi
 echo 'ok: both smoke directories under a spaced parent are cleaned up'
+
+# Verify the script passes a spaced TMPDIR through mktemp and rm unchanged: the
+# helper must hand mktemp the full template as one argument, the created smoke
+# directories must remain beneath the exact requested parent, and the EXIT trap
+# must clean them up with the same intact paths.
+cat > "$test_root/argv-shim.sh" <<'SHIM'
+record_argv() {
+  printf '%s\0' "$@" >> "$TEST_ROOT/argv-record"
+}
+mktemp() {
+  record_argv mktemp "$#" "$@"
+  local dir
+  dir="$(command mktemp "$@")" || return
+  printf '%s\n' "$dir" >> "$TEST_ROOT/argv-allocated"
+  printf '%s\n' "$dir"
+}
+rm() {
+  record_argv rm "$#" "$@"
+  command rm "$@"
+}
+node() {
+  local dir count=0
+  while IFS= read -r dir; do
+    [[ -d "$dir" ]] || return 43
+    : > "$dir/argv-fixture" || return 43
+    count=$((count + 1))
+  done < "$TEST_ROOT/argv-allocated"
+  [[ $count -eq 2 ]] || return 43
+  return 42
+}
+jq() { return 0; }
+SHIM
+
+rm -f -- "$test_root/argv-record" "$test_root/argv-allocated"
+mkdir -p "$test_root/tmp dir with spaces"
+status=0
+HOME="$test_root/home" TMPDIR="$test_root/tmp dir with spaces" TEST_ROOT="$test_root" \
+  BASH_ENV="$test_root/argv-shim.sh" bash "$ROOT/scripts/hub-integration-test.sh" \
+  >"$test_root/argv-stdout" 2>"$test_root/argv-stderr" || status=$?
+
+if [[ $status -ne 42 || ! -f "$test_root/argv-record" || ! -f "$test_root/argv-allocated" ]]; then
+  echo 'FAIL: expected the offline argv probe to stop after recording both allocations' >&2
+  exit 1
+fi
+python3 - "$test_root" <<'PY'
+import os
+import sys
+
+root = sys.argv[1]
+parent = os.path.join(root, 'tmp dir with spaces')
+
+with open(os.path.join(root, 'argv-record'), 'rb') as fh:
+    fields = fh.read().split(b'\0')
+if not fields or fields.pop() != b'':
+    raise SystemExit('FAIL: argv record is not NUL-terminated')
+
+calls = []
+while fields:
+    command = fields.pop(0).decode()
+    count = int(fields.pop(0).decode())
+    args = [fields.pop(0).decode() for _ in range(count)]
+    calls.append((command, args))
+
+mktemp_calls = [args for command, args in calls if command == 'mktemp']
+if mktemp_calls != [
+    ['-d', f'{parent}/locus-hub-int.XXXXXX'],
+    ['-d', f'{parent}/locus-hub-int-proj.XXXXXX'],
+]:
+    raise SystemExit(f'FAIL: unexpected mktemp argv: {mktemp_calls!r}')
+
+with open(os.path.join(root, 'argv-allocated'), 'r', encoding='utf-8') as fh:
+    allocated = [line.rstrip('\n') for line in fh if line.strip()]
+if len(allocated) != 2:
+    raise SystemExit(f'FAIL: expected two allocated directories, got {allocated!r}')
+for path in allocated:
+    if os.path.dirname(path) != parent:
+        raise SystemExit(f'FAIL: allocated directory escaped spaced TMPDIR: {path}')
+    if os.path.exists(path):
+        raise SystemExit(f'FAIL: allocated directory was not cleaned up: {path}')
+
+rm_calls = [args for command, args in calls if command == 'rm']
+expected_cleanup = ['-rf', '--', allocated[0], allocated[1]]
+if expected_cleanup not in rm_calls:
+    raise SystemExit(f'FAIL: cleanup did not receive intact smoke paths: {rm_calls!r}')
+if os.listdir(parent):
+    raise SystemExit('FAIL: spaced TMPDIR was not cleaned up completely')
+PY
+if [[ $? -ne 0 ]]; then
+  exit 1
+fi
+echo 'ok: spaced TMPDIR paths reach mktemp and cleanup intact'
