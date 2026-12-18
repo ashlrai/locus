@@ -103,6 +103,100 @@ exec "$TEST_TOOLS/rm" "$@"
   assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'preserve');
 });
 
+test('multi-tenant mktemp failure cleans up earlier allocations without using the failed path offline', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-mt-allocation-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'controlled tmp root');
+  const homeDir = join(root, 'home');
+  const decoy = join(scratch, 'locus-mt-dogfood.decoy0');
+  for (const dir of [scratch, homeDir, decoy]) mkdirSync(dir);
+  writeFileSync(join(decoy, 'keep'), 'preserve');
+  const tools = localTools(root, homeDir);
+  const fixtureRoot = writeSuccessFixture(root);
+  const bin = join(fixtureRoot, 'target', 'debug');
+  const probe = join(root, 'probe');
+  const allocations = join(root, 'allocations');
+  const attempts = join(root, 'attempts');
+  const failed = join(root, 'failed');
+  const unexpected = join(root, 'unexpected');
+
+  // Only step 8b fails. Even when mktemp prints a plausible existing path,
+  // the probe must stop and leave cleanup to the enclosing dogfood run.
+  writeFileSync(join(bin, 'mktemp'), String.raw`#!/bin/bash
+set -eu
+printf '%s\0' "$#" "$@" >> "$ATTEMPTS"
+[[ "$#" == 2 && "$1" == -d ]] || exit 91
+case "$2" in
+  "$TMPDIR/locus-dogfood.XXXXXX"|"$TMPDIR/locus-sandbox-dogfood.XXXXXX") ;;
+  "$TMPDIR/locus-mt-dogfood.XXXXXX")
+    [[ -d "$LOCUS_HOME/project" && -f "$LOCUS_HOME/sentinel" && -s "$LOCUS_HOME/pack.json" ]] || exit 92
+    touch "$FAILED"
+    printf '%s\n' "$DECOY"
+    printf 'injected multi-tenant mktemp failure\n' >&2
+    exit 1 ;;
+  *) exit 93 ;;
+esac
+allocated="$("$TEST_TOOLS/mktemp" "$@")"
+[[ -d "$allocated" ]]
+printf '%s\n' "$allocated" >> "$ALLOCATIONS"
+printf '%s\n' "$allocated"
+`, { mode: 0o755 });
+  renameSync(join(bin, 'locus'), join(bin, 'locus-base'));
+  writeFileSync(join(bin, 'locus'), String.raw`#!/bin/bash
+if [[ -f "$FAILED" ]]; then touch "$UNEXPECTED"; exit 94; fi
+if [[ "$*" == 'mcp mint --help' ]]; then exit 0; fi
+exec "$(dirname "$0")/locus-base" "$@"
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'locus-mcp'), String.raw`#!/bin/bash
+if [[ -f "$FAILED" ]]; then touch "$UNEXPECTED"; exit 95; fi
+if [[ "$*" == --help ]]; then printf '%s\n' '--multi-tenant'; exit 0; fi
+touch "$UNEXPECTED"
+exit 95
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'curl'), '#!/bin/bash\ntouch "$UNEXPECTED"\nexit 96\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'rm'), String.raw`#!/bin/bash
+if [[ "$#" != 2 || "$1" != -rf ]] || ! grep -Fxq -- "$2" "$ALLOCATIONS"; then
+  touch "$UNEXPECTED"
+  exit 97
+fi
+exec "$TEST_TOOLS/rm" "$@"
+`, { mode: 0o755 });
+
+  const result = spawnSync('/bin/bash', [join(fixtureRoot, 'scripts', 'dogfood.sh')], {
+    cwd: root,
+    env: { PATH: tools, HOME: homeDir, TMPDIR: scratch, DOGFOOD_MT: '1',
+      FIXTURE_ROOT: root, PROBE_FILE: probe, TEST_TOOLS: tools, DECOY: decoy,
+      ALLOCATIONS: allocations, ATTEMPTS: attempts, FAILED: failed, UNEXPECTED: unexpected },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /injected multi-tenant mktemp failure/);
+  assert.match(result.stderr, /FAIL multi-tenant probe failed/);
+  assert.doesNotMatch(result.stdout, /DOGFOOD READY|ok  multi-tenant probe/);
+  assert.equal(existsSync(failed), true, 'the injected allocation failure must be reached');
+  assert.equal(existsSync(unexpected), false, 'no probe command or unowned cleanup may run after allocation fails');
+  assert.deepEqual(readFileSync(attempts, 'utf8').split('\0'), [
+    '2', '-d', join(scratch, 'locus-dogfood.XXXXXX'),
+    '2', '-d', join(scratch, 'locus-sandbox-dogfood.XXXXXX'),
+    '2', '-d', join(scratch, 'locus-mt-dogfood.XXXXXX'), '',
+  ]);
+  const created = readFileSync(allocations, 'utf8').trim().split('\n');
+  assert.equal(created.length, 2);
+  assert.equal(created[0], readFileSync(probe, 'utf8').trim());
+  assert.match(basename(created[0]), /^locus-dogfood\.[A-Za-z0-9]{6}$/);
+  assert.match(basename(created[1]), /^locus-sandbox-dogfood\.[A-Za-z0-9]{6}$/);
+  for (const path of created) {
+    assert.equal(dirname(path), scratch);
+    assert.equal(existsSync(path), false, 'earlier allocations must be removed before test teardown');
+  }
+  assert.deepEqual(readdirSync(scratch), [basename(decoy)]);
+  assert.deepEqual(readdirSync(decoy), ['keep']);
+  assert.equal(readFileSync(join(decoy, 'keep'), 'utf8'), 'preserve');
+});
+
 test('dogfood reports a failed granted-tenant request and removes the probe directory offline', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-mt-http-failure-'));
   const pidFile = join(root, 'server-pid');
