@@ -6,7 +6,7 @@ npm install -g locus-cli @ashlrai/locus-mcp
 ```
 <!-- fresh:end -->
 
-npm 11 skips install scripts unless the package is allowed. `postinstall` downloads the release binary and links it before the first command. On npm 11:
+npm 11 skips install scripts unless the package is allowed. On supported POSIX hosts, `postinstall` attempts to download and link the release binary before the first command. Windows keeps the lazy launcher. On npm 11:
 
 ```bash
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
@@ -89,6 +89,11 @@ Linux x86_64 (glibc), and it never falls back to Cargo. It does not change how
 [shell installer guide](https://github.com/ashlrai/locus/blob/main/docs/installer.md).
 
 ## Quick start
+
+The following shell walkthrough assumes the native binary is linked on POSIX.
+Windows keeps the Node shim, so pins require invoking the native executable
+directly from a long-lived shell and a build with native Windows authority
+(0.8.0 source). See the [PowerShell walkthrough](https://github.com/ashlrai/locus/blob/main/docs/copy-paste.md#pin-a-sample-on-windows).
 
 ```bash
 locus quickstart                 # sample bindings, control capability, whoami, doctor

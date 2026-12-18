@@ -171,6 +171,7 @@ listed verbatim so an agent can jump straight to the right document.
 - [Copy-paste examples](https://github.com/ashlrai/locus/blob/main/docs/copy-paste.md)
   - Install
   - Pin a sample and read JSON
+  - Pin a sample on Windows
   - Poll fleet observations
   - Preview without writing
   - MCP config, print only
