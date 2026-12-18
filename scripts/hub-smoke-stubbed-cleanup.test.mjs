@@ -126,6 +126,85 @@ locus() { exit 73; }
   assert.deepEqual(readdirSync(scratch), [], 'the EXIT trap must remove the allocations');
 });
 
+test('stubbed mktemp records TMPDIR-scoped templates and created paths offline', (t) => {
+  const root = mkdtempSync('/tmp/locus-mktemp-stub-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fakeRoot = join(root, 'repo');
+  const bin = join(root, 'bin');
+  const scratch = join(root, "scratch with spaces [*] 'quoted'");
+  const templates = join(root, 'mktemp-templates');
+  const created = join(root, 'mktemp-created');
+  const resources = join(root, 'resources');
+  mkdirSync(join(fakeRoot, 'scripts'), { recursive: true });
+  mkdirSync(join(fakeRoot, 'target', 'debug'), { recursive: true });
+  mkdirSync(join(fakeRoot, 'schema'));
+  mkdirSync(join(fakeRoot, 'docs'));
+  mkdirSync(join(fakeRoot, 'integrations', 'phantom'), { recursive: true });
+  mkdirSync(bin);
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'keep'), 'sentinel');
+  copyFileSync(script, join(fakeRoot, 'scripts', 'hub-smoke.sh'));
+
+  const lookup = spawnSync('which', ['mktemp'], { encoding: 'utf8' });
+  assert.equal(lookup.status, 0);
+  writeFileSync(join(bin, 'mktemp'), `#!/usr/bin/env bash
+printf '%s\\0' "$@" >> "$MKTEMP_TEMPLATES"
+printf '\\0' >> "$MKTEMP_TEMPLATES"
+path="$($REAL_MKTEMP "$@")" || exit 1
+printf '%s\\n' "$path" >> "$MKTEMP_CREATED"
+printf '%s\\n' "$path"
+`, { mode: 0o755 });
+  writeFileSync(join(fakeRoot, 'target', 'debug', 'locus'), stub, { mode: 0o755 });
+  for (const f of ['agent-report', 'doctor', 'hub-gate', 'mcp-grant']) {
+    writeFileSync(join(fakeRoot, 'schema', `${f}.schema.json`), '{}');
+  }
+  for (const f of ['docs/hub-integration.md', 'integrations/phantom/README.md',
+    'integrations/phantom/fleet-preflight.md']) {
+    writeFileSync(join(fakeRoot, f), '');
+  }
+
+  const result = spawnSync('bash', [join(fakeRoot, 'scripts', 'hub-smoke.sh')], {
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: root,
+      TMPDIR: scratch,
+      REAL_MKTEMP: lookup.stdout.trim(),
+      MKTEMP_TEMPLATES: templates,
+      MKTEMP_CREATED: created,
+      RESOURCE_LOG: resources,
+    },
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  assert.ok(result.stdout.includes('== hub-smoke OK =='));
+
+  const recordedTemplates = readFileSync(templates, 'utf8');
+  assert.ok(recordedTemplates.endsWith('\0\0'), 'every mktemp call must record a complete argv frame');
+  const templateCalls = recordedTemplates.slice(0, -2).split('\0\0').map((call) => call.split('\0'));
+  assert.deepEqual(templateCalls, [
+    ['-d', `${scratch}/locus-hub-smoke.XXXXXX`],
+    ['-d', `${scratch}/locus-hub-proj.XXXXXX`],
+    [`${scratch}/locus-hub-smoke-err.XXXXXX`],
+  ]);
+
+  const createdPaths = readFileSync(created, 'utf8').trim().split('\n');
+  const observedPaths = readFileSync(resources, 'utf8').trim().split('\n');
+  assert.deepEqual(createdPaths, observedPaths,
+    'hub-smoke must use the exact temporary paths returned by mktemp');
+  for (const [index, prefix] of ['locus-hub-smoke.', 'locus-hub-proj.', 'locus-hub-smoke-err.'].entries()) {
+    assert.equal(dirname(createdPaths[index]), scratch, `allocation ${index} must stay beneath TMPDIR`);
+    assert.ok(createdPaths[index].slice(scratch.length + 1).startsWith(prefix),
+      `allocation ${index} must use the expected template prefix`);
+    assert.equal(existsSync(createdPaths[index]), false, `allocation ${index} must be removed by the EXIT trap`);
+  }
+  assert.deepEqual(readdirSync(scratch), ['keep'], 'the EXIT trap must remove only the offline allocations');
+});
+
 const stub = `#!/usr/bin/env bash
 case "$1 $2" in
   "agent report")
