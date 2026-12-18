@@ -128,6 +128,7 @@ jobs:
           node --test scripts/e2e-workspace-selection.test.mjs
           node --test scripts/e2e-workspace-spaced-tmpdir.test.mjs
           node --test scripts/e2e-workspace-success-cleanup.test.mjs
+          node --test scripts/e2e-graph-isolation.test.mjs
           node --test scripts/e2e-security-cleanup.test.mjs
           node --test scripts/hub-integration-syntax.test.mjs
           node --test scripts/hub-integration-stubbed-cleanup.test.mjs

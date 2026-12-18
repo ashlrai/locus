@@ -177,6 +177,7 @@ test("the required fast and wrapper jobs cover checks shared with the Linux full
     "node --test scripts/e2e-workspace-selection.test.mjs",
     "node --test scripts/e2e-workspace-spaced-tmpdir.test.mjs",
     "node --test scripts/e2e-workspace-success-cleanup.test.mjs",
+    "node --test scripts/e2e-graph-isolation.test.mjs",
   ]) {
     assert.ok(wrappers.includes(command));
     assert.ok(!full.includes(command));
