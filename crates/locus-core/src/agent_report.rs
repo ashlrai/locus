@@ -754,8 +754,15 @@ pub fn verify_session(
     cwd: &Path,
     external: DoctorExternal,
 ) -> crate::Result<SessionVerificationPack> {
-    let _ = store.check_drift_and_freeze();
-    let whoami = store.whoami().ok();
+    // check_pin performs the same drift heartbeat the discarded check ran
+    // and proves the same session, seal, authority and binding whoami()
+    // would re-verify — one pin read and one broker round trip instead of
+    // two of each.
+    let whoami = store
+        .check_pin()
+        .ok()
+        .flatten()
+        .and_then(|pin| pin.whoami.ok());
     let doctor = build_doctor_report(store, external)?;
     let safe_next = compute_safe_next(store, cwd)?;
     let session_ok = doctor.ok && safe_next.ready;
