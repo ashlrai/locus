@@ -770,10 +770,10 @@ pub struct ReleaseManifest {
 
 /// `sha256:<hex>` digest of one catalog entry's canonical material.
 pub fn entry_digest(entry: &AdapterManifestEntry) -> String {
-    use sha2::Digest;
-    let mut h = Sha256::new();
-    h.update(canonical_entry_material(entry).as_bytes());
-    format!("sha256:{}", hex::encode(h.finalize()))
+    format!(
+        "sha256:{}",
+        crate::seal::sha256_hex(canonical_entry_material(entry))
+    )
 }
 
 /// Build the (unsigned) release manifest for the embedded built-in catalog.

@@ -2492,7 +2492,7 @@ pub(crate) fn anchor_loss_reason(home: &Path, epoch: &str) -> Option<String> {
 }
 
 fn hash_capability(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    crate::seal::sha256_hex(value)
 }
 
 fn random_u64() -> u64 {
