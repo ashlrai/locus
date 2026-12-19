@@ -25,6 +25,23 @@ pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes.as_ref()))
 }
 
+/// Lowercase hex HMAC-SHA256 of `material` under `key` — the one keyed
+/// digest used for session seals, authority-broker request/response MACs,
+/// pin-history hashes and HMAC registry signatures (callers add any scheme
+/// prefix such as `hmac-sha256:`).
+pub fn hmac_sha256_hex(key: &[u8], material: impl AsRef<[u8]>) -> String {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(material.as_ref());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Constant-time check that `tag` is the HMAC-SHA256 of `material` under `key`.
+pub fn hmac_sha256_verify(key: &[u8], material: impl AsRef<[u8]>, tag: &[u8]) -> bool {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(material.as_ref());
+    mac.verify_slice(tag).is_ok()
+}
+
 /// `value` is all ASCII hex digits, any case — the shared shape check for
 /// ids, nonces, digests and secrets minted through [`random_hex`].
 pub fn is_hex(value: &str) -> bool {
@@ -75,10 +92,7 @@ impl SealKey {
     }
 
     pub fn seal(&self, material: &str) -> String {
-        let mut mac = HmacSha256::new_from_slice(&self.0).expect("HMAC accepts any key length");
-        mac.update(material.as_bytes());
-        let result = mac.finalize().into_bytes();
-        format!("hmac-sha256:{}", hex::encode(result))
+        format!("hmac-sha256:{}", hmac_sha256_hex(&self.0, material))
     }
 
     pub fn verify(&self, material: &str, seal: &str) -> bool {
@@ -149,6 +163,37 @@ mod tests {
             sha256_hex(b"abc".as_slice()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_and_verifies_in_constant_time() {
+        // RFC 4231 test case 2.
+        let tag = hmac_sha256_hex(b"Jefe", "what do ya want for nothing?");
+        assert_eq!(
+            tag,
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        let raw = hex::decode(&tag).unwrap();
+        assert!(hmac_sha256_verify(
+            b"Jefe",
+            "what do ya want for nothing?",
+            &raw
+        ));
+        assert!(!hmac_sha256_verify(
+            b"Jefe",
+            "what do ya want for nothing!",
+            &raw
+        ));
+        assert!(!hmac_sha256_verify(
+            b"jefe",
+            "what do ya want for nothing?",
+            &raw
+        ));
+        assert!(!hmac_sha256_verify(
+            b"Jefe",
+            "what do ya want for nothing?",
+            &raw[..31]
+        ));
     }
 
     #[test]
