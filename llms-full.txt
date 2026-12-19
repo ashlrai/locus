@@ -534,7 +534,7 @@ listed verbatim so an agent can jump straight to the right document.
   - 2. Pin project directories to tenants
   - 3. Wire the three agent clients
     - Claude Code and Codex CLI (write + verify)
-    - Grok Build
+    - Grok Build and every other client
     - Verify all three
   - 4. Daily rhythm
   - Serving multiple tenants (hub mode)
