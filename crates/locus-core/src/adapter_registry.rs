@@ -194,9 +194,10 @@ impl RegistryTrustKey {
                     ))
                 })?;
                 if key.is_weak() {
-                    return Err(LocusError::msg(
-                        "weak low-order ed25519 verification keys are refused",
-                    ));
+                    return Err(LocusError::msg(format!(
+                        "registry trust key `{0}` is a weak low-order ed25519 key, which would accept forged signatures, so it is refused; get the registry operator's real public key and pin it with `locus adapter trust add --id {0} --ed25519-pub <base64-key>`",
+                        self.id
+                    )));
                 }
                 Ok(key)
             }
@@ -207,6 +208,11 @@ impl RegistryTrustKey {
         }
     }
 }
+
+/// Fix shared by malformed `LOCUS_ADAPTER_TRUST_KEYS` entries. These errors
+/// never quote the entry: with a field missing, the text after the id can be
+/// an hmac secret.
+const TRUST_KEYS_ENV_FIX: &str = "set it like `export LOCUS_ADAPTER_TRUST_KEYS=<id>:ed25519:<base64-key>` (entries separated by `,`), or pin the key on disk with `locus adapter trust add --id <id> --ed25519-pub <base64-key>`";
 
 /// Parse `LOCUS_ADAPTER_TRUST_KEYS` value into trust keys.
 ///
@@ -221,18 +227,19 @@ pub fn parse_trust_keys_env(raw: &str) -> Result<Vec<RegistryTrustKey>> {
         }
         // id:scheme:material — material may contain ':' in theory; split carefully.
         let (id, rest) = part.split_once(':').ok_or_else(|| {
-            // Never echo `part`: a mistyped entry may hold an HMAC secret.
-            LocusError::msg(
-                "trust key entry must be `id:scheme:material` (entry text withheld: it may hold a secret)",
-            )
+            LocusError::msg(format!(
+                "trust key entry must be `id:scheme:material` (it has no `:`); {TRUST_KEYS_ENV_FIX}"
+            ))
         })?;
         let id = id.trim();
         if id.is_empty() {
-            return Err(LocusError::msg("trust key entry has empty id"));
+            return Err(LocusError::msg(format!(
+                "trust key entry has empty id (it starts with `:`); {TRUST_KEYS_ENV_FIX}"
+            )));
         }
         let (scheme, material) = rest.split_once(':').ok_or_else(|| {
             LocusError::msg(format!(
-                "trust key `{id}` must be `id:scheme:material` (entry text withheld: it may hold a secret)"
+                "trust key `{id}` must be `id:scheme:material` (it has only one `:`); {TRUST_KEYS_ENV_FIX}"
             ))
         })?;
         let scheme = scheme.trim().to_ascii_lowercase();
@@ -1517,6 +1524,42 @@ name = "Empty"
         entry.signed_by = Some("root".into());
         let report = verify_entry_with_keys(&entry, &keys);
         assert_eq!(report.status, EntryVerifyStatus::Valid);
+    }
+
+    #[test]
+    fn parse_trust_keys_env_shape_errors_name_the_fix_without_echoing_material() {
+        let secret = "5e".repeat(32);
+        for (raw, what) in [
+            (secret.clone(), "it has no `:`"),
+            (format!(":hmac-sha256:{secret}"), "has empty id"),
+            (format!("mock:{secret}"), "trust key `mock` must be"),
+        ] {
+            let err = parse_trust_keys_env(&raw).unwrap_err().to_string();
+            assert!(err.contains(what), "{err}");
+            assert!(
+                err.contains("`export LOCUS_ADAPTER_TRUST_KEYS=<id>:ed25519:<base64-key>`"),
+                "{err}"
+            );
+            assert!(err.contains("`locus adapter trust add --id <id>"), "{err}");
+            assert!(!err.contains(&secret), "error echoes key material: {err}");
+        }
+    }
+
+    #[test]
+    fn weak_ed25519_trust_key_error_names_the_key_and_the_pin_command() {
+        // The identity point: a valid encoding, but it verifies forged signatures.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let key = RegistryTrustKey::ed25519_public("root", B64.encode(identity));
+        let err = key.ed25519_verifying_key().unwrap_err().to_string();
+        assert!(
+            err.contains("registry trust key `root` is a weak low-order"),
+            "{err}"
+        );
+        assert!(
+            err.contains("`locus adapter trust add --id root --ed25519-pub <base64-key>`"),
+            "{err}"
+        );
     }
 
     #[test]

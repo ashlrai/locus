@@ -192,6 +192,50 @@ fn serve_port_zero_and_corrupt_onboard_plan_name_exact_fix_commands() {
     assert!(err.contains("`locus onboard --reset`"), "{err}");
 }
 
+/// Every saved draft is checked before the first binding is written: a bad
+/// later draft must not leave the plan half applied.
+#[test]
+fn onboard_apply_with_one_bad_draft_writes_no_binding_at_all() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let draft = |alias: &str, tenant: &str| {
+        serde_json::json!({
+            "alias": alias, "tenant": tenant, "provider": "github",
+            "account": "acme", "credential_ref": "env:ACME_GH_TOKEN"
+        })
+    };
+    std::fs::write(
+        home.path().join("onboard-plan.json"),
+        serde_json::json!({
+            "version": 1,
+            "bindings": [draft("onboard-first", "acme-corp"), draft("onboard-second", "")]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["onboard", "--yes"],
+    ));
+    for alias in ["onboard-first", "onboard-second"] {
+        assert!(
+            !home
+                .path()
+                .join("bindings")
+                .join(format!("{alias}.toml"))
+                .exists(),
+            "{alias} was written by a refused apply"
+        );
+    }
+    assert!(err.contains("empty tenant"), "{err}");
+    assert!(err.contains("`locus onboard --reset`"), "{err}");
+}
+
 #[test]
 fn not_pinned_names_what_why_and_fix_commands() {
     let home = tempfile::tempdir().unwrap();
@@ -2202,4 +2246,60 @@ fn damaged_state_files_stale_session_env_and_bad_inputs_name_the_fix() {
         "{err}"
     );
     assert!(!err.contains("json:"), "{err}");
+}
+
+#[test]
+fn renew_of_a_selected_session_and_blank_approval_principal_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // `locus renew` extends the `locus enter` pin, never a CI / run session.
+    let renew = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("LOCUS_SESSION_ID", "ses_ci")],
+        &["renew"],
+    ));
+    assert!(
+        renew.contains("cannot renew: LOCUS_SESSION_ID selects a CI or run session"),
+        "{renew}"
+    );
+    assert!(
+        renew.contains("`unset LOCUS_SESSION_ID`, then `locus renew`"),
+        "{renew}"
+    );
+
+    // A blank `--as` label is refused before the approval record is touched.
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    let record = serde_json::json!({
+        "id": "appr_pending",
+        "tool": "github.delete_repo",
+        "binding": "personal",
+        "args_digest": "00".repeat(32),
+        "created_at": "2024-01-01T00:00:00Z",
+        "status": "pending",
+        "session_id": "ses_fixture",
+    })
+    .to_string();
+    let path = approvals.join("appr_pending.json");
+    std::fs::write(&path, &record).unwrap();
+    let blank = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["approve", "grant", "appr_pending", "--as", " "],
+    ));
+    assert!(
+        blank.contains("principal is required: the approval label is blank"),
+        "{blank}"
+    );
+    assert!(
+        blank.contains("`locus approve grant <id> --as <name>`"),
+        "{blank}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
 }
