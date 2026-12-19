@@ -7,7 +7,6 @@ use crate::error::{LocusError, Result};
 use crate::seal::{seal_material, SealKey};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
 
 /// How the pin was established.
@@ -284,7 +283,7 @@ impl Session {
             "worker_home": self.worker_home,
         }))
         .expect("session authority subject is serializable");
-        hex::encode(Sha256::digest(subject))
+        crate::seal::sha256_hex(subject)
     }
 
     /// Refresh the HMAC after store-owned session state changes.
@@ -452,8 +451,7 @@ pub fn binding_fingerprint(binding: &Binding) -> String {
         ));
     }
     let material = parts.join("\n");
-    let digest = Sha256::digest(material.as_bytes());
-    hex::encode(digest)
+    crate::seal::sha256_hex(material)
 }
 
 fn mint_session_id() -> String {

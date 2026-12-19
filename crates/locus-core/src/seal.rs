@@ -17,6 +17,14 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(value)
 }
 
+/// Lowercase hex SHA-256 of `bytes` — the one-shot digest used for content
+/// hashes, capability fingerprints and audit chain heads. Streaming callers
+/// (multi-part `update` sequences) keep their own `Sha256` hasher.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::Digest;
+    hex::encode(Sha256::digest(bytes.as_ref()))
+}
+
 /// `value` is all ASCII hex digits, any case — the shared shape check for
 /// ids, nonces, digests and secrets minted through [`random_hex`].
 pub fn is_hex(value: &str) -> bool {
@@ -129,6 +137,18 @@ mod tests {
                 .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
         }
         assert_ne!(random_hex(16), random_hex(16));
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc".as_slice()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

@@ -868,7 +868,7 @@ fn path_missing(path: &Path) -> Result<bool> {
 }
 
 fn content_hash(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    crate::seal::sha256_hex(bytes)
 }
 
 fn transaction_id(alias: &str, original_hash: &str, target_hash: &str) -> String {
