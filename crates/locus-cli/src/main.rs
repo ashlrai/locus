@@ -3728,6 +3728,14 @@ mod actionable_error_tests {
     fn registry_errors_name_the_fixing_command() {
         assert!(NO_INDEXES.contains("`locus adapter registry index add <HTTPS URL>`"));
         assert!(NO_TRUST_KEYS.contains("`locus adapter trust add`"));
+        for (msg, cmd) in [
+            (INSTALL_DECLINED, "`locus adapter install <id>`"),
+            (REMOVAL_DECLINED, "`locus adapter uninstall <id>`"),
+            (ALIAS_ABORTED, "`locus binding add`"),
+            (WRITE_ABORTED, "`locus binding add`"),
+        ] {
+            assert!(msg.contains(cmd), "{msg}");
+        }
     }
 
     #[test]
@@ -4524,6 +4532,10 @@ const CI_RUN_USAGE: &str = "no command given. Usage: locus ci run -b <alias> -- 
 const RUN_USAGE: &str = "no command given. Usage: locus run -b <alias> -- <command> [args...]  (example: locus run -b personal -- env)";
 const NO_INDEXES: &str =
     "no community indexes configured; add one with `locus adapter registry index add <HTTPS URL>`";
+const INSTALL_DECLINED: &str = "installation declined; nothing was installed — re-run `locus adapter install <id>` to review again, or add `--yes` once you have read the command, args and sandbox policy";
+const REMOVAL_DECLINED: &str = "removal declined; the adapter is still installed — re-run `locus adapter uninstall <id>` and answer y, or pass `--yes` to remove it";
+const ALIAS_ABORTED: &str = "aborted — nothing written; re-run `locus binding add` and answer y to keep this alias, or choose a different alias";
+const WRITE_ABORTED: &str = "aborted — nothing written; re-run `locus binding add` and answer y to write it (`--force` replaces an existing binding)";
 const NO_TRUST_KEYS: &str = "install requires explicit trusted publisher trust keys and none is configured; add one with `locus adapter trust add` after verifying it out of band";
 
 fn pin_check_failed_message(issues: &[String]) -> String {
@@ -6172,7 +6184,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                     "install this executable envelope and approve its tool surface?",
                     false,
                 )? {
-                    bail!("installation declined; nothing was installed (re-run `locus adapter install <id>` to review again, or add `--yes` once you have read the command, args and sandbox policy)");
+                    bail!("{INSTALL_DECLINED}");
                 }
             }
             let report =
@@ -6198,7 +6210,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                 .into());
             }
             if !yes && !prompt_confirm("remove this installed community adapter?", false)? {
-                bail!("removal declined; the adapter is still installed (re-run with `--yes` to remove it)");
+                bail!("{REMOVAL_DECLINED}");
             }
             let removed = locus_core::marketplace::uninstall_adapter(store()?.home(), &id)?;
             if json {
@@ -7292,7 +7304,7 @@ fn resolve_add_answers_interactive(s: &Store, args: &BindingAddArgs) -> Result<A
                     &format!("similar alias '{best}' already exists — continue with '{v}'?"),
                     false,
                 )? {
-                    bail!("aborted — nothing written; re-run and answer y to keep this alias, or choose a different alias");
+                    bail!("{ALIAS_ABORTED}");
                 }
             }
             v
@@ -7660,7 +7672,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             format!("write binding '{}'?", answers.alias)
         };
         if !prompt_confirm(&question, !exists || args.force)? {
-            bail!("aborted — nothing written; re-run `locus binding add` and answer y to write it (--force replaces an existing binding)");
+            bail!("{WRITE_ABORTED}");
         }
     }
 

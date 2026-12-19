@@ -115,7 +115,14 @@ fn last_mac(raw: &str) -> Result<String> {
         None => Ok(GENESIS.to_string()),
         Some(line) => {
             let rec: InjectionRecord = serde_json::from_str(line)
-                .map_err(|e| LocusError::msg(format!("credential audit log is unreadable: {e}")))?;
+                .map_err(|e| {
+                LocusError::msg(format!(
+                    "credential audit log is unreadable ({e}): its last line was edited or \
+                     truncated, so injection is refused (fail closed); move \
+                     $LOCUS_HOME/audit/credential-injections.jsonl aside (keep it as evidence) and re-run the command to start a fresh chain, or set \
+                     `[credential_audit] enabled = false` in $LOCUS_HOME/config.toml",
+                ))
+            })?;
             Ok(rec.mac)
         }
     }
@@ -287,6 +294,27 @@ pub fn verify(home: &Path) -> Result<VerifyReport> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn damaged_log_names_the_file_and_the_fix() {
+        let d = tempdir().unwrap();
+        record(d.path(), &inj("github", "env:EXAMPLE_GH")).unwrap();
+        let path = log_path(d.path());
+        let mut raw = fs::read_to_string(&path).unwrap();
+        raw.push_str("{not json\n");
+        fs::write(&path, raw).unwrap();
+        let err = record(d.path(), &inj("vercel", "env:EXAMPLE_VC"))
+            .unwrap_err()
+            .to_string();
+        for needle in [
+            "unreadable",
+            "fail closed",
+            "credential-injections.jsonl",
+            "enabled = false",
+        ] {
+            assert!(err.contains(needle), "missing {needle:?}: {err}");
+        }
+    }
 
     fn inj<'a>(provider: &'a str, cref: &'a str) -> Injection<'a> {
         Injection {
