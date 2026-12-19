@@ -7794,7 +7794,7 @@ fn prompt_confirm(question: &str, default_yes: bool) -> Result<bool> {
 /// writes it, so an accidental `n` is a re-run away, not a dead end.
 fn binding_add_declined(alias: &str, stage: &str) -> String {
     format!(
-        "binding '{alias}' not written — declined at the {stage}; \
+        "aborted — binding '{alias}' not written: declined at the {stage}; \
          re-run `locus binding add {alias} …` to try again"
     )
 }
