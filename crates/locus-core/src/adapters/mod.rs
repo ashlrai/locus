@@ -906,7 +906,10 @@ fn dispatch_tool(
     }
 
     Err(LocusError::msg(format!(
-        "no adapter for provider {} (tool {tool_name})",
+        "no adapter for provider '{}' (tool {tool_name}): Locus serves built-in tools only for \
+         providers with a registered adapter — this binding's provider either needs a \
+         community adapter (`locus adapter search` / `locus adapter install <id>`) or the tool \
+         name is wrong; `locus adapter list` shows the providers Locus ships",
         p.provider
     )))
 }
@@ -1101,6 +1104,26 @@ mod tests {
         assert!(err.contains("'nope.list'"), "{err}");
         assert!(err.contains("`locus whoami`"), "{err}");
         assert!(err.contains("`locus enter <alias>`"), "{err}");
+    }
+
+    #[test]
+    fn unadaptered_provider_names_the_community_adapter_route() {
+        let mut b = acme();
+        b.providers[0].provider = "mystery-vendor".into();
+        let err = dispatch_tool(
+            &b,
+            "mystery-vendor.ping",
+            &json!({}),
+            evaluate(&b.policy, "mystery-vendor.ping"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("no adapter for provider 'mystery-vendor'"),
+            "{err}"
+        );
+        assert!(err.contains("`locus adapter search`"), "{err}");
+        assert!(err.contains("`locus adapter list`"), "{err}");
     }
 
     use super::*;
