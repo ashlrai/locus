@@ -79,3 +79,45 @@ locus() {
   assert.deepEqual(readdirSync(scratch), ['locus-hub-smoke.unrelated']);
   assert.equal(readFileSync(join(scratch, 'locus-hub-smoke.unrelated'), 'utf8'), 'keep');
 });
+
+test('smoke cleanup preserves unrelated files even when their names match allocation patterns', (t) => {
+  const root = mkdtempSync('/tmp/lhs-sentinel-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'shared scratch');
+  const home = join(root, 'home');
+  const hook = join(root, 'hook.sh');
+  mkdirSync(scratch);
+  mkdirSync(home);
+  const sentinels = ['keep', 'locus-hub-proj.A1b2C3', 'locus-hub-smoke-err.A1b2C3', 'locus-hub-smoke.A1b2C3'];
+  for (const name of sentinels) {
+    writeFileSync(join(scratch, name), `sentinel for ${name}\n`);
+  }
+
+  // Stub only external CLI calls. The script uses real mktemp and rm.
+  writeFileSync(hook, `cargo() { return 0; }
+jq() { cat >/dev/null; printf '%s\\n' grant; }
+locus() {
+  if [[ "$*" == 'status --oneline' ]]; then
+    [[ -d "$LOCUS_HOME" && -f .mcp.json && -f "$SMOKE_ERR" ]] || return 90
+    printf '%s\\n' personal:tenant
+  else
+    printf '%s\\n' '{}'
+  fi
+}
+`);
+  const result = spawnSync('/bin/bash', [script], {
+    env: { PATH: '/usr/bin:/bin', HOME: home, BASH_ENV: hook, TMPDIR: scratch },
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^== hub-smoke OK ==$/m);
+  assert.doesNotMatch(result.stdout, /^skip\s/m);
+  assert.deepEqual(readdirSync(scratch).sort(), sentinels.sort(), 'only unrelated files should remain');
+  for (const name of sentinels) {
+    assert.equal(readFileSync(join(scratch, name), 'utf8'), `sentinel for ${name}\n`);
+  }
+});
