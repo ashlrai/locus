@@ -354,9 +354,14 @@ impl McpStdioBackend {
             Some(a) if !a.is_empty() => WorkerKey::namespaced(session_id, a, provider),
             _ => WorkerKey::new(session_id, provider),
         });
-        let client = clients
-            .get(&ck)
-            .ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
+        let client = clients.get(&ck).ok_or_else(|| {
+            LocusError::msg(format!(
+                "no live upstream worker for provider '{provider}': it exited or was never \
+                 started — retry the call (Locus relaunches workers on demand); if it keeps \
+                 failing, run the provider's `[upstream]` command from `locus binding show \
+                 <alias>` by hand, or check `locus doctor`"
+            ))
+        })?;
         let known = self
             .known_secrets
             .lock()

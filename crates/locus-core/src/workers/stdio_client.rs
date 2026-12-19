@@ -267,10 +267,13 @@ impl McpStdioClient {
             if let Some(err) = msg.get("error") {
                 return Err(LocusError::msg(format!("upstream mcp error: {err}")));
             }
-            return msg
-                .get("result")
-                .cloned()
-                .ok_or_else(|| LocusError::msg("upstream MCP reply is missing its result"));
+            return msg.get("result").cloned().ok_or_else(|| {
+                LocusError::msg(
+                    "the upstream MCP server replied without a `result` field (protocol \
+                     violation) — run the provider's `[upstream]` command from `locus binding \
+                     show <alias>` by hand to debug it",
+                )
+            });
         }
     }
 
@@ -376,7 +379,11 @@ impl McpStdioClient {
         if !result.get("content").is_some_and(Value::is_array)
             || result.get("isError").is_some_and(|flag| !flag.is_boolean())
         {
-            return Err(LocusError::msg("malformed upstream MCP tool result"));
+            return Err(LocusError::msg(
+                "the upstream MCP server returned a malformed tool result (missing `content` \
+                 array or a non-boolean `isError`) — run the provider's `[upstream]` command \
+                 from `locus binding show <alias>` by hand to debug it",
+            ));
         }
         Ok(result)
     }
@@ -660,6 +667,34 @@ while True:
             .to_string();
         assert!(err.contains("upstream mcp error"), "{err}");
         assert!(err.contains("nope"), "{err}");
+    }
+
+    #[test]
+    fn reply_without_a_result_field_says_how_to_debug_the_server() {
+        let (_g, client) =
+            canned_server("{\"jsonrpc\":\"2.0\",\"id\":1,\"params\":{\"stray\":true}}\n");
+        let err = client
+            .request("ping", json!({}), Some(super::HANDSHAKE_TIMEOUT))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("without a `result` field"), "{err}");
+        assert!(err.contains("`locus binding show <alias>`"), "{err}");
+    }
+
+    #[test]
+    fn malformed_tool_result_says_how_to_debug_the_server() {
+        // initialize + tools/list succeed; the tools/call result lacks `content`.
+        let (_g, client) = canned_server(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\
+             {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n\
+             {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"isError\":false}}\n",
+        );
+        let err = client
+            .call_tool("echo", &json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("malformed tool result"), "{err}");
+        assert!(err.contains("`locus binding show <alias>`"), "{err}");
     }
 
     #[test]

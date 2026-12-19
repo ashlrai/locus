@@ -156,7 +156,13 @@ pub fn load_trust_keys_file(path: &Path) -> Result<Vec<RegistryTrustKey>> {
             path.display()
         ))
     })?;
-    let doc = parse_trust_keys_file(&body)?;
+    let doc = parse_trust_keys_file(&body).map_err(|e| {
+        LocusError::msg(format!(
+            "adapter trust keys {p} cannot be loaded ({e}) — fix the file or move it aside \
+             (`mv {p} {p}.bad`), then re-add keys with `locus adapter trust add`",
+            p = path.display()
+        ))
+    })?;
     trust_file_to_keys(&doc)
 }
 
@@ -624,6 +630,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keys = load_trust_keys_file(&adapter_trust_keys_path(dir.path())).unwrap();
         assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn malformed_trust_file_names_the_file_and_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = adapter_trust_keys_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "not toml {{{").unwrap();
+        let err = load_trust_keys_file(&path).unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("cannot be loaded"), "{err}");
+        assert!(err.contains("`locus adapter trust add`"), "{err}");
+        assert!(err.contains(".bad`"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_trust_file_names_the_file_and_the_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = adapter_trust_keys_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "version = 1\nkeys = []\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = load_trust_keys_file(&path).unwrap_err().to_string();
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("cannot read"), "{err}");
+        assert!(err.contains("`locus adapter trust list`"), "{err}");
     }
 
     #[test]

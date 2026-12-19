@@ -300,9 +300,10 @@ fn stdio_list_upstream_tools_refuses_when_no_client_held() {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("no live mcp client for provider"),
+            err.contains("no live upstream worker for provider"),
             "{args:?}: {err}"
         );
+        assert!(err.contains("`locus doctor`"), "{args:?}: {err}");
     }
 }
 

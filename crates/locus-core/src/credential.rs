@@ -446,7 +446,8 @@ fn run_capture_stdout_with_deadline(
 ) -> Result<(std::process::ExitStatus, Vec<u8>)> {
     let Some(slot) = ReaderSlot::try_acquire() else {
         return Err(LocusError::msg(format!(
-            "cannot run {label}: helper thread budget exhausted (wedged children?)"
+            "cannot run {label}: helper thread budget exhausted (wedged children?) — \
+             retry the command; if it persists, restart the `locus` process"
         )));
     };
     #[cfg(unix)]
@@ -467,7 +468,7 @@ fn run_capture_stdout_with_deadline(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| LocusError::msg(format!("cannot run {label}")))?;
+        .map_err(|e| LocusError::msg(format!("cannot run {label}: {e}")))?;
     let stdout_pipe = child.stdout.take();
     let reader = match std::thread::Builder::new()
         .name(format!("locus-cred-reader ({label})"))
@@ -481,9 +482,11 @@ fn run_capture_stdout_with_deadline(
             buf
         }) {
         Ok(handle) => handle,
-        Err(_) => {
+        Err(e) => {
             kill_child_tree(&mut child);
-            return Err(LocusError::msg(format!("cannot run {label}")));
+            return Err(LocusError::msg(format!(
+                "cannot run {label}: {e} — retry the command"
+            )));
         }
     };
 
@@ -502,10 +505,10 @@ fn run_capture_stdout_with_deadline(
                 )));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(_) => {
+            Err(e) => {
                 kill_child_tree(&mut child);
                 reap_reader_bounded(reader);
-                return Err(LocusError::msg(format!("cannot run {label}")));
+                return Err(LocusError::msg(format!("cannot run {label}: {e}")));
             }
         }
     }
@@ -880,6 +883,22 @@ mod tests {
             run_capture_stdout_with_deadline(cmd, Duration::from_secs(5), "phantom list").unwrap();
         assert!(status.success());
         assert_eq!(String::from_utf8_lossy(&out), "A\nB\n");
+    }
+
+    #[test]
+    fn deadline_runner_spawn_failure_keeps_the_os_reason() {
+        let err = run_capture_stdout_with_deadline(
+            Command::new("locus-definitely-not-a-real-binary"),
+            Duration::from_secs(5),
+            "phantom list",
+        )
+        .expect_err("missing binary must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("cannot run phantom list"), "{msg}");
+        assert!(
+            msg.contains("No such file") || msg.contains("not found") || msg.contains("os error"),
+            "spawn error must keep the OS reason, not just the label: {msg}"
+        );
     }
 
     /// Run `f` with a fake `phantom` executable (with the given script body)
