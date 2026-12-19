@@ -185,7 +185,7 @@ locus agent report --json    # hub contract: ready / pin / mcp_registered / doct
 ```bash
 eval "$(locus hook zsh)" # new shell: load the capability first
 cd ~/work/globex-project
-locus enter            # resolves the workspace default (globex); or: locus enter ashlr
+locus enter            # resolves the workspace default (globex)
 locus whoami           # confirm tenant + providers + frozen scopes before any work
 # ... agents work through locus-mcp ...
 locus leave            # clear identity when done
@@ -195,7 +195,9 @@ Switch tenants with `locus switch <other-alias>`, then restart the supervised
 MCP server or client: its executor grant is bound to the original pin.
 `locus status --oneline` gives a prompt-friendly
 `alias:tenant` marker, and `locus run -b personal -- <cmd>` runs one command
-under a temporary pin without touching the global one.
+under a temporary pin without touching the global one. Both refuse an alias
+the directory's `.locus.toml` does not allow: step 2 locked this tree to
+`globex`, so `cd` to the other tenant's project first.
 
 What the agent sees vs. cannot do:
 

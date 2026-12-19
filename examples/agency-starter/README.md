@@ -47,7 +47,7 @@ For GitHub live tools on a pin, prefer `upstream = { recipe = "github-mcp", reso
 
 ## Install bindings
 
-Control commands (`init`, `enter`, `pin`, `switch`, `leave`, `workspace`, …) need `LOCUS_CONTROL_CAPABILITY` in the shell. `locus init` mints and persists one, but only the shell hook exports it, so run the hook line in this shell and in every new one.
+Control commands (`enter`, `pin`, `switch`, `leave`, `workspace`, …) need `LOCUS_CONTROL_CAPABILITY` in the shell. `locus init` mints and persists one, but only the shell hook exports it, so run the hook line in this shell and in every new one.
 
 ```bash
 export LOCUS_HOME="${LOCUS_HOME:-$HOME/.locus}"   # or a scratch home for practice

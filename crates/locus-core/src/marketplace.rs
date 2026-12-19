@@ -21,7 +21,6 @@ use crate::adapter_registry::{
 use crate::binding::UpstreamSpec;
 use crate::error::{LocusError, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -181,7 +180,7 @@ pub fn verify_community_manifest_with_keys(
 }
 
 pub fn community_manifest_digest(manifest: &CommunityAdapterManifest) -> String {
-    hex::encode(Sha256::digest(manifest.signing_material().as_bytes()))
+    crate::seal::sha256_hex(manifest.signing_material())
 }
 
 /// A registered index source.

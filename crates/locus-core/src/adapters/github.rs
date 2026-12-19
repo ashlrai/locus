@@ -42,9 +42,10 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
                 let o2 = parts.next().unwrap_or(o);
                 let r2 = parts.next().unwrap_or("");
                 if r2.is_empty() {
-                    return Err(LocusError::msg(
-                        "github.check_repo: repo must be a name or owner/name",
-                    ));
+                    return Err(LocusError::msg(format!(
+                        "github.check_repo: repo `{r}` ends with `/` and names no repository — \
+                         pass `repo: \"<name>\"` with `org`, or `full_name: \"<owner>/<repo>\"`"
+                    )));
                 }
                 Ok((o2.into(), r2.into(), format!("{o2}/{r2}")))
             } else {
@@ -63,7 +64,8 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
             Ok((o.into(), name.into(), format!("{o}/{name}")))
         }
         _ => Err(LocusError::msg(
-            "github.check_repo: provide full_name, or org+repo (or owner+repo)",
+            "github.check_repo: no repository was named — pass `full_name: \"<owner>/<repo>\"`, \
+             or `org` (alias `owner`) together with `repo`",
         )),
     }
 }
@@ -319,6 +321,28 @@ mod tests {
                 .to_string();
             assert!(err.contains("full_name"), "input {input:?} → {err}");
         }
+    }
+
+    #[test]
+    fn parse_repo_ref_missing_or_dangling_repo_names_the_arguments() {
+        for args in [
+            json!({}),
+            json!({ "org": "acme-corp" }),
+            json!({ "repo": "web" }),
+        ] {
+            let err = parse_repo_ref(&args).unwrap_err().to_string();
+            assert!(
+                err.starts_with("github.check_repo: no repository was named"),
+                "{args} → {err}"
+            );
+            assert!(err.contains("`full_name: \"<owner>/<repo>\"`"), "{err}");
+            assert!(err.contains("`org`") && err.contains("`repo`"), "{err}");
+        }
+        let err = parse_repo_ref(&json!({ "org": "acme-corp", "repo": "acme-corp/" }))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("repo `acme-corp/` ends with `/`"), "{err}");
+        assert!(err.contains("`full_name: \"<owner>/<repo>\"`"), "{err}");
     }
 
     #[test]

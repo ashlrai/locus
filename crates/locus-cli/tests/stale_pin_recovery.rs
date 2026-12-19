@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::stderr;
+use common::{bash_command, stderr};
 
 const RECOVERY_TAIL: &str =
     "# If enter refuses an invalid or unreadable pin, run: locus leave --force && locus enter";
@@ -938,35 +938,4 @@ fn dead_pin_without_persisted_capability_is_refused() {
     let out = locus_fail_closed(home.path(), cwd.path(), &cap, &["enter", "acme"]);
     assert_refused_untouched(&out, home.path(), &before, "no persisted capability");
     assert!(stderr(&out).contains("--no-verifier"), "{}", stderr(&out));
-}
-
-/// `bash` for script-driven tests. On Windows a bare `bash` can resolve to the
-/// WSL launcher in System32 before Git for Windows' Bash, so prefer Git's.
-fn bash_command() -> Command {
-    #[cfg(windows)]
-    {
-        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-        for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-            if let Some(root) = std::env::var_os(key) {
-                candidates.push(std::path::Path::new(&root).join("Git/bin/bash.exe"));
-            }
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            candidates.push(std::path::Path::new(&local).join("Programs/Git/bin/bash.exe"));
-        }
-        if let Some(paths) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                if dir.join("git.exe").is_file() {
-                    if let Some(root) = dir.parent() {
-                        candidates.push(root.join("bin/bash.exe"));
-                        candidates.push(root.join("usr/bin/bash.exe"));
-                    }
-                }
-            }
-        }
-        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-            return Command::new(found);
-        }
-    }
-    Command::new("bash")
 }

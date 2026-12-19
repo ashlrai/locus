@@ -27,7 +27,7 @@ One laptop, many clients: **never** one mega-MCP with all accounts. One pin, one
 
 ## Install the kit
 
-Prerequisite — operator control capability: control commands (`init`, `enter`,
+Prerequisite — operator control capability: control commands (`enter`,
 `pin`, `switch`, `leave`, `workspace`, `setup`, `agent setup --apply`,
 `mcp mint`) require `LOCUS_CONTROL_CAPABILITY` in the shell. `locus init` /
 `locus quickstart` mint and persist one (0600 at `~/.locus/control_capability`,
@@ -152,8 +152,8 @@ Reports (`locus.doctor.v1` JSON, plus the shared `ashlr.doctor` wrapper describe
 | Verdict | When |
 |---------|------|
 | SAFE | No WARN or UNSAFE findings (info notes are allowed) |
-| WARN | Unresolved phm, missing phantom, missing approvals dir, pending or dual-control-waiting approvals, require_pin unmet, pin outside the workspace allowlist, recent freeze/deny or near-miss, bad autopin, expired / expiring / wedged pin, authority anchor unavailable, no bindings |
-| UNSAFE | Invalid pin seal, binding / tenant / provider drift, frozen session, unreadable binding file, invalid workspace policy, corrupt/unwritable approvals, approved-looking records without authenticated authority, incomplete credential migration, missing seal key |
+| WARN | Unresolved phm, missing phantom, missing approvals dir, pending or dual-control-waiting approvals, require_pin unmet, pin outside the workspace allowlist, recent freeze/deny or near-miss, bad autopin, pin in its final 5 minutes, pin authority unverified because no control capability is exported, no bindings |
+| UNSAFE | Invalid or unverifiable pin (bad seal, expired pin, dead authority broker), binding / tenant / provider drift, frozen session, unreadable binding file, invalid workspace policy, corrupt/unwritable approvals, approved-looking records without authenticated authority, incomplete credential migration, missing seal key |
 
 ## Events
 

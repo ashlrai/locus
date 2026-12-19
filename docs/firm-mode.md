@@ -257,7 +257,7 @@ CLI:
 
 ```bash
 locus approve list              # or: locus approve pending
-locus approve status <id>       # grants n/required + dual-control progress
+locus approve status <id>       # authoritative 0/required + advisory label count
 locus approve grant <id> --as alice
 locus approve grant <id> --as alice --touchid   # macOS confirm dialog; cancel aborts
 locus approve grant <id> --as bob
@@ -293,7 +293,7 @@ Recommended firm defaults:
 | Human CLI | Yes (`locus pin` / `leave`) |
 | Agent MCP | **No** — `locus_request_pin` only |
 | Workspace | Constrains which aliases may be pinned |
-| `--force` | Escape hatch; treat as audited exception |
+| `--force` | Escape hatch; the `session.pin` audit event records `workspace_override: true` |
 
 If an agent “needs” another tenant: human re-pins. Prompt injection cannot jump catalogs if pin stays human-gated.
 

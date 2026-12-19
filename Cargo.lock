@@ -1044,7 +1044,6 @@ dependencies = [
  "clap",
  "clap_complete",
  "colored",
- "dirs",
  "jsonschema",
  "libc",
  "locus-core",
