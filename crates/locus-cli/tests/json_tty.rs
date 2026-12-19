@@ -9,6 +9,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 fn run(home: &Path, args: &[&str], code: i32) -> Value {
     let (mut master, mut slave) = (-1, -1);
     // Successful openpty transfers both descriptors to the owning Files below.
@@ -142,7 +145,7 @@ fn json_commands_never_prompt_on_a_tty() {
 #[test]
 fn json_touchid_is_refused_before_confirmation_or_mutation() {
     let home = tempfile::tempdir().unwrap();
-    let store = locus_core::Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     // Construct the fixture directly so notification opt-ins cannot launch a UI.
     let record = locus_core::ApprovalRecord {
         id: "appr_aabbccddeeff001122334455".into(),

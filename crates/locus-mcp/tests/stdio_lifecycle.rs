@@ -2,7 +2,7 @@
 //! non-object messages) and honest messages when the plain client entry
 //! (`locus-mcp` with no executor capability) cannot observe a live pin.
 
-use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
+use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -100,8 +100,7 @@ impl Drop for Client {
 }
 
 fn pinned_home() -> tempfile::TempDir {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     store
         .save_binding(&Binding::from_body(BindingBody {
             id: "bnd_acme".into(),

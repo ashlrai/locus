@@ -9,10 +9,11 @@ use chrono::Duration;
 use locus_core::config::{GatewayConfig, LocusConfig};
 use locus_core::seal::SealKey;
 use locus_core::session::{PinSource, Session};
-use locus_core::{
-    build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope, Store,
-};
+use locus_core::{build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope};
 use tempfile::tempdir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 const VALUE: &str = "gateway-test-credential-value-456";
 const PARENT_URL: &str = "https://parent-shell.example.com/v1";
@@ -68,7 +69,7 @@ fn gateway_base_url_end_to_end() {
     std::env::set_var("LOCUS_GATEWAY_TEST_TOKEN", VALUE);
     std::env::set_var("OPENAI_BASE_URL", PARENT_URL);
     std::env::set_var("ANTHROPIC_BASE_URL", PARENT_URL);
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     let b = binding();
     let s = session(&b);
 

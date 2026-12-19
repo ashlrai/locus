@@ -268,7 +268,7 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
     let path = s.active_session_path();
     let mut plan = dry_run::Plan::new("locus renew");
     // Mirror the real command's local refusals (no broker, no capability).
-    if std::env::var("LOCUS_SESSION_ID").is_ok_and(|v| !v.trim().is_empty()) {
+    if locus_core::explicit_session_selected() {
         bail!("locus renew only renews the shell pin (active.json), but LOCUS_SESSION_ID points at a delegated session; run `unset LOCUS_SESSION_ID` and retry `locus renew`");
     }
     match s.active_pin_session() {

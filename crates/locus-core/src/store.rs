@@ -630,10 +630,7 @@ impl Store {
         &self,
         operation: &str,
     ) -> Result<Option<(String, String)>> {
-        let explicit_session = std::env::var("LOCUS_SESSION_ID")
-            .map(|id| !id.trim().is_empty())
-            .unwrap_or(false);
-        if explicit_session {
+        if explicit_session_selected() {
             return self.require_local_control(operation).map(|()| None);
         }
         let Some(resolved) = self.resolve_active_session()? else {
@@ -2198,11 +2195,8 @@ impl Store {
         #[cfg(test)]
         let _env_guard = tests::SessionEnvLock::acquire();
 
-        if let Ok(id) = std::env::var("LOCUS_SESSION_ID") {
-            let id = id.trim();
-            if !id.is_empty() {
-                return self.load_session_by_id_resolved(id);
-            }
+        if let Some(id) = env_selected_session_id() {
+            return self.load_session_by_id_resolved(&id);
         }
         let path = self.active_session_path();
         if !path.exists() {
@@ -4257,10 +4251,19 @@ pub fn renew_bounds(
     Ok((new_expiry, lifetime_ends_at, capped_by))
 }
 
-fn explicit_session_selected() -> bool {
+/// `LOCUS_SESSION_ID` when it selects a session: trimmed and non-empty.
+/// `None` for unset or blank values, matching [`Store::resolve_active_session`].
+pub fn env_selected_session_id() -> Option<String> {
     std::env::var("LOCUS_SESSION_ID")
-        .map(|id| !id.trim().is_empty())
-        .unwrap_or(false)
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether `LOCUS_SESSION_ID` explicitly selects a session (CI mint /
+/// delegated child), which replaces `active.json` in session resolution.
+pub fn explicit_session_selected() -> bool {
+    env_selected_session_id().is_some()
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

@@ -52,7 +52,7 @@ fn observe(store: &Store) -> State {
                 State::Unhealthy
             }
         }
-        Err(locus_core::LocusError::NotPinned) if super::exact_session_selected() => {
+        Err(locus_core::LocusError::NotPinned) if locus_core::explicit_session_selected() => {
             State::Unhealthy
         }
         Err(locus_core::LocusError::NotPinned) => State::Unpinned,

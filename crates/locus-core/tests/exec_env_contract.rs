@@ -19,41 +19,11 @@ use locus_core::{
     is_executable_file, is_runtime_env_key, Binding, BindingBody, PinSource, Policy,
     ProviderBinding, Scope, SealKey, Session,
 };
-use std::ffi::OsStr;
-use std::sync::Mutex;
 use tempfile::tempdir;
 
-/// Serializes tests that mutate process env (libtest runs them on parallel
-/// threads of one binary).
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-/// Restore mutated env vars (including prior values) when the guard drops.
-struct EnvReset(Vec<(String, Option<std::ffi::OsString>)>);
-
-impl EnvReset {
-    fn set(key: &str, value: impl AsRef<OsStr>) -> Self {
-        Self(vec![]).and_set(key, value)
-    }
-
-    fn and_set(mut self, key: &str, value: impl AsRef<OsStr>) -> Self {
-        if !self.0.iter().any(|(k, _)| k == key) {
-            self.0.push((key.to_string(), std::env::var_os(key)));
-        }
-        std::env::set_var(key, value);
-        self
-    }
-}
-
-impl Drop for EnvReset {
-    fn drop(&mut self) {
-        for (key, old) in self.0.drain(..) {
-            match old {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::EnvGuard;
 
 fn binding(provider: &str, credential_ref: &str, scope: Scope) -> Binding {
     Binding::from_body(BindingBody {
@@ -192,7 +162,7 @@ fn path_lookup_first_regular_file_wins_and_dirs_are_not_files() {
 #[test]
 fn find_on_path_detects_but_only_executable_variant_skips_non_executables() {
     use locus_core::{find_executable_on_path, find_on_path};
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut env = EnvGuard::acquire();
     let one = tempdir().unwrap();
     let two = tempdir().unwrap();
 
@@ -206,8 +176,7 @@ fn find_on_path_detects_but_only_executable_variant_skips_non_executables() {
     std::fs::set_permissions(&real, perms).unwrap();
 
     let paths = std::env::join_paths([one.path(), two.path()]).unwrap();
-    let old_path = std::env::var_os("PATH");
-    std::env::set_var("PATH", &paths);
+    env.set("PATH", &paths);
     // Detection (`is the name installed`) reports the first regular file —
     // even when a non-executable shadows a later real binary.
     assert_eq!(find_on_path("mycmd").as_deref(), Some(shadow.as_path()));
@@ -218,17 +187,13 @@ fn find_on_path_detects_but_only_executable_variant_skips_non_executables() {
     );
     assert!(find_on_path("definitely-missing-cmd").is_none());
     assert!(find_executable_on_path("definitely-missing-cmd").is_none());
-    match old_path {
-        Some(v) => std::env::set_var("PATH", v),
-        None => std::env::remove_var("PATH"),
-    }
 }
 
 #[test]
 fn isolated_env_scrubs_ambient_identity_and_scopes_only_pinned_providers() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", home.path())
+    let _env = EnvGuard::acquire()
+        .and_set("LOCUS_HOME", home.path())
         .and_set("AWS_PROFILE", "personal-prod")
         .and_set("GH_TOKEN", "ghp_ambient_parent_token")
         .and_set("HTTP_PROXY", "http://ambient-proxy:3128")
@@ -329,9 +294,9 @@ fn isolated_env_scrubs_ambient_identity_and_scopes_only_pinned_providers() {
 
 #[test]
 fn resolved_env_secrets_inject_under_provider_keys_never_source_names() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", home.path())
+    let _env = EnvGuard::acquire()
+        .and_set("LOCUS_HOME", home.path())
         .and_set("LOCUS_TEST_ISOLATION_SRC", "sb_secret_resolved_value");
 
     let b = binding("supabase", "env:LOCUS_TEST_ISOLATION_SRC", Scope::default());
@@ -368,9 +333,9 @@ fn resolved_env_secrets_inject_under_provider_keys_never_source_names() {
 
 #[test]
 fn routed_cli_env_carries_only_the_selected_provider() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", home.path())
+    let _env = EnvGuard::acquire()
+        .and_set("LOCUS_HOME", home.path())
         .and_set("LOCUS_TEST_ROUTE_SUPA_SRC", "supa_value")
         .and_set("LOCUS_TEST_ROUTE_GH_SRC", "gh_value");
 
@@ -428,9 +393,9 @@ fn routed_cli_env_carries_only_the_selected_provider() {
 
 #[test]
 fn ci_env_map_never_inherits_parent_env_and_gates_secrets_on_exact_flag() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempdir().unwrap();
-    let _env = EnvReset::set("LOCUS_HOME", home.path())
+    let _env = EnvGuard::acquire()
+        .and_set("LOCUS_HOME", home.path())
         .and_set("LOCUS_TEST_CI_AMBIENT", "must-not-export")
         .and_set("LOCUS_TEST_CI_SRC", "resolved-secret")
         .and_set("LOCUS_CI_ALLOW_SECRETS", "1");

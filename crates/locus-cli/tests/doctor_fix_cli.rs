@@ -4,7 +4,7 @@
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
 
-use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
+use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -65,7 +65,7 @@ fn setup(workspace: &str) -> Env {
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
     let cap = common::read_cap(home.path()).trim().to_string();
     // Written directly: an in-process store write would need its own broker.
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     fs::write(
         store.bindings_dir().join("vault.toml"),
         binding("vault", &format!("phm:{LOCATOR}"))

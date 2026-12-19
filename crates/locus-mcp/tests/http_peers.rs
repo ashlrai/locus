@@ -200,7 +200,7 @@ fn world_with_policy(pid_b: u32, policy: Policy) -> World {
     let _ = control_cap();
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     for alias in ["peers", "other"] {
         store
             .save_binding(&Binding::from_body(BindingBody {

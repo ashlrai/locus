@@ -7,11 +7,12 @@ use locus_core::config::{CredentialAuditConfig, LocusConfig};
 use locus_core::credential_audit::{log_path, verify, InjectionRecord};
 use locus_core::seal::SealKey;
 use locus_core::session::{PinSource, Session};
-use locus_core::{
-    build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope, Store,
-};
+use locus_core::{build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope};
 use std::fs;
 use tempfile::tempdir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 const VALUE: &str = "audit-test-credential-value-123";
 
@@ -55,7 +56,7 @@ fn credential_injection_audit_end_to_end() {
     let home = tempdir().unwrap();
     std::env::set_var("LOCUS_HOME", home.path());
     std::env::set_var("LOCUS_CRED_AUDIT_TEST_TOKEN", VALUE);
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     let b = binding();
     let s = session(&b);
 

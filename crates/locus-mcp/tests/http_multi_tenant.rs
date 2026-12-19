@@ -208,7 +208,7 @@ fn mt_world(server_token: &str) -> MtWorld {
     let dir = tempdir().unwrap();
     let home = dir.path().join("locus-home");
     std::fs::create_dir_all(&home).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     seed_bindings(&store);
     let (_sa, grant_a, token_a) = store
         .create_mcp_grant("acme", dir.path(), None, Some("job-a".into()), false)

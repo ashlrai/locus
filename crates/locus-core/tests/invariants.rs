@@ -10,52 +10,22 @@ use locus_core::{
     args_digest, build_isolated_env, call_tool, control_tools, decrypt_graph, encrypt_graph,
     notifications_enabled, required_grant_count, ApprovalStatus, Binding, BindingBody,
     GraphEnvelope, GraphMeta, LocusConfig, LocusError, NotifyConfig, PinSource, Policy,
-    ProviderBinding, Scope, SealKey, Session, Store, GRAPH_MAGIC,
+    ProviderBinding, Scope, SealKey, Session, GRAPH_MAGIC,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::sync::{Mutex, MutexGuard};
 use tempfile::tempdir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::EnvGuard;
 
 // ── Env isolation for notify / LOCUS_SESSION_ID ─────────────────────────────
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard {
-    _g: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
-}
-
-impl EnvGuard {
-    fn set(&mut self, key: &'static str, value: impl AsRef<std::ffi::OsStr>) {
-        self.saved.push((key, std::env::var_os(key)));
-        std::env::set_var(key, value);
-    }
-
-    fn remove(&mut self, key: &'static str) {
-        self.saved.push((key, std::env::var_os(key)));
-        std::env::remove_var(key);
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (key, value) in self.saved.drain(..).rev() {
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
-
 fn lock_env() -> EnvGuard {
-    EnvGuard {
-        _g: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
-        saved: Vec::new(),
-    }
+    EnvGuard::acquire()
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -188,8 +158,7 @@ fn prop_control_tools_always_locus_prefix() {
 
 #[test]
 fn inv_pin_switch_no_prior_credential_refs() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let acme = multi_binding("acme", "acme-corp", "acme");
     let personal = multi_binding("personal", "personal", "personal");
     store.save_binding(&acme).unwrap();
@@ -259,8 +228,7 @@ fn prop_pin_exclusive_refs_for_random_aliases() {
         let b = safe_alias(&b_raw);
         prop_assume!(a != b);
 
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let (dir, store) = common::store_home();
         let ba = multi_binding(&a, &format!("{a}-tenant"), &a);
         let bb = multi_binding(&b, &format!("{b}-tenant"), &b);
         store.save_binding(&ba).unwrap();
@@ -397,8 +365,7 @@ fn inv_agent_cannot_pin() {
     assert!(!parsed.to_toml().unwrap().contains("agent_can_pin"));
 
     // request_pin does not mutate pin state (audit-only path via store.pin absence)
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     store
         .save_binding(&multi_binding("acme", "acme-corp", "acme"))
         .unwrap();
@@ -416,8 +383,7 @@ fn inv_agent_cannot_pin() {
 
 #[test]
 fn inv_seal_tamper_require_active_fails() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     store
         .save_binding(&multi_binding("acme", "acme-corp", "acme"))
         .unwrap();
@@ -746,8 +712,7 @@ fn inv_dual_control_requires_two_principals() {
     assert_eq!(required_grant_count(false), 1);
     assert_eq!(required_grant_count(true), 2);
 
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let mut b = multi_binding("acme", "acme-corp", "acme");
     // dual_control already set on *.delete* in multi_binding
     b.policy.dual_control = vec!["*.delete*".into()];
@@ -804,8 +769,7 @@ fn inv_ci_mint_does_not_overwrite_active_json() {
     let mut env = lock_env();
     env.remove("LOCUS_SESSION_ID");
 
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     store
         .save_binding(&multi_binding("acme", "acme-corp", "acme"))
         .unwrap();
@@ -855,8 +819,7 @@ fn inv_ci_mint_does_not_overwrite_active_json() {
 
 #[test]
 fn inv_require_active_fail_closed_when_unbound() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     store
         .save_binding(&multi_binding("acme", "acme-corp", "acme"))
         .unwrap();
