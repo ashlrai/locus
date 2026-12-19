@@ -280,10 +280,15 @@ impl CompositeWorkerManager {
         provider: &str,
     ) -> Result<Vec<UpstreamTool>> {
         let key = Self::worker_key(session, binding, provider);
-        let backend = self
-            .mcp
-            .get(&key)
-            .ok_or_else(|| LocusError::msg(format!("no mcp worker for provider '{provider}'")))?;
+        let backend = self.mcp.get(&key).ok_or_else(|| {
+            LocusError::msg(format!(
+                "no running upstream worker for provider '{provider}': the binding may not \
+                 declare an `[upstream]` table for it — check `locus binding show \
+                 {alias}`; if it does, retry the call (Locus relaunches workers on demand) or \
+                 run `locus doctor`",
+                alias = binding.alias
+            ))
+        })?;
         backend.list_upstream_tools_for(
             &session.session_id,
             if session.is_namespaced() {
@@ -408,13 +413,18 @@ impl CompositeWorkerManager {
     ) -> Result<WorkerToolResult> {
         let Some(provider) = provider_from_tool_name(tool) else {
             return Err(LocusError::msg(format!(
-                "cannot parse provider from tool `{tool}`"
+                "cannot parse provider from tool `{tool}`: tool names are `<provider>.<action>` \
+                 (e.g. `github.whoami`)"
             )));
         };
 
-        let pb = binding
-            .provider(provider)
-            .ok_or_else(|| LocusError::msg("upstream provider absent from binding"))?;
+        let pb = binding.provider(provider).ok_or_else(|| {
+            LocusError::msg(format!(
+                "tool `{tool}` names provider '{provider}', which binding '{alias}' does not \
+                 declare — `locus binding show {alias}` lists its providers",
+                alias = binding.alias
+            ))
+        })?;
         let scoped_args = pb.community_tool_args(&binding.policy, tool, args)?;
         let key = Self::worker_key(session, binding, provider);
         let slot = self
@@ -469,9 +479,14 @@ impl WorkerManager for CompositeWorkerManager {
                     )?)?
                     .is_empty())
             {
-                return Err(LocusError::msg(
-                    "community worker requires a supported available credential mapping",
-                ));
+                return Err(LocusError::msg(format!(
+                    "community worker for provider '{provider}' cannot launch: its \
+                     credential_ref must resolve to a set `env:VAR` — export the referenced \
+                     variable (inspect it with `locus binding show {alias}`; `locus doctor` \
+                     reports which are missing)",
+                    provider = pb.provider,
+                    alias = binding.alias
+                )));
             }
         }
         let key = Self::worker_key(session, binding, provider);
@@ -503,8 +518,9 @@ impl WorkerManager for CompositeWorkerManager {
 
         let pb = binding.provider(provider).ok_or_else(|| {
             LocusError::msg(format!(
-                "provider '{provider}' not present on binding `{}`",
-                binding.alias
+                "provider '{provider}' is not on binding '{}' — `locus binding show {}` lists \
+                 its providers; add one with `locus binding add {} --force`",
+                binding.alias, binding.alias, binding.alias
             ))
         })?;
 
@@ -803,6 +819,66 @@ for line in sys.stdin:
             .call_tool(&session, &binding, "supabase.scope", &serde_json::json!({}))
             .unwrap();
         assert!(r.ok);
+    }
+
+    #[test]
+    fn call_tool_names_the_binding_and_fix_when_the_provider_is_absent() {
+        let dir = tempdir().unwrap();
+        let worker_home = dir.path().join("worker");
+        std::fs::create_dir_all(&worker_home).unwrap();
+        let session = session_at(&worker_home.display().to_string());
+        let binding = binding_mixed(false);
+        let mut mgr = CompositeWorkerManager::new();
+        mgr.ensure_binding(&session, &binding).unwrap();
+
+        // Provider present in the tool name but not on the binding.
+        let err = mgr
+            .call_tool(&session, &binding, "unknown.tool", &serde_json::json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("provider 'unknown'"), "{err}");
+        assert!(err.contains("binding 'acme'"), "{err}");
+        assert!(err.contains("`locus binding show acme`"), "{err}");
+
+        // No provider prefix at all: say what a tool name looks like.
+        let err = mgr
+            .call_tool(&session, &binding, ".bad", &serde_json::json!({}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cannot parse provider"), "{err}");
+        assert!(err.contains("`<provider>.<action>`"), "{err}");
+
+        // ensure() names the providers list when the provider is absent.
+        let err = mgr
+            .ensure(&session, &binding, "unknown")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("provider 'unknown' is not on binding 'acme'"),
+            "{err}"
+        );
+        assert!(err.contains("`locus binding add acme --force`"), "{err}");
+    }
+
+    #[test]
+    fn list_upstream_tools_without_a_worker_names_the_fix() {
+        let dir = tempdir().unwrap();
+        let worker_home = dir.path().join("worker");
+        std::fs::create_dir_all(&worker_home).unwrap();
+        let session = session_at(&worker_home.display().to_string());
+        let binding = binding_mixed(false);
+        let mgr = CompositeWorkerManager::new();
+        // Nothing ensured yet: no upstream backend exists for github.
+        let err = mgr
+            .list_upstream_tools(&session, &binding, "github")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no running upstream worker for provider 'github'"),
+            "{err}"
+        );
+        assert!(err.contains("`locus binding show acme`"), "{err}");
+        assert!(err.contains("`locus doctor`"), "{err}");
     }
 
     #[test]

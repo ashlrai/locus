@@ -4550,6 +4550,17 @@ fn apply_target(cwd: &Path) -> Result<PathBuf> {
     }
 }
 
+/// `git rev-parse` ran but named no usable repo root.
+const GIT_TOPLEVEL_EMPTY_MSG: &str = "cannot locate the repo root: `git rev-parse \
+--show-toplevel` returned an empty path (detached or unusual worktree layout) — cd into a \
+normal worktree, or create .locus.toml by hand";
+
+/// The repo root `git` printed is not valid UTF-8 (non-unix).
+#[cfg_attr(unix, allow(dead_code))]
+const GIT_TOPLEVEL_NON_UTF8_MSG: &str = "cannot locate the repo root: `git rev-parse \
+--show-toplevel` returned a path that is not valid UTF-8 — cd into the repo under a UTF-8 \
+name, or create .locus.toml by hand";
+
 fn git_toplevel(cwd: &Path) -> Result<Option<PathBuf>> {
     let out = std::process::Command::new("git")
         .arg("-C")
@@ -4565,7 +4576,7 @@ fn git_toplevel(cwd: &Path) -> Result<Option<PathBuf>> {
     #[cfg(windows)]
     let path = path.strip_suffix(b"\r").unwrap_or(path);
     if path.is_empty() {
-        return Err(LocusError::msg("git returned an empty toplevel"));
+        return Err(LocusError::msg(GIT_TOPLEVEL_EMPTY_MSG));
     }
     #[cfg(unix)]
     let path = {
@@ -4574,8 +4585,7 @@ fn git_toplevel(cwd: &Path) -> Result<Option<PathBuf>> {
     };
     #[cfg(not(unix))]
     let path = PathBuf::from(
-        std::str::from_utf8(path)
-            .map_err(|_| LocusError::msg("git returned a non-UTF-8 toplevel"))?,
+        std::str::from_utf8(path).map_err(|_| LocusError::msg(GIT_TOPLEVEL_NON_UTF8_MSG))?,
     );
     Ok(Some(path))
 }
@@ -4827,6 +4837,18 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("`--tenant <name>`"), "{err}");
+    }
+
+    #[test]
+    fn git_toplevel_failures_say_how_to_write_the_policy_by_hand() {
+        for msg in [
+            super::GIT_TOPLEVEL_EMPTY_MSG,
+            super::GIT_TOPLEVEL_NON_UTF8_MSG,
+        ] {
+            assert!(msg.contains("cannot locate the repo root"), "{msg}");
+            assert!(msg.contains("`git rev-parse --show-toplevel`"), "{msg}");
+            assert!(msg.contains("create .locus.toml by hand"), "{msg}");
+        }
     }
 
     #[test]
