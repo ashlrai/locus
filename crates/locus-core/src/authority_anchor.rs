@@ -8,7 +8,6 @@
 use crate::error::{LocusError, Result};
 use crate::seal::random_hex;
 use fs2::FileExt;
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,8 +47,6 @@ const SUPERVISOR_POLL: Duration = Duration::from_millis(250);
 /// a blocking accept. The supervisor probe stays on [`SUPERVISOR_POLL`].
 const ACCEPT_IDLE_SLICE: Duration = Duration::from_millis(10);
 static EXECUTOR_ONLY_VALIDATION: AtomicBool = AtomicBool::new(false);
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutableIdentity {
@@ -1313,8 +1310,7 @@ fn serve_connection(
         LocusError::AuthorityAnchorUnavailable("invalid authenticated broker request".into())
     })?;
     if envelope.version != AUTHORITY_ENDPOINT_VERSION
-        || envelope.nonce.len() != 64
-        || !envelope.nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !crate::seal::is_hex_of_len(&envelope.nonce, 64)
     {
         return Err(LocusError::AuthorityAnchorUnavailable(
             "invalid authenticated broker request shape".into(),
@@ -1744,7 +1740,7 @@ fn lease_generation_is_current(
 }
 
 fn valid_subject_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+    crate::seal::is_hex_of_len(value, 64)
 }
 
 fn response_ok(state: &AnchorState, generation: Option<u64>) -> AnchorResponse {
@@ -1826,18 +1822,12 @@ fn request_mac(
     request: &AnchorRequest,
 ) -> Result<String> {
     let material = serde_json::to_vec(&(AUTHORITY_ENDPOINT_VERSION, nonce, credential, request))?;
-    Ok(mac_hex(key, &material))
+    Ok(crate::seal::hmac_sha256_hex(key, &material))
 }
 
 fn response_mac(key: &[u8; 32], nonce: &str, response: &AnchorResponse) -> Result<String> {
     let material = serde_json::to_vec(&(AUTHORITY_ENDPOINT_VERSION, nonce, response))?;
-    Ok(mac_hex(key, &material))
-}
-
-fn mac_hex(key: &[u8; 32], material: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts a 32-byte key");
-    mac.update(material);
-    hex::encode(mac.finalize().into_bytes())
+    Ok(crate::seal::hmac_sha256_hex(key, &material))
 }
 
 fn verify_request_mac(key: &[u8; 32], envelope: &AuthenticatedRequest) -> Result<()> {
@@ -2493,7 +2483,7 @@ pub(crate) fn anchor_loss_reason(home: &Path, epoch: &str) -> Option<String> {
 }
 
 fn hash_capability(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    crate::seal::sha256_hex(value)
 }
 
 fn random_u64() -> u64 {
@@ -3433,9 +3423,9 @@ mod platform {
     }
 
     pub fn endpoint_address(home: &Path, epoch: &str) -> String {
-        let digest = Sha256::digest(format!("{}:{epoch}", home.display()).as_bytes());
+        let digest = crate::seal::sha256_hex(format!("{}:{epoch}", home.display()));
         socket_parent()
-            .join(format!("{}.sock", &hex::encode(digest)[..32]))
+            .join(format!("{}.sock", &digest[..32]))
             .display()
             .to_string()
     }
@@ -4036,8 +4026,8 @@ mod platform {
     }
 
     pub fn endpoint_address(home: &Path, epoch: &str) -> String {
-        let digest = Sha256::digest(format!("{}:{epoch}", home.display()).as_bytes());
-        format!("{PIPE_PREFIX}{}", &hex::encode(digest)[..32])
+        let digest = crate::seal::sha256_hex(format!("{}:{epoch}", home.display()));
+        format!("{PIPE_PREFIX}{}", &digest[..32])
     }
 
     pub fn validate_address(_home: &Path, address: &str) -> Result<()> {

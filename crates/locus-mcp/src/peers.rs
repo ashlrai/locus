@@ -81,7 +81,7 @@ pub fn configure(path: &Path) -> Result<()> {
         let entry = index + 1;
         if engine.grant_id.is_empty()
             || engine.grant_id.len() > 128
-            || !engine.grant_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || !locus_core::seal::is_hex(&engine.grant_id)
         {
             bail!(
                 "invalid peer grant id in engine entry {entry}: grant_id must be 1–128 hex characters — \

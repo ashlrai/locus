@@ -825,6 +825,92 @@ fi
   });
 }
 
+test('sandbox probe failure exits nonzero and removes both temporary roots offline', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-sandbox-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'temporary parent with spaces');
+  const home = join(root, 'home');
+  const fixtureRoot = join(root, 'fixture');
+  const bin = join(fixtureRoot, 'target', 'debug');
+  const fixtureScript = join(fixtureRoot, 'scripts', 'dogfood.sh');
+  mkdirSync(scratch);
+  mkdirSync(home);
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(dirname(fixtureScript));
+  writeFileSync(join(scratch, 'keep'), 'preserve');
+  writeFileSync(fixtureScript, readFileSync(script));
+  writeFileSync(join(bin, 'cargo'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // A failed sandbox probe in step 1b must stop before jq parsing or MCP exec.
+  for (const command of ['jq', 'locus-mcp']) {
+    writeFileSync(join(bin, command), '#!/bin/sh\nexit 91\n', { mode: 0o755 });
+  }
+  writeFileSync(join(bin, 'locus'), `#!/bin/bash
+printf '%s%s\\n' "$1" "${'$'}{2:+ ${'$'}2}" >> "$CALLS_FILE"
+case "$1 ${'$'}{2:-}" in
+  'init ')
+    if [[ "$LOCUS_HOME" == "$TMPDIR"/locus-dogfood.* ]]; then
+      [[ -d "$LOCUS_HOME/project" && "$PWD" == "$LOCUS_HOME/project" ]] || exit 89
+      printf '%s\\n' "$LOCUS_HOME" > "$PROBE_FILE"
+      touch "$LOCUS_HOME/sentinel"
+    elif [[ "$LOCUS_HOME" == "$TMPDIR"/locus-sandbox-dogfood.*/home ]]; then
+      [[ "$PWD" == "${'$'}{LOCUS_HOME%/home}/project" ]] || exit 90
+      printf '%s\\n' "${'$'}{LOCUS_HOME%/home}" > "$SANDBOX_PROBE_FILE"
+      mkdir -p "$LOCUS_HOME"
+    else
+      exit 91
+    fi ;;
+  'binding add')
+    case "$3" in
+      dogfood)
+        mkdir -p "$LOCUS_HOME/bindings"
+        touch "$LOCUS_HOME/bindings/dogfood.toml" ;;
+      sandbox-probe)
+        [[ "$LOCUS_HOME" == "$TMPDIR"/locus-sandbox-dogfood.*/home ]] || exit 92
+        # Leave bindings/sandbox-probe.toml absent so the probe fails closed.
+        ;;
+      *) exit 93 ;;
+    esac ;;
+  '--version '|'quickstart ') ;;
+  *) exit 94 ;;
+esac
+`, { mode: 0o755 });
+  const probe = join(root, 'probe');
+  const sandboxProbe = join(root, 'sandbox-probe');
+  const calls = join(root, 'calls');
+  const result = spawnSync('bash', [fixtureScript], {
+    cwd: root,
+    env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: scratch,
+      PROBE_FILE: probe, SANDBOX_PROBE_FILE: sandboxProbe, CALLS_FILE: calls },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1, 'a failed sandbox probe must stop dogfood with a nonzero exit');
+  assert.match(result.stderr, /sandbox probe binding missing/);
+  assert.match(result.stderr, /upstream sandbox attestation failed/);
+  assert.doesNotMatch(result.stdout, /DOGFOOD READY/);
+  assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), [
+    'init',
+    'binding add',
+    '--version',
+    'quickstart',
+    'init',
+    'binding add',
+  ], 'dogfood must stop as soon as the sandbox probe fails');
+  const allocated = readFileSync(probe, 'utf8').trim();
+  assert.equal(dirname(allocated), scratch);
+  assert.match(basename(allocated), /^locus-dogfood\.[A-Za-z0-9]{6}$/);
+  const sandboxRoot = readFileSync(sandboxProbe, 'utf8').trim();
+  assert.equal(dirname(sandboxRoot), scratch);
+  assert.match(basename(sandboxRoot), /^locus-sandbox-dogfood\.[A-Za-z0-9]{6}$/);
+  assert.equal(existsSync(sandboxRoot), false, 'failed sandbox probe must remove its root');
+  assert.equal(existsSync(allocated), false, 'cleanup must remove the populated dogfood home');
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'preserve');
+});
+
 test('SIGTERM removes the isolated dogfood home under a custom TMPDIR', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-signal-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -967,37 +1053,9 @@ test('successful multi-tenant probe removes its temporary directory and stops it
   const trace = join(root, 'trace');
   const probe = join(root, 'probe');
   const server = join(root, 'server');
-  writeFileSync(server, String.raw`#!/usr/bin/env node
-const http = require('node:http');
-const fs = require('node:fs');
-if (process.argv[2] !== '--http' || process.argv[4] !== '--multi-tenant') process.exit(2);
-const [host, port] = process.argv[3].split(':');
-const server = http.createServer((req, res) => {
-  if (req.method === 'GET' && req.url === '/health') {
-    res.writeHead(200).end();
-    return;
-  }
-  let body = '';
-  req.on('data', (chunk) => { body += chunk; });
-  req.on('end', () => {
-    let init;
-    try { init = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
-    if (req.method !== 'POST' || req.url !== '/mcp' ||
-        req.headers.authorization !== 'Bearer ' + process.env.LOCUS_MCP_HTTP_TOKEN ||
-        req.headers['content-type'] !== 'application/json' ||
-        req.headers.accept !== 'application/json' || init.method !== 'initialize') {
-      res.writeHead(400).end();
-      return;
-    }
-    const token = req.headers['x-locus-tenant-token'];
-    const revoked = fs.existsSync(process.env.STATE_DIR + '/revoked');
-    if (token && token !== 'lmt_fixture') { res.writeHead(400).end(); return; }
-    const stage = !token ? 'tenantless' : revoked ? 'revoked' : 'granted';
-    fs.appendFileSync(process.env.TRACE_FILE, stage + '\n');
-    res.writeHead(stage === 'granted' ? 200 : 401).end('invalid_grant');
-  });
-});
-server.listen(Number(port), host, () => fs.writeFileSync(process.env.PID_FILE, String(process.pid)));
+  writeFileSync(server, `#!/usr/bin/env bash
+printf '%s\n' "$$" > "$PID_FILE"
+while :; do sleep 1; done
 `, { mode: 0o755 });
   const successHarness = String.raw`
 source "$1"
@@ -1022,6 +1080,46 @@ locus() {
     revoke) [[ "$3" == grant_fixture ]] || return 1; touch "$STATE_DIR/revoked" ;;
     *) return 1 ;;
   esac
+}
+curl() {
+  local output='' code_mode=0 url='' token=''
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -o) output="$2"; shift 2 ;;
+      -w) code_mode=1; shift 2 ;;
+      -H)
+        [[ "$2" == X-Locus-Tenant-Token:* ]] && token="\${2#X-Locus-Tenant-Token: }"
+        shift 2 ;;
+      --max-time|-X|-d) shift 2 ;;
+      -s|-S|-f|-fsS) shift ;;
+      http://*) url="$1"; shift ;;
+      *) shift ;;
+    esac
+  done
+  if [[ "$url" == */health ]]; then
+    for _ in {1..100}; do
+      [[ -f "$PID_FILE" ]] && return 0
+      /bin/sleep 0.01
+    done
+    return 1
+  fi
+  local stage body code
+  if [[ -z "$token" ]]; then
+    stage='tenantless'
+    body='invalid_grant'
+    code='401'
+  elif [[ -f "$STATE_DIR/revoked" ]]; then
+    stage='revoked'
+    body='invalid_grant'
+    code='401'
+  else
+    stage='granted'
+    body='{}'
+    code='200'
+  fi
+  printf '%s\n' "$stage" >> "$TRACE_FILE"
+  [[ -n "$output" ]] && printf '%s' "$body" > "$output"
+  [[ "$code_mode" -eq 1 ]] && printf '%s' "$code"
 }
 caller_pwd="$PWD"
 caller_home="$LOCUS_HOME"
@@ -1593,6 +1691,90 @@ test('default pack path and project dir stay one argument under a space-containi
     ['4', '--out', join(home, 'pack.json')]);
   assert.ok(result.stdout.includes(`isolated LOCUS_HOME=${home}`));
   assert.deepEqual(readdirSync(scratch), []);
+});
+
+test('DOGFOOD_MT=1 stops with a nonzero exit when mktemp fails for locus-mt-dogfood and never starts probe setup', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-mt-mktemp-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, 'tmp with spaces');
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'keep'), 'preserve');
+  const fixtureRoot = writeSuccessFixture(root);
+  const bin = join(fixtureRoot, 'target', 'debug');
+  const locusBin = join(bin, 'locus');
+  const mcpBin = join(bin, 'locus-mcp');
+  const mktempBin = join(bin, 'mktemp');
+  const probe = join(root, 'probe');
+  const mktempTrace = join(root, 'mktemp-trace');
+  const mtTrace = join(root, 'mt-trace');
+  const mcpTrace = join(root, 'mcp-trace');
+
+  writeFileSync(locusBin, `#!/bin/bash
+if [[ "$LOCUS_HOME" == "$TMPDIR"/locus-mt-dogfood.*/home ]]; then
+  printf '%s\\n' "$1 ${'${2:-}'}" >> "$MT_TRACE"
+fi
+case "$1 $2" in
+  'init ')
+    if [[ "$LOCUS_HOME" == "$TMPDIR"/locus-dogfood.* ]]; then
+      [[ "$PWD" == "$LOCUS_HOME/project" && -d "$LOCUS_HOME" ]] || exit 89
+      printf '%s\\n' "$LOCUS_HOME" > "$PROBE_FILE"
+      touch "$LOCUS_HOME/sentinel"
+    fi ;;
+  'binding add') mkdir -p "$LOCUS_HOME/bindings"; touch "$LOCUS_HOME/bindings/$3.toml" ;;
+  'exec --no-resolve') printf '%s\\n' '{"id":2,"result":{"tools":[]}}' '{"id":3,"result":{"isError":false,"content":[{"text":"{\\"isError\\":false,\\"content\\":[{\\"text\\":\\"sandboxed=1 backend=sandbox-exec\\"}]}"}]}}' ;;
+  'agent report') cat "$FIXTURE_ROOT/report.json" ;;
+  'verify session') [[ "${'${3:-}'}" == --help ]] || cat "$FIXTURE_ROOT/verify.json" ;;
+  'forensics export') printf '{}\\n' > "$4" ;;
+  'goal status') exit 1 ;;
+  'mcp mint') [[ "${'${3:-}'}" == --help ]] || exit 91 ;;
+  'mcp list'|'mcp revoke') exit 91 ;;
+  '--version '|'quickstart '|'pin sandbox-probe'|'agent setup'|'doctor ') ;;
+  *) exit 90 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(mcpBin, `#!/bin/bash
+if [[ "${'${1:-}'}" == --help ]]; then
+  printf '%s\\n' 'Usage: locus-mcp --multi-tenant'
+  exit 0
+fi
+printf '%s\\n' "$*" >> "$MCP_TRACE"
+exit 92
+`, { mode: 0o755 });
+  writeFileSync(mktempBin, `#!/usr/bin/env bash
+last="${'${!#}'}"
+printf '%s\\n' "$last" >> "$MKTEMP_TRACE"
+if [[ "$last" == "$TMPDIR"/locus-mt-dogfood.XXXXXX ]]; then
+  printf 'stubbed mktemp failure for %s\\n' "$last" >&2
+  exit 55
+fi
+exec /usr/bin/mktemp "$@"
+`, { mode: 0o755 });
+
+  const result = spawnSync('bash', [join(fixtureRoot, 'scripts', 'dogfood.sh')], {
+    cwd: root,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: scratch, DOGFOOD_MT: '1', PROBE_FILE: probe,
+      FIXTURE_ROOT: root, MKTEMP_TRACE: mktempTrace, MT_TRACE: mtTrace, MCP_TRACE: mcpTrace },
+    encoding: 'utf8',
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.notEqual(result.status, 0, 'mktemp failure in the multi-tenant root must fail the dogfood run');
+  assert.match(result.stderr, /stubbed mktemp failure/);
+  assert.match(result.stderr, /multi-tenant probe failed/);
+  assert.doesNotMatch(result.stdout, /DOGFOOD READY/);
+  assert.deepEqual(readFileSync(mktempTrace, 'utf8').trim().split('\n'), [
+    `${scratch}/locus-dogfood.XXXXXX`,
+    `${scratch}/locus-sandbox-dogfood.XXXXXX`,
+    `${scratch}/locus-mt-dogfood.XXXXXX`,
+  ]);
+  assert.equal(existsSync(mtTrace), false, 'multi-tenant probe setup must not call locus after allocation fails');
+  assert.equal(existsSync(mcpTrace), false, 'multi-tenant probe server must never start after allocation fails');
+  const home = readFileSync(probe, 'utf8').trim();
+  assert.equal(dirname(home), scratch);
+  assert.equal(existsSync(home), false, 'cleanup must still remove the dogfood home on probe failure');
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'preserve');
 });
 
 for (const setting of ['unset', 'empty']) {

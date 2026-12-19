@@ -181,6 +181,83 @@ probe_root="$(cat "$marker")"
 printf 'PASS: multi-tenant probe removes its temporary directory after initialization fails\n'
 EOF
 
+# The success path still needs offline proof that the recorded probe_root is
+# removed before mt_grant_probe returns. Stub curl and locus so the full
+# lifecycle completes without a real server or provider.
+env -i PATH="$PATH" HOME="$TEST_ROOT/home" TMPDIR="$SCRATCH" \
+    bash -s -- "$ROOT/scripts/dogfood.sh" "$TEST_ROOT/mt-success-probe" "$TEST_ROOT/mt-success-revoked" "$TEST_ROOT/mt-success-mcp" <<'EOF'
+source "$1"
+marker="$2"
+revoked="$3"
+mcp_bin="$4"
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+cat > "$mcp_bin" <<'INNER'
+#!/bin/sh
+while :; do sleep 1; done
+INNER
+chmod +x "$mcp_bin"
+MCP_BIN="$mcp_bin"
+
+curl() {
+  local args="$*" out=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  if [[ "$args" == *'/health'* ]]; then
+    return 0
+  fi
+  local code=401 body='invalid_grant'
+  if [[ "$args" == *'X-Locus-Tenant-Token: lmt_fixture'* && ! -f "$revoked" ]]; then
+    code=200
+    body='{}'
+  fi
+  [[ -n "$out" ]] && printf '%s' "$body" > "$out"
+  [[ "$args" == *'%{http_code}'* ]] && printf '%s' "$code"
+  return 0
+}
+
+locus() {
+  case "${1-} ${2-}" in
+    'init ')
+      [[ "$PWD" == "$TMPDIR"/locus-mt-dogfood.* && "${PWD%/*}" == "$TMPDIR" && \
+         -d "$PWD" && ! -L "$PWD" && "$LOCUS_HOME" == "$PWD/home" ]] || return 71
+      mkdir -p "$LOCUS_HOME" || return 72
+      printf '%s\n' "$PWD" > "$marker" || return 73
+      ;;
+    'binding add')
+      mkdir -p "$LOCUS_HOME/bindings" || return 74
+      touch "$LOCUS_HOME/bindings/${3-}.toml" || return 75
+      ;;
+    'mcp mint')
+      [[ -f "$LOCUS_HOME/bindings/mt-probe.toml" ]] || return 76
+      printf '%s\n' '{"grant_id":"grant_fixture","token":"lmt_fixture"}'
+      ;;
+    'mcp list')
+      if [[ -f "$revoked" ]]; then printf '[]\n'
+      else printf '%s\n' '[{"grant_id":"grant_fixture","revoked":false,"expired":false}]'; fi
+      ;;
+    'mcp revoke')
+      [[ "${3-}" == grant_fixture ]] || return 77
+      touch "$revoked" || return 78
+      ;;
+    *) return 90 ;;
+  esac
+}
+
+mt_grant_probe || fail 'multi-tenant probe did not complete the offline success path'
+[[ -s "$marker" ]] || fail 'successful probe did not record its allocated directory'
+probe_root="$(cat "$marker")"
+[[ ! -e "$probe_root" && ! -L "$probe_root" ]] || fail "successful probe left its directory behind: $probe_root"
+[[ -f "$revoked" ]] || fail 'successful probe did not reach revoke'
+[[ "$(ls -A "$TMPDIR")" == sentinel && "$(cat "$TMPDIR/sentinel")" == keep ]] \
+  || fail 'successful multi-tenant cleanup changed the surrounding temporary directory'
+printf 'PASS: successful multi-tenant probe removes its recorded temporary directory\n'
+EOF
+
 # A failed allocator can still print a plausible path. The probe must stop
 # before using that path, even when its caller disables errexit with an OR-list.
 env -i PATH="$PATH" HOME="$TEST_ROOT/home" TMPDIR="$SCRATCH" \

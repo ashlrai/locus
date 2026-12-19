@@ -11,6 +11,19 @@ use std::process::{Command, Stdio};
 
 const SERVER_TOKEN_ENV: &str = "LOCUS_MCP_HTTP_TOKEN";
 
+// Each refusal keeps its stable code first (docs/swarm-broker.md), then says
+// why and which command fixes it. Never include grant ids, tokens or env values.
+const SWARM_GRANT_UNAVAILABLE: &str = "swarm_grant_unavailable: a grant_id in the graph is missing, revoked or expired; \
+     list grants with `locus mcp list`, mint a fresh one with `locus mcp mint -b <alias>`, and update the graph's grant_id";
+const SWARM_GRANT_SESSION_UNAVAILABLE: &str = "swarm_grant_session_unavailable: a grant's sealed session cannot be loaded (expired or removed); \
+     mint a new grant with `locus mcp mint -b <alias>` and update the graph's grant_id";
+const SWARM_GRANT_SESSION_MISMATCH: &str = "swarm_grant_session_mismatch: a grant's session no longer matches the grant's binding or tenant; \
+     revoke it with `locus mcp revoke <grant_id>`, then mint a new one with `locus mcp mint -b <alias>`";
+const SWARM_GRANT_SESSION_UNHEALTHY: &str = "swarm_grant_session_unhealthy: a grant's binding changed after it was minted (drift or scope freeze); \
+     review it with `locus binding show <alias>`, revoke the grant with `locus mcp revoke <grant_id>`, then mint a new one";
+const SWARM_CREDENTIAL_ENV_RESERVED: &str = "swarm_credential_env_reserved: a graph binding points a credential at a reserved environment variable (LOCUS_*, LD_*, DYLD_*, PATH, HOME and similar); \
+     see the binding with `locus binding show <alias>`, then re-create it with `locus binding add` using a non-reserved `env:` name";
+
 pub fn run(port: u16, graph_path: &Path, mcp_bin: Option<String>) -> Result<()> {
     if port == 0 {
         bail!("{}", crate::serve::port_zero_msg(true));
@@ -66,18 +79,18 @@ fn credential_names(store: &Store, graph: &SwarmGraph) -> Result<BTreeSet<String
         let grant = store
             .load_mcp_grant(&agent.grant_id)?
             .filter(|grant| !grant.revoked && !grant.is_expired())
-            .context("swarm_grant_unavailable")?;
+            .context(SWARM_GRANT_UNAVAILABLE)?;
         let session = store
             .require_session_by_id(&grant.session_id)
-            .context("swarm_grant_session_unavailable")?;
+            .context(SWARM_GRANT_SESSION_UNAVAILABLE)?;
         if session.binding_alias != grant.binding_alias || session.tenant != grant.tenant {
-            bail!("swarm_grant_session_mismatch");
+            bail!("{SWARM_GRANT_SESSION_MISMATCH}");
         }
         let resolved = store
             .load_session_by_id_resolved(&grant.session_id)?
-            .context("swarm_grant_session_unavailable")?;
+            .context(SWARM_GRANT_SESSION_UNAVAILABLE)?;
         if !store.check_drift_and_freeze_for(&resolved)?.ok {
-            bail!("swarm_grant_session_unhealthy");
+            bail!("{SWARM_GRANT_SESSION_UNHEALTHY}");
         }
         for alias in session.all_aliases() {
             let binding = store.load_binding(&alias)?;
@@ -86,7 +99,7 @@ fn credential_names(store: &Store, graph: &SwarmGraph) -> Result<BTreeSet<String
                     CredentialRef::validate(&provider.credential_ref)?
                 {
                     if reserved_credential_name(&var) {
-                        bail!("swarm_credential_env_reserved");
+                        bail!("{SWARM_CREDENTIAL_ENV_RESERVED}");
                     }
                     names.insert(var);
                 }
@@ -146,7 +159,7 @@ fn broker_environment(
         .collect();
     for name in credential_names {
         if reserved_credential_name(name) {
-            bail!("swarm_credential_env_reserved");
+            bail!("{SWARM_CREDENTIAL_ENV_RESERVED}");
         }
         if let Some(value) = parent.get(std::ffi::OsStr::new(name)) {
             vars.insert(name.into(), value.clone());
@@ -332,6 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn preflight_refusals_keep_their_code_and_name_a_fix_command() {
+        for (msg, code) in [
+            (SWARM_GRANT_UNAVAILABLE, "swarm_grant_unavailable: "),
+            (
+                SWARM_GRANT_SESSION_UNAVAILABLE,
+                "swarm_grant_session_unavailable: ",
+            ),
+            (
+                SWARM_GRANT_SESSION_MISMATCH,
+                "swarm_grant_session_mismatch: ",
+            ),
+            (
+                SWARM_GRANT_SESSION_UNHEALTHY,
+                "swarm_grant_session_unhealthy: ",
+            ),
+            (
+                SWARM_CREDENTIAL_ENV_RESERVED,
+                "swarm_credential_env_reserved: ",
+            ),
+        ] {
+            assert!(msg.starts_with(code), "{msg}");
+            assert!(msg.contains("`locus "), "no fix command: {msg}");
+        }
+    }
+
+    #[test]
     fn unknown_graph_grant_fails_preflight_without_pin_fallback() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::open(home.path()).unwrap();
@@ -341,7 +380,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             credential_names(&store, &graph).unwrap_err().to_string(),
-            "swarm_grant_unavailable"
+            SWARM_GRANT_UNAVAILABLE
         );
     }
 }

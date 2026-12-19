@@ -5,12 +5,29 @@ Locus pins each coding-agent session to one Binding, so wrong-account action is 
 ## Start here
 
 - **Install and first run:** [README.md](./README.md#get-started) and [docs/copy-paste.md](./docs/copy-paste.md) (runnable command blocks).
-- **Wiring an MCP client** (Claude Code, Cursor, Codex, Gemini CLI, Grok Build, or any other stdio MCP client): run `locus setup --client <name>` when Locus knows the client, or `locus setup --client generic` to print the paste-ready block for any other client. Full steps: [docs/mcp.md](./docs/mcp.md).
-- **`--json` output, exit codes, dry-run:** [docs/agent-contract.md](./docs/agent-contract.md).
 - **Policy rules and approvals:** [docs/policy.md](./docs/policy.md).
 - **Onboarding multiple clients and tenants:** [docs/onboarding.md](./docs/onboarding.md).
 - **Doc index:** [docs/README.md](./docs/README.md).
 - **Coding agents:** [llms.txt](./llms.txt) is the agent index, and [AGENTS.md](./AGENTS.md) holds the rules agents follow in this repository.
+
+### MCP client setup: one path
+
+1. If Locus already knows your client, run `locus setup --client <name>`.
+2. If your client is not listed, run `locus setup --client generic`.
+3. Paste the printed block into that client's MCP settings. Locus writes nothing in generic mode.
+
+Known client examples:
+
+```bash
+locus setup --client claude
+locus setup --client cursor
+locus setup --client codex
+locus setup --client gemini
+locus setup --client grok
+locus setup --client generic
+```
+
+For provider tools, use the supervised entry in [docs/mcp.md](./docs/mcp.md). For machine-readable output, add `--json`; the schema is documented in [docs/agent-contract.md](./docs/agent-contract.md).
 
 ## Questions and bugs
 

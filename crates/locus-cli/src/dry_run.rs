@@ -51,7 +51,7 @@ fn control_capability_in_env() -> bool {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct Change {
     /// `create` | `overwrite` | `update` | `delete` | `pin` | `unpin` |
-    /// `mint` | `revoke` | `grant` | `deny` | `register` | `send` | `print`
+    /// `renew` | `mint` | `revoke` | `grant` | `deny` | `register` | `send` | `print`
     pub action: &'static str,
     /// Path, alias, session or record id the change touches.
     pub target: String,

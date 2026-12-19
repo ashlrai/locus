@@ -6,7 +6,6 @@
 
 use crate::binding::{Binding, BindingBody, Policy, ProviderBinding, Scope};
 use crate::error::Result;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,7 +31,7 @@ impl EngagementMeta {
         Self {
             alias: alias.into(),
             tenant: tenant.into(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: crate::time::now_rfc3339(),
             closed_at: None,
             status: "open".into(),
             archive_path: None,
@@ -43,7 +42,7 @@ impl EngagementMeta {
     pub fn mark_closed(&mut self, archive_path: Option<String>) {
         // Closing twice must not move the original close time (audit trail).
         if self.closed_at.is_none() {
-            self.closed_at = Some(Utc::now().to_rfc3339());
+            self.closed_at = Some(crate::time::now_rfc3339());
         }
         self.status = "closed".into();
         if archive_path.is_some() {

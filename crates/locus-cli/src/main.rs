@@ -51,8 +51,9 @@ use locus_core::{
     workspace_stub_toml, AgentStatus, Binding, BindingBody, ClientMcpConfig, CredentialRef,
     CredentialResolutionIssue, DoctorExternal, DoctorVerdict, EntryVerifyStatus,
     EventsExportFormat, EventsExportOptions, EventsExportSink, ForensicsExportOptions, IsolatedEnv,
-    LocusError, McpRegistered, Policy, ProviderBinding, Scope, Session, Store, TrustKeyOrigin,
-    WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV, VERSION,
+    LocusError, McpRegistered, Policy, ProviderBinding, ResolvedSession, Scope, Session, Store,
+    TrustKeyOrigin, WorkspaceConfig, AUDIT_WEBHOOK_URL_ENV, LOCUS_REGISTRY_SIGNING_KEY_ENV,
+    VERSION,
 };
 use serde_json::json;
 use std::env;
@@ -2385,10 +2386,13 @@ fn store() -> Result<Store> {
 /// Environment selection is a confinement signal, never an authority signal.
 /// The selected session must exist and carry a valid store seal; run/CI/MCP
 /// sessions remain delegated even if their descriptive client labels are edited.
-fn delegated_child_session(s: &Store) -> Result<Option<Session>> {
+/// Returns the resolved session so callers can reuse the seal verification
+/// and broker validation `require_active_resolved` just paid for instead of
+/// resolving and validating the same pin a second time in-process.
+fn delegated_child_session(s: &Store) -> Result<Option<ResolvedSession>> {
     let selected = locus_core::explicit_session_selected();
-    let session = match s.require_active() {
-        Ok(session) => session,
+    let resolved = match s.require_active_resolved() {
+        Ok(resolved) => resolved,
         Err(_) if !selected && s.active_session()?.is_none() => return Ok(None),
         // Name the recovery here: `locus mcp --supervised` prints this error
         // on its own fallback line, which never reaches the top-level hatch.
@@ -2397,8 +2401,8 @@ fn delegated_child_session(s: &Store) -> Result<Option<Session>> {
                 .context("verify selected session authority");
         }
     };
-    if selected || session.is_delegated() {
-        Ok(Some(session))
+    if selected || resolved.session.is_delegated() {
+        Ok(Some(resolved))
     } else {
         Ok(None)
     }
@@ -2727,6 +2731,23 @@ fn missing_control_capability_persist_error() -> anyhow::Error {
 /// Alias ergonomics for enter/pin: a bare BindingNotFound becomes a message
 /// listing known aliases plus a nearest-match suggestion. Never alters the
 /// fail-closed outcome — only the operator-facing text.
+/// `Store::migrate_legacy_credential_refs`, except that an alias with no
+/// binding file reads as "binding not found" (with the known aliases) instead
+/// of the migration's fail-closed "unreadable".
+fn migrate_credential_refs(
+    s: &Store,
+    alias: &str,
+    write: bool,
+) -> Result<locus_core::CredentialRefMigration> {
+    if !s.bindings_dir().join(format!("{alias}.toml")).exists() {
+        return Err(with_alias_suggestions(
+            s,
+            LocusError::BindingNotFound(alias.into()),
+        ));
+    }
+    Ok(s.migrate_legacy_credential_refs(alias, write)?)
+}
+
 fn with_alias_suggestions(s: &Store, err: locus_core::LocusError) -> anyhow::Error {
     if let locus_core::LocusError::BindingNotFound(missing) = &err {
         let add_alias = locus_core::recovery::alias_or_placeholder(missing);
@@ -4647,11 +4668,12 @@ mod exec_drift_gate {
 /// Delegated or exact-session exec: no credential resolution, one child.
 fn exec_delegated(
     s: &Store,
-    session: &Session,
+    resolved: &ResolvedSession,
     args: &[String],
     resolve_secrets: bool,
     expect: Option<&str>,
 ) -> Result<()> {
+    let session = &resolved.session;
     if let Some(want) = expect {
         check_expected_alias(s, Some(&session.binding_alias), want)?;
     }
@@ -4661,7 +4683,7 @@ fn exec_delegated(
     let binding = s.load_binding(&session.binding_alias)?;
     run_exact_session_child(
         s,
-        session,
+        resolved,
         &binding,
         args,
         ChildLaunchSurface::Exec,
@@ -4697,8 +4719,8 @@ fn cmd_exec(
     // An explicit session id is the delegated gate. It verifies the seal and
     // the broker once, and it refuses before --expect when that check fails.
     if locus_core::explicit_session_selected() {
-        if let Some(session) = delegated_child_session(&s)? {
-            return exec_delegated(&s, &session, &args, resolve_secrets, expect);
+        if let Some(resolved) = delegated_child_session(&s)? {
+            return exec_delegated(&s, &resolved, &args, resolve_secrets, expect);
         }
     }
     let resolved = match s.require_active_resolved() {
@@ -4724,7 +4746,7 @@ fn cmd_exec(
     };
     trace.mark("pin_seal_broker");
     if resolved.session.is_delegated() {
-        return exec_delegated(&s, &resolved.session, &args, resolve_secrets, expect);
+        return exec_delegated(&s, &resolved, &args, resolve_secrets, expect);
     }
     if let Some(want) = expect {
         check_expected_alias(&s, Some(&resolved.session.binding_alias), want)?;
@@ -4774,7 +4796,7 @@ fn cmd_exec(
     if let Some(route) = &route {
         route.prepare_env(&mut iso)?;
     }
-    let cred_lines = cred_diag::refined_lines(&s, child_binding, &iso.secrets_failed);
+    let cred_lines = cred_diag::describe_unresolved(child_binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         return Err(strict_creds_refused(&child_binding.alias, &cred_lines));
     }
@@ -4971,7 +4993,8 @@ fn cmd_ci_run(
     let ttl_dur = parse_mint_ttl(&ttl)?;
 
     let s = store()?;
-    if let Some(session) = delegated_child_session(&s)? {
+    if let Some(resolved) = delegated_child_session(&s)? {
+        let session = &resolved.session;
         if binding_alias != session.binding_alias && binding_alias != session.binding_id {
             return Err(delegated_binding_refused(
                 "ci run",
@@ -4988,7 +5011,7 @@ fn cmd_ci_run(
         let binding = s.load_binding(&session.binding_alias)?;
         return run_exact_session_child(
             &s,
-            &session,
+            &resolved,
             &binding,
             &args,
             ChildLaunchSurface::CiRun,
@@ -5021,7 +5044,7 @@ fn cmd_ci_run(
 
     // Child gets full isolated env (may resolve secrets for the command to work).
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let cred_lines = cred_diag::refined_lines(&s, &binding, &iso.secrets_failed);
+    let cred_lines = cred_diag::describe_unresolved(&binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_ci_session(&ci_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5085,7 +5108,8 @@ fn cmd_run(
     reject_option_as_command("run", &args)?;
 
     let s = store()?;
-    if let Some(session) = delegated_child_session(&s)? {
+    if let Some(resolved) = delegated_child_session(&s)? {
+        let session = &resolved.session;
         if binding_alias != session.binding_alias && binding_alias != session.binding_id {
             return Err(delegated_binding_refused(
                 "run",
@@ -5105,7 +5129,7 @@ fn cmd_run(
         let binding = s.load_binding(&session.binding_alias)?;
         return run_exact_session_child(
             &s,
-            &session,
+            &resolved,
             &binding,
             &args,
             ChildLaunchSurface::Run,
@@ -5147,7 +5171,7 @@ fn cmd_run(
     }
 
     let iso = isolated_child_env(&s, &session, &binding, resolve_secrets);
-    let cred_lines = cred_diag::refined_lines(&s, &binding, &iso.secrets_failed);
+    let cred_lines = cred_diag::describe_unresolved(&binding, &iso.secrets_failed);
     if strict_creds && !iso.secrets_failed.is_empty() {
         let _ = s.cleanup_run_session(&run_path, &session);
         return Err(strict_creds_refused(&binding.alias, &cred_lines));
@@ -5217,15 +5241,19 @@ fn cmd_run(
 /// This is the only raw-child path available to an agent-selected session.
 fn run_exact_session_child(
     s: &Store,
-    session: &Session,
+    resolved: &ResolvedSession,
     binding: &Binding,
     args: &[String],
     surface: ChildLaunchSurface,
     audit_op: &str,
 ) -> Result<()> {
+    let session = &resolved.session;
     preflight_child_launch(binding, false, surface)?;
 
-    let drift = s.check_drift_and_freeze()?;
+    // `resolved` was seal-verified and broker-validated moments ago by the
+    // caller's `require_active_resolved`; re-resolving the pin and paying the
+    // broker round trip again here checked the same session twice.
+    let drift = s.check_drift_and_freeze_fresh(resolved, binding)?;
     if !drift.ok {
         bail!(
             "delegated session is not healthy: {} — inspect with `locus status` or \
@@ -5352,19 +5380,31 @@ struct SupervisedMcpLaunch {
 /// `--no-resolve` upstream refusal: locus-mcp is the gate that owns upstream
 /// workers, and their credentials resolve inside it per tools/call.
 fn prepare_supervised_mcp(s: &Store) -> Result<SupervisedMcpLaunch> {
-    if delegated_child_session(s)?.is_some() {
+    // One resolve + seal verification + broker validation feeds the delegated
+    // refusal, the pin requirement and the drift gate — the same session was
+    // previously resolved and authority-checked three times per launch.
+    let selected = locus_core::explicit_session_selected();
+    let resolved = match s.require_active_resolved() {
+        Ok(resolved) => resolved,
+        Err(e) if !selected && s.active_session()?.is_none() => {
+            return Err(wedged_session_recovery(anyhow::Error::new(e)))
+                .context("need an active pin for a supervised MCP launch");
+        }
+        Err(e) => {
+            return Err(wedged_session_recovery(anyhow::Error::new(e)))
+                .context("verify selected session authority");
+        }
+    };
+    let session = resolved.session.clone();
+    if selected || session.is_delegated() {
         bail!(
             "supervised MCP launch refused: the selected session is delegated (`LOCUS_SESSION_ID` or child session), which cannot grant provider authority — \
              in an operator shell run `unset LOCUS_SESSION_ID && locus enter <alias>` and restart the MCP client"
         );
     }
-    let session = s
-        .require_active()
-        .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))
-        .context("need an active pin for a supervised MCP launch")?;
     let binding = s.load_binding(&session.binding_alias)?;
     let drift = s
-        .check_drift_and_freeze()
+        .check_drift_and_freeze_fresh(&resolved, &binding)
         .map_err(|e| wedged_session_recovery(anyhow::Error::new(e)))?;
     if drift.frozen {
         bail!(
@@ -5610,22 +5650,13 @@ fn mt_live_sessions_by_grant(
 ) -> Option<std::collections::HashMap<String, usize>> {
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let dir = dir?;
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(counts),
-        Err(_) => return None,
-    };
+    let entries = locus_core::fs_scan::list_files_text(dir, "json").ok()?;
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs();
-    for ent in entries {
-        let ent = ent.ok()?;
-        let path = ent.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let raw = std::fs::read_to_string(&path).ok()?;
+    for (_path, raw) in entries {
+        let raw = raw.ok()?;
         let v = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
         // Expired records are dead sessions awaiting sweep — never "live".
         let last_seen = v.get("last_seen_unix").and_then(|x| x.as_u64())?;
@@ -5721,17 +5752,11 @@ fn cmd_mcp_revoke(grant_id: Option<String>, binding: Option<String>, all: bool) 
                 // Best-effort sweep of this grant's tenant session records
                 // (same MT partition the server writes; expired records of
                 // the grant are removed too).
-                if let Some(entries) = locus_core::http_sessions::http_session_dir_mt()
-                    .and_then(|dir| std::fs::read_dir(dir).ok())
-                {
-                    for ent in entries.flatten() {
-                        let path = ent.path();
-                        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                            continue;
-                        }
-                        let Ok(raw) = std::fs::read_to_string(&path) else {
-                            continue;
-                        };
+                if let Some(dir) = locus_core::http_sessions::http_session_dir_mt() {
+                    for (path, raw) in
+                        locus_core::fs_scan::list_files_text(&dir, "json").unwrap_or_default()
+                    {
+                        let Ok(raw) = raw else { continue };
                         let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
                             continue;
                         };
@@ -5980,7 +6005,6 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
     }
     for draft in &plan.bindings {
         draft.validate()?;
-        validate_name_component("alias", &draft.alias)?;
         if !draft.credential_ref.starts_with("env:") {
             bail!(
                 "saved plan binding `{}` uses credential reference `{}`, which is not supported (phm: references cannot be resolved yet); discard the plan with `locus onboard --reset` and re-enter it with an `env:VAR_NAME` reference",
@@ -6108,7 +6132,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                     "install this executable envelope and approve its tool surface?",
                     false,
                 )? {
-                    bail!("installation declined");
+                    bail!("installation declined; nothing was installed (re-run `locus adapter install <id>` to review again, or add `--yes` once you have read the command, args and sandbox policy)");
                 }
             }
             let report =
@@ -6134,7 +6158,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                 .into());
             }
             if !yes && !prompt_confirm("remove this installed community adapter?", false)? {
-                bail!("removal declined");
+                bail!("removal declined; the adapter is still installed (re-run with `--yes` to remove it)");
             }
             let removed = locus_core::marketplace::uninstall_adapter(store()?.home(), &id)?;
             if json {
@@ -6225,12 +6249,15 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
             require_signed,
         } => {
             let (source_label, manifest) = if let Some(p) = path {
-                let body = std::fs::read_to_string(&p)
-                    .with_context(|| format!("read adapter manifest {}", p.display()))?;
-                (
-                    p.display().to_string(),
-                    parse_manifest(&body).context("parse adapter manifest")?,
-                )
+                let body =
+                    read_user_file("adapter manifest", &p, "locus adapter verify --path <file>")?;
+                let manifest = parse_manifest(&body).with_context(|| {
+                    format!(
+                        "{} is not an adapter manifest (TOML with [[adapter]] entries); fix the line below, or run `locus adapter verify` without --path to check the built-in catalog",
+                        p.display()
+                    )
+                })?;
+                (p.display().to_string(), manifest)
             } else {
                 (
                     "builtin:adapters/manifest.toml".into(),
@@ -6363,12 +6390,17 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
             if sign {
                 // Key material comes from a file (--key) or the env var — it is
                 // parsed in memory and NEVER printed, logged, or generated here.
-                let raw = if let Some(key_path) = &key {
-                    std::fs::read_to_string(key_path)
-                        .with_context(|| format!("read signing key file {}", key_path.display()))?
+                const RERUN: &str = "locus adapter registry export --sign --key <ed25519-key-file>";
+                let (raw, key_source) = if let Some(key_path) = &key {
+                    (
+                        read_user_file("signing key file", key_path, RERUN)?,
+                        key_path.display().to_string(),
+                    )
                 } else {
                     match env::var(LOCUS_REGISTRY_SIGNING_KEY_ENV) {
-                        Ok(v) if !v.trim().is_empty() => v,
+                        Ok(v) if !v.trim().is_empty() => {
+                            (v, LOCUS_REGISTRY_SIGNING_KEY_ENV.to_string())
+                        }
                         _ => bail!(
                             "--sign requires a signing key: pass --key <file> or set \
                              {LOCUS_REGISTRY_SIGNING_KEY_ENV} (refusing to export without one) — \
@@ -6376,8 +6408,12 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
                         ),
                     }
                 };
-                let signing_key =
-                    parse_ed25519_signing_key(&raw).context("parse ed25519 signing key")?;
+                // Names where the key came from, never the key material.
+                let signing_key = parse_ed25519_signing_key(&raw).with_context(|| {
+                    format!(
+                        "{key_source} does not hold a usable signing key; it must contain only the 32-byte ed25519 seed as base64 or 64 hex characters (a new one: `openssl rand -base64 32 > <ed25519-key-file>`), then re-run `{RERUN}`"
+                    )
+                })?;
                 sign_release_manifest(&mut manifest, &key_id, &signing_key);
             }
 
@@ -6385,8 +6421,11 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
             let signed_label = if sign { "signed" } else { "unsigned" };
 
             if let Some(out_path) = out {
-                std::fs::write(&out_path, &body)
-                    .with_context(|| format!("write manifest {}", out_path.display()))?;
+                write_file_with_parents(
+                    &out_path,
+                    &body,
+                    "locus adapter registry export --out <file>",
+                )?;
                 if json {
                     println!(
                         "{}",
@@ -6427,9 +6466,17 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
 }
 
 fn cmd_adapter_verify_manifest(file: &Path, allow_unsigned: bool, json: bool) -> Result<()> {
-    let body = std::fs::read_to_string(file)
-        .with_context(|| format!("read release manifest {}", file.display()))?;
-    let manifest = parse_release_manifest(&body).context("parse release manifest")?;
+    let body = read_user_file(
+        "release manifest",
+        file,
+        "locus adapter verify-manifest <file>",
+    )?;
+    let manifest = parse_release_manifest(&body).with_context(|| {
+        format!(
+            "{} is not a Locus release manifest; pass a file written by `locus adapter registry export --out <file>`",
+            file.display()
+        )
+    })?;
 
     // Fresh merge of file + env trust keys each invocation.
     let store = Store::open_default().context("open LOCUS_HOME")?;
@@ -6812,7 +6859,7 @@ fn cmd_binding(sub: BindingCmd, json: bool, dry_run: bool) -> Result<()> {
         }
         BindingCmd::MigrateCredentialRefs { alias, write } if dry_run => {
             // The preview (`write = false`) is the migration's own read-only mode.
-            let result = s.migrate_legacy_credential_refs(&alias, false)?;
+            let result = migrate_credential_refs(&s, &alias, false)?;
             let mut plan =
                 dry_run::Plan::new(format!("locus binding migrate-credential-refs {alias}"));
             if result.migrated > 0 {
@@ -6831,7 +6878,7 @@ fn cmd_binding(sub: BindingCmd, json: bool, dry_run: bool) -> Result<()> {
             plan.with("migration", &result).emit(json)?;
         }
         BindingCmd::MigrateCredentialRefs { alias, write } => {
-            let result = s.migrate_legacy_credential_refs(&alias, write)?;
+            let result = migrate_credential_refs(&s, &alias, write)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else if result.written {
@@ -7205,7 +7252,7 @@ fn resolve_add_answers_interactive(s: &Store, args: &BindingAddArgs) -> Result<A
                     &format!("similar alias '{best}' already exists — continue with '{v}'?"),
                     false,
                 )? {
-                    bail!("aborted — nothing written");
+                    bail!("aborted — nothing written; re-run and answer y to keep this alias, or choose a different alias");
                 }
             }
             v
@@ -7573,7 +7620,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             format!("write binding '{}'?", answers.alias)
         };
         if !prompt_confirm(&question, !exists || args.force)? {
-            bail!("aborted — nothing written");
+            bail!("aborted — nothing written; re-run `locus binding add` and answer y to write it (--force replaces an existing binding)");
         }
     }
 
@@ -8380,7 +8427,7 @@ fn cmd_verify_session(json: bool) -> Result<()> {
             "false".yellow().to_string()
         },
         pack.safe_next.action.cyan(),
-        format!("{:?}", pack.doctor.verdict).dimmed()
+        pack.doctor.verdict.as_str().dimmed()
     );
     if let Some(ref w) = pack.whoami {
         println!(
@@ -8397,8 +8444,8 @@ fn cmd_verify_session(json: bool) -> Result<()> {
         println!("  whoami      {}", "(unpinned)".dimmed());
     }
     println!(
-        "  doctor      verdict={:?}  ok={}  findings={}",
-        pack.doctor.verdict,
+        "  doctor      verdict={}  ok={}  findings={}",
+        pack.doctor.verdict.as_str(),
         pack.doctor.ok,
         pack.doctor.findings.len()
     );
@@ -8704,17 +8751,7 @@ fn gather_doctor_external_with_phantom_status(
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
     // The scan fails only when the binding store cannot be listed.
-    let unresolved_phm =
-        if let Ok(mut unresolved) = locus_core::collect_unresolved_phm_refs(s, phantom) {
-            // `phantom list` only proves the locator exists; probe the real
-            // resolve path so a refused/failed reveal is not reported as ok.
-            let extra = cred_diag::probe_phm_reveal(s, phantom, &unresolved);
-            unresolved.extend(extra);
-            unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
-            unresolved
-        } else {
-            Vec::new()
-        };
+    let unresolved_phm = locus_core::collect_unresolved_phm_refs(s, phantom).unwrap_or_default();
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
@@ -9058,10 +9095,7 @@ fn cmd_agent_setup(
     actions.push(format!("agent guidance → {}", agent_path.display()));
     plan.write_file(&agent_path, Some("agent guidance".into()));
     if apply {
-        if let Some(parent) = agent_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&agent_path, agent_md_content())?;
+        write_file_with_parents(&agent_path, agent_md_content(), "locus agent setup --apply")?;
     }
 
     if write_workspace {
@@ -9269,10 +9303,11 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     env.insert("LOCUS_AUTO_PIN", value("cwd"));
     env.insert("LOCUS_CLIENT", value(client));
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, doc.to_string())?;
+    write_file_with_parents(
+        path,
+        doc.to_string(),
+        &format!("locus setup --client {client}"),
+    )?;
     Ok(())
 }
 
@@ -10504,13 +10539,57 @@ struct EventsExportArgs {
     url: Option<String>,
 }
 
-fn write_events_export_file(path: &std::path::Path, body: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
+/// Why a path the operator named could not be read or written, in words.
+/// The directory check comes first: opening a directory as a file is
+/// `IsADirectory` on Unix but `PermissionDenied` on Windows.
+fn path_failure(path: &Path, e: &io::Error) -> String {
+    if path.is_dir() {
+        return "that path is a directory, not a file".into();
+    }
+    // A file where a parent directory should be: the OS says only "File
+    // exists" or "Not a directory" without naming which component.
+    if let Some(file) = path.ancestors().skip(1).find(|a| a.is_file()) {
+        return format!("{} is a file, not a directory", file.display());
+    }
+    match e.kind() {
+        io::ErrorKind::NotFound => "no such file or directory".into(),
+        io::ErrorKind::PermissionDenied => "permission denied".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// Read a file the operator named on the command line. A failure names the
+/// path, the reason and the command to re-run; it never echoes file content.
+fn read_user_file(what: &str, path: &Path, rerun: &str) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|e| {
+        anyhow!(
+            "cannot read {what} {}: {} — check the path (relative paths resolve from the current directory), then re-run `{rerun}`",
+            path.display(),
+            path_failure(path, &e)
+        )
+    })
+}
+
+/// Write `body` to `path`, creating missing parent directories first. A
+/// failure names the path, the reason and the command to re-run.
+fn write_file_with_parents(path: &Path, body: impl AsRef<[u8]>, rerun: &str) -> Result<()> {
+    let write = || -> io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-    }
-    std::fs::write(path, body)?;
+        std::fs::write(path, body)
+    };
+    write().map_err(|e| {
+        anyhow!(
+            "cannot write {}: {} — nothing was written; choose a file path in a directory you can write to, then re-run `{rerun}`",
+            path.display(),
+            path_failure(path, &e)
+        )
+    })
+}
+
+fn write_events_export_file(path: &std::path::Path, body: &str) -> Result<()> {
+    write_file_with_parents(path, body, "locus events export --out <file>")?;
     eprintln!(
         "{} wrote {} ({} bytes)",
         "events export".magenta().bold(),
@@ -10571,12 +10650,7 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
             }
 
             if let Some(path) = target {
-                if let Some(parent) = path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                }
-                std::fs::write(&path, &pretty)?;
+                write_file_with_parents(&path, &pretty, "locus forensics export --out <file>")?;
                 if json {
                     // Still emit path metadata as JSON for machine consumers.
                     println!(

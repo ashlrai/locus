@@ -314,7 +314,13 @@ fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
             .community_tool_args(&Policy::default(), "linear.issue.create", &args)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("frozen selector"), "{err}");
+        assert!(err.contains("frozen selector override refused"), "{err}");
+        assert!(err.contains("omit `project_ref`"), "{err}");
+        // The refused value is the caller's; the pinned one stays out of the text.
+        assert!(
+            !err.contains("proj_evil") && !err.contains("proj_acme"),
+            "{err}"
+        );
     }
     // …but restating the pinned value is fine.
     p.community_tool_args(
@@ -329,7 +335,15 @@ fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
         .community_tool_args(&Policy::default(), "linear.admin", &json!({}))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("outside the signed"), "{err}");
+    assert!(
+        err.contains("tool `linear.admin` is outside the signed"),
+        "{err}"
+    );
+    assert!(
+        err.contains("signs only linear.issue.create, linear.issue.delete;"),
+        "{err}"
+    );
+    assert!(err.contains("`locus adapter install linear`"), "{err}");
 
     // read_only scope + signed destructive tool → refused.
     let mut ro = p.clone();
@@ -338,7 +352,14 @@ fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
         .community_tool_args(&Policy::default(), "linear.issue.delete", &json!({}))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("read_only"), "{err}");
+    assert!(
+        err.contains("`linear.issue.delete` denied by read_only scope"),
+        "{err}"
+    );
+    assert!(
+        err.contains("`locus binding add <alias> --from-adapter linear --force`"),
+        "{err}"
+    );
 
     // A deny policy is a hard gate even for signed tools.
     let deny = policy("deny");
@@ -346,12 +367,37 @@ fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
         .community_tool_args(&deny, "linear.issue.create", &json!({}))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("policy"), "{err}");
+    assert!(
+        err.contains("requires closed policy authorization"),
+        "{err}"
+    );
+    assert!(
+        err.contains(r#"`match = "linear.issue.create"` and `action = "allow"`"#),
+        "{err}"
+    );
+    assert!(err.contains("`locus binding show <alias>`"), "{err}");
 
     // Non-object args cannot carry frozen selectors → refused.
-    assert!(p
+    let err = p
         .community_tool_args(&Policy::default(), "linear.issue.create", &json!(["x"]))
-        .is_err());
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("must be an object: pass a JSON object"),
+        "{err}"
+    );
+
+    // Arguments nested past the freeze bound cannot be checked → refused.
+    let mut deep = json!({});
+    for _ in 0..40 {
+        deep = json!({ "a": deep });
+    }
+    let err = p
+        .community_tool_args(&Policy::default(), "linear.issue.create", &deep)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("deeper than 32 levels"), "{err}");
+    assert!(err.contains("flatten the arguments"), "{err}");
 
     // A frozen selector the binding's scope does not concretely set fails
     // closed — the tool cannot run on an unqualified target.
@@ -367,7 +413,29 @@ fn community_adapter_dispatch_enforces_signed_surface_and_freeze() {
         .community_tool_args(&Policy::default(), "linear.issue.create", &json!({}))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("frozen selector"), "{err}");
+    assert!(
+        err.contains("frozen selector `project_ref` needs a concrete scalar binding scope"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "`locus binding add <alias> --from-adapter linear --scope project_ref=<value> --force`"
+        ),
+        "{err}"
+    );
+
+    // A signed tool list longer than the bound is truncated in the error.
+    let names: Vec<String> = (0..12).map(|i| format!("linear.t{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let wide = provider("linear")
+        .with_community_adapter(signed_manifest("linear", &names, &[], &[], &signing))
+        .unwrap();
+    let err = wide
+        .community_tool_args(&Policy::default(), "linear.nope", &json!({}))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("linear.t7, …;"), "{err}");
+    assert!(!err.contains("linear.t8"), "{err}");
 }
 
 #[test]
@@ -395,13 +463,50 @@ fn community_adapter_fails_closed_on_trust_and_identity() {
     p2.upstream.as_mut().unwrap().community_adapter = Some(Box::new(manifest));
     let err = p2.verified_community_adapter().unwrap_err().to_string();
     assert!(err.contains("differs from signed contract"), "{err}");
+    assert!(
+        err.contains("`locus binding add <alias> --from-adapter <adapter-id> --force`"),
+        "{err}"
+    );
 
     // Provider id must equal the manifest id.
     let manifest = signed_manifest("linear", &["linear.issue"], &[], &[], &signing);
     let mut p3 = provider("notion");
     p3.upstream = Some(manifest.upstream.clone().unwrap());
     p3.upstream.as_mut().unwrap().community_adapter = Some(Box::new(manifest));
-    assert!(p3.verified_community_adapter().is_err());
+    let err = p3.verified_community_adapter().unwrap_err().to_string();
+    assert!(
+        err.contains("provider `notion` no longer matches the envelope signed for `linear`"),
+        "{err}"
+    );
+
+    // An envelope with no executable, or one that nests another envelope, is
+    // refused before trust is consulted, with the reinstall command.
+    let mut no_upstream = signed_manifest("linear", &["linear.issue"], &[], &[], &signing);
+    no_upstream.upstream = None;
+    let err = provider("linear")
+        .with_community_adapter(no_upstream)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("has no executable upstream"), "{err}");
+    assert!(
+        err.contains("`locus adapter install <adapter-id>`"),
+        "{err}"
+    );
+    let inner = signed_manifest("linear", &["linear.issue"], &[], &[], &signing);
+    let mut nested = inner.clone();
+    nested.upstream.as_mut().unwrap().community_adapter = Some(Box::new(inner));
+    let err = provider("linear")
+        .with_community_adapter(nested)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("nested community adapter contracts are refused"),
+        "{err}"
+    );
+    assert!(
+        err.contains("ask the publisher for a flat manifest"),
+        "{err}"
+    );
 
     // A community adapter can never occupy a built-in provider id — the
     // signed manifest itself is refused before executable comparison.

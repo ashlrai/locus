@@ -11,7 +11,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 pub const EXTERNAL_APPROVAL_AUTHORITY_BLOCKER: &str =
     "peer_authenticated_os_broker_and_non_agent_issue_capability_required";
@@ -243,10 +242,7 @@ pub fn notifications_enabled() -> bool {
     {
         return false;
     }
-    if std::env::var("CI")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false)
-    {
+    if crate::config::env_truthy("CI") {
         return false;
     }
     // Explicit enable
@@ -468,9 +464,7 @@ fn is_stripped_key(key: &str) -> bool {
 pub fn args_digest(args: &Value) -> String {
     let sanitized = sanitize_for_digest(args);
     let canonical = canonical_json(&sanitized);
-    let mut hasher = Sha256::new();
-    hasher.update(canonical.as_bytes());
-    format!("sha256:{}", hex::encode(hasher.finalize()))
+    format!("sha256:{}", crate::seal::sha256_hex(canonical))
 }
 
 fn sanitize_for_digest(v: &Value) -> Value {

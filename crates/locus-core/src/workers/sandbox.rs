@@ -51,10 +51,7 @@ pub fn sandbox_no_network_from_env() -> bool {
 }
 
 fn sandbox_env_value(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim();
-        value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
-    })
+    value.and_then(crate::config::parse_env_bool) == Some(true)
 }
 
 /// Effective sandbox: config/spec flag OR env.

@@ -162,21 +162,6 @@ pub struct AgentReport {
     pub mcp_command: String,
 }
 
-/// Stable keys for hub consumers.
-pub const AGENT_REPORT_JSON_KEYS: &[&str] = &[
-    "version",
-    "ready",
-    "status",
-    "mcp_registered",
-    "doctor",
-    "commands",
-    "exit_code",
-    "status_oneline",
-    "home",
-    "required_servers",
-    "mcp_command",
-];
-
 /// Inputs beyond the doctor report (filesystem probes).
 #[derive(Debug, Clone, Default)]
 pub struct AgentReportOptions {
@@ -754,8 +739,15 @@ pub fn verify_session(
     cwd: &Path,
     external: DoctorExternal,
 ) -> crate::Result<SessionVerificationPack> {
-    let _ = store.check_drift_and_freeze();
-    let whoami = store.whoami().ok();
+    // check_pin performs the same drift heartbeat the discarded check ran
+    // and proves the same session, seal, authority and binding whoami()
+    // would re-verify — one pin read and one broker round trip instead of
+    // two of each.
+    let whoami = store
+        .check_pin()
+        .ok()
+        .flatten()
+        .and_then(|pin| pin.whoami.ok());
     let doctor = build_doctor_report(store, external)?;
     let safe_next = compute_safe_next(store, cwd)?;
     let session_ok = doctor.ok && safe_next.ready;
