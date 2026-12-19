@@ -168,7 +168,10 @@ cleanup() {
   [[ -z $stage_dir ]] || rm -rf -- "$stage_dir"
   return 0
 }
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+# Run main unless sourced (tests source this file for platform_target). Bash
+# leaves BASH_SOURCE empty when the script arrives on stdin, as in the
+# documented `curl ... | bash`, so fall back to $0 there or main never runs.
+if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then
   set -euo pipefail
   work_dir=''
   stage_dir=''

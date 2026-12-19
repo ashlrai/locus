@@ -248,11 +248,11 @@ fn engagement_init_plans_binding_meta_workspace_and_readme() {
         .map(|c| c["target"].as_str().unwrap())
         .collect();
     assert!(
-        targets[0].ends_with("bindings/eng-acme.toml"),
+        std::path::Path::new(targets[0]).ends_with("bindings/eng-acme.toml"),
         "{targets:?}"
     );
     assert!(
-        targets[1].ends_with("engagements/eng-acme.json"),
+        std::path::Path::new(targets[1]).ends_with("engagements/eng-acme.json"),
         "{targets:?}"
     );
     assert!(targets[2].ends_with(".locus.toml"), "{targets:?}");
@@ -275,10 +275,10 @@ fn engagement_close_plans_meta_update_and_keeps_binding_and_vault() {
     let p = plan(root, &["engagement", "close", "acme"]);
     assert_eq!(p["command"], "locus engagement close acme");
     assert_eq!(actions(&p), ["create"]);
-    assert!(p["changes"][0]["target"]
-        .as_str()
-        .unwrap()
-        .ends_with("engagements/acme.json"));
+    assert!(
+        std::path::Path::new(p["changes"][0]["target"].as_str().unwrap())
+            .ends_with("engagements/acme.json")
+    );
     assert!(notes(&p)
         .iter()
         .any(|n| n.contains("binding file and vault secrets are kept")));
@@ -602,10 +602,10 @@ fn binding_rm_and_migrate_and_offboard_plan_deletes() {
     let p = plan(root, &["binding", "rm", "acme", "--yes"]);
     assert_eq!(p["command"], "locus binding rm acme");
     assert_eq!(actions(&p), ["delete"]);
-    assert!(p["changes"][0]["target"]
-        .as_str()
-        .unwrap()
-        .ends_with("bindings/acme.toml"));
+    assert!(
+        std::path::Path::new(p["changes"][0]["target"].as_str().unwrap())
+            .ends_with("bindings/acme.toml")
+    );
 
     // An env: ref needs no migration: zero changes + the --write note.
     let p = plan(root, &["binding", "migrate-credential-refs", "acme"]);

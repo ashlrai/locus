@@ -16,7 +16,7 @@ pub enum LocusError {
     #[error(
         "binding not found: {0} — no binding with that alias or id exists in $LOCUS_HOME/bindings; \
          list aliases with `locus binding list` or create one with `locus binding add {add}`",
-        add = safe_alias_arg(.0)
+        add = crate::recovery::alias_or_placeholder(.0)
     )]
     BindingNotFound(String),
 
@@ -66,9 +66,6 @@ pub enum LocusError {
         policy: PathBuf,
         allowed: Vec<String>,
     },
-
-    #[error("workspace requires an active pin (require_pin = true in .locus.toml); run `locus enter <alias>` (`locus binding list` shows aliases)")]
-    PinRequired,
 
     // The wrapped errors below are deliberately NOT `#[source]`/`#[from]`:
     // the Display already carries the inner text, and a source would make
@@ -138,19 +135,56 @@ impl LocusError {
     }
 }
 
+impl LocusError {
+    /// A state file Locus owns that failed to read or parse. Names the file,
+    /// says what is wrong without echoing any of its content (serde errors can
+    /// quote values), and gives the command that recovers. `err` is a
+    /// `serde_json` error for the parse case, `None` for an unreadable file.
+    pub fn damaged_state(
+        what: &str,
+        path: &Path,
+        read_err: Option<&std::io::Error>,
+        parse_err: Option<&serde_json::Error>,
+        fix: &str,
+    ) -> Self {
+        let why = match (read_err, parse_err) {
+            (Some(io), _) => format!("could not be read: {}", io_reason(io)),
+            (None, Some(e)) if e.is_eof() => format!(
+                "is cut off (JSON ends early at line {}, column {})",
+                e.line(),
+                e.column()
+            ),
+            (None, Some(e)) if e.is_data() => {
+                "has the wrong fields or values for this release".to_string()
+            }
+            (None, Some(e)) => format!(
+                "is not valid JSON (line {}, column {})",
+                e.line(),
+                e.column()
+            ),
+            (None, None) => "is unreadable".to_string(),
+        };
+        Self::msg(format!(
+            "{what} {} {why}; Locus fails closed on it — {fix}",
+            path.display()
+        ))
+    }
+}
+
+/// `Permission denied`, not `Permission denied (os error 13)`.
+fn io_reason(e: &std::io::Error) -> String {
+    let s = e.to_string();
+    match s.split_once(" (os error") {
+        Some((head, _)) => head.to_string(),
+        None => s,
+    }
+}
+
 fn allowed_list(allowed: &[String]) -> String {
     if allowed.is_empty() {
         "none".into()
     } else {
         allowed.join(", ")
-    }
-}
-
-fn safe_alias_arg(alias: &str) -> &str {
-    if crate::recovery::is_plain_alias(alias) {
-        alias
-    } else {
-        "<alias>"
     }
 }
 
@@ -170,6 +204,42 @@ mod tests {
             "binding `personal` is not allowed in this workspace (/w/.locus.toml allows: acme, acme-ro); \
              enter an allowed binding, add `personal` to allowed_bindings in /w/.locus.toml, or pass --force"
         );
+    }
+
+    #[test]
+    fn damaged_state_names_file_and_fix_without_quoting_content() {
+        let bad = serde_json::from_str::<serde_json::Value>("{\"secret-ish\": nope}").unwrap_err();
+        let err = LocusError::damaged_state(
+            "session file",
+            Path::new("/h/sessions/active.json"),
+            None,
+            Some(&bad),
+            "run `locus leave --force`",
+        )
+        .to_string();
+        assert!(
+            err.contains("session file /h/sessions/active.json is not valid JSON (line 1, column"),
+            "{err}"
+        );
+        assert!(err.contains("run `locus leave --force`"), "{err}");
+        assert!(
+            !err.contains("secret-ish") && !err.contains("nope"),
+            "{err}"
+        );
+
+        let cut = serde_json::from_str::<serde_json::Value>("{\"a\":").unwrap_err();
+        let err =
+            LocusError::damaged_state("x", Path::new("/p"), None, Some(&cut), "fix").to_string();
+        assert!(err.contains("is cut off"), "{err}");
+
+        let io = std::io::Error::from_raw_os_error(13);
+        let err =
+            LocusError::damaged_state("x", Path::new("/p"), Some(&io), None, "fix").to_string();
+        assert!(
+            err.contains("could not be read: Permission denied;"),
+            "{err}"
+        );
+        assert!(!err.contains("os error"), "{err}");
     }
 
     #[test]
@@ -197,7 +267,6 @@ mod tests {
                 LocusError::SessionFrozen("drift".into()),
                 "`locus binding show <alias>`",
             ),
-            (LocusError::PinRequired, "`locus enter <alias>`"),
             (
                 LocusError::AuthorityAnchorUnavailable("no supervised broker".into()),
                 "human re-pin required: run `locus enter <alias>` from an operator shell",
@@ -260,43 +329,18 @@ mod tests {
 
     #[test]
     fn shared_refusals_name_the_command_that_fixes_them() {
-        for (text, needle) in [
-            (
-                crate::store::RENEW_EXPLICIT_SESSION_MSG,
-                "`unset LOCUS_SESSION_ID`",
-            ),
-            (
-                crate::adapter_trust::validate_trust_key_id("a:b")
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .leak(),
-                "`locus adapter trust add --id my-key --ed25519-pub <b64>`",
-            ),
-            (
-                crate::seal::SealKey::from_hex_file(std::path::Path::new("/h/daemon.key"), "zz")
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .leak(),
-                "`locus init`",
-            ),
-            (
-                crate::graph::decrypt_graph(b"x", "")
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .leak(),
-                "LOCUS_GRAPH_PASSPHRASE",
-            ),
-        ] {
-            assert!(text.contains(needle), "{text}");
-        }
-        let seal = crate::seal::SealKey::from_hex_file(std::path::Path::new("/h/daemon.key"), "zz")
+        let trust = crate::adapter_trust::validate_trust_key_id("a:b")
             .err()
             .unwrap()
             .to_string();
-        assert!(seal.contains("/h/daemon.key"), "{seal}");
-        assert!(!seal.contains("zz"), "{seal}");
+        assert!(
+            trust.contains("`locus adapter trust add --id my-key --ed25519-pub <b64>`"),
+            "{trust}"
+        );
+        let graph = crate::graph::decrypt_graph(b"x", "")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(graph.contains("LOCUS_GRAPH_PASSPHRASE"), "{graph}");
     }
 }

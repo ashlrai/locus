@@ -4,6 +4,9 @@
 
 #![cfg(unix)]
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::text;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -21,10 +24,7 @@ fn fixture() -> Fixture {
     };
     let qs = f.locus(&["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    f.cap = std::fs::read_to_string(f.home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    f.cap = common::read_cap(f.home.path()).trim().to_string();
     f
 }
 
@@ -63,14 +63,6 @@ impl Fixture {
         let out = self.locus(&["status", "--oneline"]);
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
-}
-
-fn text(out: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
 }
 
 fn no_refs(t: &str) {

@@ -204,10 +204,10 @@ locus approve deny appr_…
 
 | Command | Purpose |
 |---------|---------|
-| `locus approve list [--limit N]` | Pending rows (default 50; alias `approve pending`); shows authoritative `0/N` and advisory assertion count |
+| `locus approve list [--limit N]` | Pending rows (default 50; alias `approve pending`); shows `grants n/N`, where n counts local advisory labels, not authority (`approve status` shows authoritative `0/N`) |
 | `locus approve grant <id> [--as P] [--touchid] [--ttl DUR]` | Records an untrusted local advisory label only; confirmation is not identity authority. `--touchid` is a macOS confirm dialog (not biometric identity) and is refused with `--json`. `--ttl` (1s..24h) is reserved for external authority; local advisory records ignore it |
 | `locus approve status <id>` | Full record with explicit trust and disabled authority state |
-| `locus approve wait <id> [--timeout 120\|2m] [--interval-ms 500]` | Poll until approved / denied / timeout (exit non-zero on deny/timeout); `--timeout` takes bare seconds or 90s / 2m / 1h (default 120); `--interval-ms` sets the poll interval (default 500) |
+| `locus approve wait <id> [--timeout 120\|2m] [--interval-ms 500]` | Poll until approved / denied / timeout (exit non-zero on deny/timeout). `--timeout` takes bare seconds or 90s / 2m / 1h (default 120); durations above the signed 64-bit nanosecond limit (about 292 years) or outside the system clock's range are refused. `--interval-ms` sets the poll interval (default 500). |
 | `locus approve deny <id>` | Terminal deny |
 
 Label default: `--as` → `LOCUS_PRINCIPAL` → `$USER`. These are caller-controlled strings, not authenticated identities.

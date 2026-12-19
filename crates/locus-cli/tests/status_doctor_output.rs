@@ -28,18 +28,40 @@ impl Sandbox {
     }
 
     fn normalized(&self, bytes: &[u8]) -> String {
-        String::from_utf8(bytes.to_vec())
-            .unwrap()
-            .replace(
-                self.home.path().canonicalize().unwrap().to_str().unwrap(),
-                "<HOME>",
-            )
-            .replace(
-                self.cwd.path().canonicalize().unwrap().to_str().unwrap(),
-                "<CWD>",
-            )
-            .replace(self.home.path().to_str().unwrap(), "<HOME>")
-            .replace(self.cwd.path().to_str().unwrap(), "<CWD>")
+        let mut out = String::from_utf8(bytes.to_vec()).unwrap();
+        let home_canon = self.home.path().canonicalize().unwrap();
+        let cwd_canon = self.cwd.path().canonicalize().unwrap();
+        for (path, token) in [
+            (home_canon.as_path(), "<HOME>"),
+            (cwd_canon.as_path(), "<CWD>"),
+            (self.home.path(), "<HOME>"),
+            (self.cwd.path(), "<CWD>"),
+        ] {
+            let raw = path.to_str().unwrap();
+            let json_escaped = raw.replace('\\', "\\\\");
+            out = out.replace(&json_escaped, token).replace(raw, token);
+        }
+        #[cfg(windows)]
+        {
+            // Path separators only: a blanket backslash rewrite would also turn
+            // the JSON escape \" (as in `\\"$(locus hook bash)\\"`) into `/"`.
+            out = out.replace("\\\\", "/");
+            let mut normalized = String::with_capacity(out.len());
+            let mut chars = out.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.peek() {
+                        Some('"') | Some('\\') | Some('n') | Some('r') | Some('t') | Some('u')
+                        | Some('/') => normalized.push(c),
+                        _ => normalized.push('/'),
+                    }
+                } else {
+                    normalized.push(c);
+                }
+            }
+            out = normalized;
+        }
+        out
     }
 }
 

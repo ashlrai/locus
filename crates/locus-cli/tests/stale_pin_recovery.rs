@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::stderr;
+use common::{bash_command, stderr};
 
 const RECOVERY_TAIL: &str =
     "# If enter refuses an invalid or unreadable pin, run: locus leave --force && locus enter";
@@ -143,11 +143,7 @@ fn documented_broker_recovery_commands_work_in_order() {
                 edit_active(home.path(), false, |s| s.seal = "deadbeef".into());
             }
             let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-            let path = format!(
-                "{}:{}",
-                bin_dir.display(),
-                std::env::var("PATH").unwrap_or_default()
-            );
+            let path = bash_path_with_bin(bin_dir);
             // Preserve the hooked shell between enter and the conditional manual
             // fallback, just as the guide instructs the operator to do.
             let script = if damaged {
@@ -156,7 +152,7 @@ fn documented_broker_recovery_commands_work_in_order() {
             } else {
                 format!("set -e\n{enter_first}\nexit $?")
             };
-            let out = Command::new("bash")
+            let out = bash_command()
                 .arg("-c")
                 .arg(script)
                 .env("PATH", path)
@@ -170,8 +166,9 @@ fn documented_broker_recovery_commands_work_in_order() {
                 .expect("bash runs");
             assert!(
                 out.status.success(),
-                "documented recovery failed: {}",
-                stderr(&out)
+                "documented recovery failed: {}\nstdout: {}",
+                stderr(&out),
+                String::from_utf8_lossy(&out.stdout)
             );
             let audit = std::fs::read_to_string(home.path().join("audit/events.jsonl")).unwrap();
             assert_eq!(audit.contains("session.force_leave"), damaged);
@@ -224,8 +221,7 @@ fn pin_in_exited_shell(home: &Path, cwd: &Path) -> String {
         .status()
         .expect("sh runs");
     assert!(status.success());
-    let cap = std::fs::read_to_string(home.join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home);
     let cap = cap.trim().to_string();
     // The broker notices its supervisor is gone; wait until whoami fails.
     for _ in 0..100 {
@@ -237,14 +233,36 @@ fn pin_in_exited_shell(home: &Path, cwd: &Path) -> String {
     panic!("pin stayed verifiable after its supervising shell exited");
 }
 
+/// PATH for a Bash child with the locus binary directory prepended. Bash (Git
+/// Bash on Windows too) splits PATH on `:`, so a native `D:\dir` entry would
+/// be cut at the drive colon; hand Bash the POSIX spelling `/d/dir` instead.
+fn bash_path_with_bin(bin_dir: &Path) -> String {
+    let dir = bin_dir.display().to_string();
+    #[cfg(windows)]
+    let dir = {
+        let forward = dir
+            .strip_prefix(r"\\?\\")
+            .unwrap_or(&dir)
+            .replace('\\', "/");
+        let bytes = forward.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+            format!(
+                "/{}/{}",
+                (bytes[0] as char).to_ascii_lowercase(),
+                forward[2..].trim_start_matches('/')
+            )
+        } else {
+            forward
+        }
+    };
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    format!("{dir}{sep}{}", std::env::var("PATH").unwrap_or_default())
+}
+
 /// Render `_locus_prompt` from `locus hook bash` (raw, with color codes).
 fn hook_prompt(home: &Path, cwd: &Path, cap: &str) -> String {
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = bash_path_with_bin(bin_dir);
     let out = Command::new("bash")
         .arg("-c")
         .arg("eval \"$(locus hook bash)\"; _locus_prompt")
@@ -270,7 +288,7 @@ fn force_recovery_without_an_active_pin_preserves_state() {
         .output()
         .unwrap();
     assert!(qs.status.success(), "quickstart: {}", stderr(&qs));
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let leave = locus_cmd(home.path(), cwd.path(), cap.trim(), &["leave"])
         .env_remove("LOCUS_SESSION_ID")
         .output()
@@ -530,6 +548,7 @@ fn stale_pin_recovery_never_names_a_missing_binding() {
 /// capability exported: the hook exports it, `locus enter` replaces the dead
 /// pin on its own (audited `session.replace_stale`), and the forced-leave
 /// fallback remains a comment and never runs.
+#[cfg(unix)]
 #[test]
 fn printed_dead_broker_hint_works_verbatim() {
     let home = tempfile::tempdir().unwrap();
@@ -547,11 +566,7 @@ fn printed_dead_broker_hint_works_verbatim() {
     let before = replace_stale_audits(home.path());
 
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = bash_path_with_bin(bin_dir);
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!("set -e\n{hint}\nlocus whoami\nexit $?"))
@@ -581,6 +596,7 @@ fn printed_dead_broker_hint_works_verbatim() {
 /// An unrelated enter failure must not force-clear the old session when the
 /// operator runs the printed line. In this case the binding disappears after
 /// the hint was generated.
+#[cfg(unix)]
 #[test]
 fn printed_dead_broker_hint_does_not_force_leave_on_enter_failure() {
     let home = tempfile::tempdir().unwrap();
@@ -598,11 +614,7 @@ fn printed_dead_broker_hint_does_not_force_leave_on_enter_failure() {
     let before = std::fs::read(&active_path).unwrap();
     std::fs::remove_file(home.path().join("bindings/personal.toml")).unwrap();
     let bin_dir = Path::new(env!("CARGO_BIN_EXE_locus")).parent().unwrap();
-    let path = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let path = bash_path_with_bin(bin_dir);
     let out = Command::new("bash")
         .arg("-c")
         .arg(hint)
@@ -635,13 +647,14 @@ fn supervised_mcp_fallback_on_dead_pin_names_the_recovery() {
     let cap = pin_in_exited_shell(home.path(), cwd.path());
 
     // Stub locus-mcp that exits at once; only locus's own stderr is asserted.
-    let stub = cwd.path().join("fake-locus-mcp");
-    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    let stub = cwd.path().join("fake-locus-mcp");
+    #[cfg(not(unix))]
+    let stub = cwd.path().join("fake-locus-mcp.cmd");
+    #[cfg(unix)]
+    common::write_executable_script(&stub, "#!/bin/sh\nexit 0\n", 0o755);
+    #[cfg(not(unix))]
+    std::fs::write(&stub, "@exit /b 0\r\n").unwrap();
 
     let out = locus_fail_closed(
         home.path(),
@@ -728,7 +741,7 @@ fn live_pin_replacement_still_runs_authorize_control() {
         .output()
         .unwrap();
     assert!(qs.status.success(), "quickstart: {}", stderr(&qs));
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let cap = cap.trim();
     assert!(locus(home.path(), cwd.path(), cap, &["whoami"])
         .status
@@ -918,7 +931,7 @@ fn dead_pin_without_persisted_capability_is_refused() {
         .status()
         .unwrap();
     assert!(status.success());
-    assert!(!home.path().join("control_capability").exists());
+    assert!(!locus_core::control_capability_file(home.path()).exists());
     let before = active_bytes(home.path());
     wait_dead(home.path(), cwd.path(), &cap);
 

@@ -1,5 +1,7 @@
 //! Missing agent-contract coverage recut from #358; #343 is already covered
 //! by `whoami_reports_a_set_binding_credential_without_exposing_it` on main.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use serde_json::Value;
 use std::process::Command;
@@ -23,7 +25,7 @@ fn whoami_reports_empty_environment_credential_as_present() {
     };
     let setup = command().arg("quickstart").output().unwrap();
     assert!(setup.status.success(), "quickstart failed");
-    let cap = std::fs::read_to_string(home.join("control_capability")).unwrap();
+    let cap = common::read_cap(&home);
 
     // Availability means the reference resolves, not that its value is valid.
     // Keep the empty value scoped to this child; never inherit operator identity.

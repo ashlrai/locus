@@ -20,8 +20,8 @@
 //
 //   <!-- disc:KEY --> ...generated... <!-- /disc:KEY -->
 //
-// Current keys: version (eyebrow label) and json-ld (the SoftwareApplication
-// script block). The marker namespace is `disc:`; freshness.mjs owns `fresh:`.
+// Current keys: version (footer label) and json-ld (the SoftwareApplication
+// script block). The marker namespace is `disc:`; scripts/freshness owns `fresh:`.
 //
 // Usage:
 //   node apps/web/discoverability.mjs           rewrite all assets in place
@@ -49,7 +49,6 @@ const REPO_RAW = 'https://raw.githubusercontent.com/ashlrai/locus/main';
 const PUBLIC_RAW = `${REPO_RAW}/apps/web/public`;
 export const MCP_NAME = 'io.github.ashlrai/locus-mcp';
 export const MCP_PACKAGE = '@ashlrai/locus-mcp';
-export const NPM_PACKAGE = 'locus-cli';
 
 const read = (root, rel) => readFileSync(join(root, rel), 'utf8');
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
@@ -557,39 +556,39 @@ function drawText(px, width, x, y, text, scale, [r, g, b]) {
 }
 
 export function renderOgPng({ version }) {
-  const W = 1200, H = 630;
-  const px = Buffer.alloc(W * H * 3);
-  const put = (x, y, [r, g, b]) => {
-    if (x < 0 || y < 0 || x >= W || y >= H) return;
-    const i = (y * W + x) * 3;
-    px[i] = r; px[i + 1] = g; px[i + 2] = b;
+  const width = 1200, height = 630;
+  const canvas = [7, 9, 15], ink = [244, 246, 251];
+  const accent = [129, 140, 248], secondary = [155, 165, 188];
+  const px = Buffer.alloc(width * height * 3, Buffer.from(canvas));
+  const rect = (x, y, w, h, color) => {
+    const fill = Buffer.from(color);
+    for (let row = y; row < y + h; row++) {
+      const start = (row * width + x) * 3;
+      px.fill(fill, start, start + w * 3);
+    }
   };
-  // background #0a0a0a
-  for (let i = 0; i < px.length; i += 3) { px[i] = 10; px[i + 1] = 10; px[i + 2] = 10; }
-  // faint grid every 48px, fading toward the bottom like the page mask
-  for (let y = 0; y < H; y++) {
-    const a = Math.max(0, 1 - y / (H * 0.72)) * 0.05;
-    const g = Math.round(10 + 245 * a);
-    for (let x = 0; x < W; x += 48) for (let yy = y; yy < Math.min(y + 1, H); yy++) put(x, yy, [g, g, g]);
-    for (let x = 0; x < W; x++) if (y % 48 === 0) put(x, y, [g, g, g]);
-  }
-  // brand row: dot + "locus"
-  const cx = 80, cy = 84;
-  for (let dy = -9; dy <= 9; dy++) for (let dx = -9; dx <= 9; dx++) {
-    const d = Math.hypot(dx, dy);
-    if (d <= 5) put(cx + dx, cy + dy, [240, 240, 240]);
-    else if (d <= 9) put(cx + dx, cy + dy, [34, 34, 34]);
-  }
-  drawText(px, W, cx + 26, cy - 21, 'locus', 6, [240, 240, 240]);
-  // hero
-  drawText(px, W, 78, 236, 'wrong account,', 11, [232, 232, 232]);
-  drawText(px, W, 78, 344, 'impossible.', 11, [85, 85, 85]);
-  // subline
-  drawText(px, W, 80, 496, 'identity plane for coding agents', 4, [138, 138, 138]);
-  // footer row
-  drawText(px, W, 80, 574, 'github.com/ashlrai/locus', 3, [85, 85, 85]);
-  drawText(px, W, 900, 574, `mit - v${version}`, 3, [85, 85, 85]);
-  return encodePng(W, H, px);
+  const disc = (cx, cy, radius, color) => {
+    for (let y = -radius; y <= radius; y++) {
+      const span = Math.floor(Math.sqrt(radius * radius - y * y));
+      rect(cx - span, cy + y, span * 2 + 1, 1, color);
+    }
+  };
+
+  // Use the same single raised pin as the site's identity mark.
+  rect(72, 57, 56, 56, [17, 23, 38]);
+  rect(80, 96, 40, 3, accent);
+  rect(98, 80, 4, 18, accent);
+  disc(100, 77, 8, accent);
+  disc(100, 77, 3, canvas);
+  drawText(px, width, 148, 64, 'locus', 6, ink);
+  drawText(px, width, 74, 170, 'identity plane for coding agents', 4, secondary);
+  drawText(px, width, 72, 243, 'wrong account,', 11, ink);
+  drawText(px, width, 72, 351, 'impossible.', 11, [163, 172, 250]);
+
+  rect(72, 514, 1056, 2, [39, 44, 59]);
+  drawText(px, width, 72, 548, 'locus.ashlr.ai', 4, secondary);
+  drawText(px, width, 850, 548, `mit - v${version}`, 3, secondary);
+  return encodePng(width, height, px);
 }
 
 // ---------- index.html generated regions ----------

@@ -6,7 +6,7 @@ use crate::approval::{
 };
 use crate::authority_anchor::{self, ValidationMode};
 use crate::autopin::{self, AutoPinTarget};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::autopin_write::write_default_binding_with_sync;
 use crate::autopin_write::{read_locus_toml_nofollow, write_default_binding};
 use crate::binding::{validate_name_component, Binding, BindingSummary, ProviderBinding};
@@ -29,19 +29,10 @@ use crate::session::{
 use crate::ticket::{self, CapabilityTicket};
 use crate::workspace::{find_workspace, WorkspaceConfig};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// `locus renew` refused because an explicit session is selected (shared with `--dry-run`).
-pub const RENEW_EXPLICIT_SESSION_MSG: &str = "locus renew only renews the active.json pin; \
-run `unset LOCUS_SESSION_ID` and retry (CI and run sessions are re-minted, not renewed)";
-
-/// A renewed expiry overflowed: the binding's TTL policy is absurdly large.
-const RENEW_RANGE_MSG: &str = "renew expiry out of range: the binding's policy.max_ttl or \
-policy.max_session_lifetime is too large; review it with `locus binding show <alias>` and set a \
-realistic value (for example `8h`), then `locus renew`";
+use std::sync::{Mutex, OnceLock};
 
 /// Home directory permissions (unix): [`Store::open`] creates a missing
 /// `$LOCUS_HOME` with mode 0700. An existing home that is a real directory
@@ -82,6 +73,18 @@ fn local_control_required(operation: &str) -> LocusError {
         "{operation} requires an authenticated local-control session: the active pin was minted \
          for a CI, run, or delegated session, which cannot drive the control plane — \
          human re-pin required: `locus leave --force`, then `locus enter <alias>` from an operator shell"
+    ))
+}
+
+/// The seal key file exists but does not hold a key. Pins sealed with the lost
+/// key cannot be verified again, so the fix mints a new one and re-pins. The
+/// text never quotes the file (a hex parse error would echo a key character).
+fn seal_key_corrupt(path: &Path) -> LocusError {
+    let p = path.display();
+    LocusError::msg(format!(
+        "seal key {p} is corrupt (expected 64 hex characters): it was edited or truncated, so \
+         existing pins can no longer be verified — move it aside with `mv {p} {p}.bad`, run \
+         `locus init` to mint a new key, then `locus enter <alias>`"
     ))
 }
 
@@ -213,13 +216,43 @@ pub struct PinResolution {
     pub ttl: Duration,
     /// `flag` | `binding_default` | `max_ttl`.
     pub ttl_source: &'static str,
+    /// `--force` let a binding outside `allowed_bindings` through.
+    pub workspace_override: bool,
 }
 
-#[derive(Debug, Clone)]
 pub struct Store {
     home: PathBuf,
     /// Opened with [`Store::open_existing`]: never mint a seal key.
     existing_only: bool,
+    /// The seal key as first resolved by this store. `Store::open` already
+    /// mints-or-reads `daemon.key` once; before this cache every
+    /// `seal_key()` repeated the stat + open + read + hex parse — several
+    /// times inside one `whoami`/`exec`, and on every locus-mcp request.
+    /// Clones share the entry (same home ⇒ same key). `existing_only`
+    /// stores never populate it: their per-call strict file check is kept.
+    /// `daemon.key` has no runtime rotation path, so a process's cached key
+    /// is current; the authority broker remains the per-call live check.
+    seal_key: std::sync::Arc<std::sync::OnceLock<SealKey>>,
+}
+
+// Hand-rolled: `seal_key` holds secret material and must never be printed.
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("home", &self.home)
+            .field("existing_only", &self.existing_only)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for Store {
+    fn clone(&self) -> Self {
+        Self {
+            home: self.home.clone(),
+            existing_only: self.existing_only,
+            seal_key: self.seal_key.clone(),
+        }
+    }
 }
 
 /// A pinned session with each of its bindings, keyed by alias in
@@ -260,6 +293,7 @@ impl Store {
         let s = Self {
             home,
             existing_only: false,
+            seal_key: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
         // Ensure seal key exists
         let _ = s.seal_key()?;
@@ -281,7 +315,14 @@ impl Store {
             "archives",
             "runtime",
         ] {
-            fs::create_dir_all(home.join(dir))?;
+            // `create_dir_all` issues a failing mkdir before it stats an
+            // existing directory; the steady state is "already there", so
+            // probe first (one stat instead of mkdir + stat, nine times per
+            // open, which every MCP request pays).
+            let path = home.join(dir);
+            if !path.is_dir() {
+                fs::create_dir_all(&path)?;
+            }
         }
         Ok(home)
     }
@@ -294,7 +335,7 @@ impl Store {
         let home = home.into();
         let not_initialized = || {
             LocusError::msg(format!(
-                "{} is not initialized (no seal key)",
+                "{} is not initialized (no seal key): run `locus quickstart` (or `locus init`) to create it, or point LOCUS_HOME at an initialized home",
                 home.display()
             ))
         };
@@ -303,6 +344,7 @@ impl Store {
         let s = Self {
             home: canonical,
             existing_only: true,
+            seal_key: std::sync::Arc::new(std::sync::OnceLock::new()),
         };
         if !s.seal_key_path().exists() && fs::symlink_metadata(s.seal_key_path()).is_err() {
             return Err(not_initialized());
@@ -318,35 +360,43 @@ impl Store {
     }
 
     pub fn bindings_dir(&self) -> PathBuf {
-        self.home.join("bindings")
+        bindings_dir(&self.home)
     }
 
     pub fn workspaces_dir(&self) -> PathBuf {
-        self.home.join("workspaces")
+        workspaces_dir(&self.home)
     }
 
     pub fn approvals_dir(&self) -> PathBuf {
-        self.home.join("approvals")
+        approvals_dir(&self.home)
     }
 
     pub fn engagements_dir(&self) -> PathBuf {
-        self.home.join("engagements")
+        engagements_dir(&self.home)
     }
 
     pub fn archives_dir(&self) -> PathBuf {
-        self.home.join("archives")
+        archives_dir(&self.home)
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        sessions_dir(&self.home)
+    }
+
+    pub fn workers_dir(&self) -> PathBuf {
+        workers_dir(&self.home)
     }
 
     pub fn config_path(&self) -> PathBuf {
-        self.home.join("config.toml")
+        config::config_path(&self.home)
     }
 
     pub fn seal_key_path(&self) -> PathBuf {
-        self.home.join("daemon.key")
+        seal_key_path(&self.home)
     }
 
     pub fn active_session_path(&self) -> PathBuf {
-        self.home.join("sessions").join("active.json")
+        sessions_dir(&self.home).join("active.json")
     }
 
     pub fn audit_path(&self) -> PathBuf {
@@ -368,15 +418,21 @@ impl Store {
         if self.existing_only {
             return self.seal_key_existing();
         }
+        if let Some(key) = self.seal_key.get() {
+            return Ok(key.clone());
+        }
         let path = self.seal_key_path();
-        if path.exists() {
+        let key = if path.exists() {
             let hex = fs::read_to_string(&path)?;
-            SealKey::from_hex_file(&path, hex.trim())
+            SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))?
         } else {
             let key = SealKey::generate();
             crate::fs_atomic::write_private(&path, key.to_hex().as_bytes())?;
-            Ok(key)
-        }
+            key
+        };
+        // `set` can only lose to a same-process racing open; the winner read
+        // or minted the same path a syscall earlier, so reuse its key.
+        Ok(self.seal_key.get_or_init(|| key).clone())
     }
 
     /// Read the existing seal key without ever generating one. Opens with
@@ -386,7 +442,24 @@ impl Store {
     pub fn seal_key_existing(&self) -> Result<SealKey> {
         use std::io::Read as _;
         let path = self.seal_key_path();
-        let refused = |why: &str| LocusError::msg(format!("seal key {}: {why}", path.display()));
+        let p = path.display();
+        // Each refusal says what is wrong with the key file and the command
+        // that fixes it; none of them echoes key material.
+        let refused =
+            |what: &str, fix: &str| LocusError::msg(format!("seal key {p} {what} — {fix}"));
+        let unopenable = |e: &std::io::Error| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                refused(
+                    "is missing: this Locus home is not initialized",
+                    "run `locus quickstart` (or `locus init`) to create it",
+                )
+            } else {
+                refused(
+                    &format!("is unreadable: {e}"),
+                    &format!("it must be a file you own with mode 0600; check it with `ls -l {p}`"),
+                )
+            }
+        };
         #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -396,30 +469,41 @@ impl Store {
                 .open(&path)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(libc::ELOOP) {
-                        refused("is a symlink; refusing")
+                        refused(
+                            "is a symlink: Locus never follows a symlinked seal key",
+                            &format!("see where it points with `ls -l {p}`, then replace the link with the real key file"),
+                        )
                     } else {
-                        refused("missing or unreadable (store not initialized)")
+                        unopenable(&e)
                     }
                 })?;
             let meta = file.metadata()?;
             if !meta.file_type().is_file() {
-                return Err(refused("is not a regular file"));
+                return Err(refused(
+                    "is not a regular file",
+                    &format!("inspect it with `ls -l {p}`, move it aside, then run `locus init` and `locus enter <alias>`"),
+                ));
             }
             // SAFETY: geteuid has no preconditions and cannot fail.
             if meta.uid() != unsafe { libc::geteuid() } {
-                return Err(refused("is not owned by the current user"));
+                return Err(refused(
+                    "is not owned by the current user: Locus only trusts a key you own",
+                    &format!("check the owner with `ls -l {p}`, then run locus as that user or take the file over with `sudo chown \"$(id -un)\" {p}`"),
+                ));
             }
             if meta.mode() & 0o077 != 0 {
-                return Err(refused("must be mode 0600 (group/other access found)"));
+                return Err(refused(
+                    "is readable by group or others (it must be mode 0600)",
+                    &format!("fix it with `chmod 600 {p}`"),
+                ));
             }
             file
         };
         #[cfg(not(unix))]
-        let mut file = fs::File::open(&path)
-            .map_err(|_| refused("missing or unreadable (store not initialized)"))?;
+        let mut file = fs::File::open(&path).map_err(|e| unopenable(&e))?;
         let mut hex = String::new();
         file.by_ref().take(4096).read_to_string(&mut hex)?;
-        SealKey::from_hex_file(&path, hex.trim())
+        SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))
     }
 
     fn issue_session_authority(
@@ -613,7 +697,12 @@ impl Store {
     pub fn renew_active(&self) -> Result<RenewOutcome> {
         authority_anchor::authorize_control(&self.home)?;
         if explicit_session_selected() {
-            return Err(LocusError::msg(RENEW_EXPLICIT_SESSION_MSG));
+            return Err(LocusError::msg(
+                "cannot renew: LOCUS_SESSION_ID selects a CI or run session, and `locus renew` \
+                 only extends the pin made by `locus enter` — run `unset LOCUS_SESSION_ID`, then \
+                 `locus renew` (CI and run sessions are re-minted by `locus ci run` / `locus run`, \
+                 not renewed)",
+            ));
         }
         let Some(mut session) = self.read_active_session_file()? else {
             return Err(LocusError::msg(
@@ -731,7 +820,7 @@ impl Store {
             return Ok(false);
         }
         let raw =
-            fs::read_to_string(&path).map_err(|_| binding_unreadable_error(&binding.alias))?;
+            fs::read_to_string(&path).map_err(|e| binding_unreadable_error(&binding.alias, &e))?;
         let existing = parse_binding_safely(&raw, &binding.alias)?;
         Ok(existing.to_toml()? == binding.to_toml()?)
     }
@@ -755,21 +844,21 @@ impl Store {
         let _lock = crate::credential_migration::lock_bindings(self)?;
         let path = self.bindings_dir().join(format!("{}.toml", binding.alias));
         ensure_under_dir(&self.bindings_dir(), &path)?;
-        // `fs::write` follows a symlink, and a dangling one passes the
-        // containment check above, so a planted `bindings/x.toml` link would
-        // send the binding to wherever it points. Never write through one.
+        // Refuse an existing binding link even when replacement is requested.
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(LocusError::msg(format!(
-                    "binding '{}' is a symlink ({}); refusing to write through it — \
-                     remove it and rerun",
+                    "binding '{}' is a symlink ({}); refusing to write through it because the \
+                     write would land in the link's target — remove the link (`rm {}`), then \
+                     re-run the command",
                     binding.alias,
+                    path.display(),
                     path.display()
                 )));
             }
             Ok(_) if !replace => {
                 let existing = fs::read_to_string(&path)
-                    .map_err(|_| binding_unreadable_error(&binding.alias))?;
+                    .map_err(|e| binding_unreadable_error(&binding.alias, &e))?;
                 let existing = parse_binding_safely(&existing, &binding.alias)?;
                 if existing.to_toml()? == binding.to_toml()? {
                     return Ok((path, false));
@@ -783,7 +872,7 @@ impl Store {
             }
             _ => {}
         }
-        fs::write(&path, binding.to_toml()?)?;
+        crate::fs_atomic::write_private(&path, binding.to_toml()?.as_bytes())?;
         self.audit("binding.save", &binding.alias, None)?;
         Ok((path, true))
     }
@@ -796,19 +885,24 @@ impl Store {
             || alias_or_id.contains('\0')
         {
             return Err(LocusError::msg(format!(
-                "invalid binding name '{alias_or_id}': path separators and '..' are not allowed"
+                "invalid binding name '{alias_or_id}': path separators and '..' are not allowed; use the alias shown by `locus binding list`"
             )));
         }
         // Prefer alias filename (alias charset validated on save; still constrain join)
         let bindings_lock = self.lock_bindings_for_read()?;
         let by_alias = self.bindings_dir().join(format!("{alias_or_id}.toml"));
-        if by_alias.exists() {
-            ensure_under_dir(&self.bindings_dir(), &by_alias)?;
-            let raw =
-                fs::read_to_string(&by_alias).map_err(|_| binding_unreadable_error(alias_or_id))?;
-            let binding = parse_binding_safely(&raw, alias_or_id)?;
-            validate_loaded_binding(&binding, alias_or_id)?;
-            return Ok(binding);
+        // `ensure_under_dir`'s canonicalize is the existence probe; a separate
+        // `exists()` stat only duplicated it. The symlink check still runs
+        // before the open so an out-of-store link is refused, never read.
+        ensure_under_dir(&self.bindings_dir(), &by_alias)?;
+        match fs::read_to_string(&by_alias) {
+            Ok(raw) => {
+                let binding = parse_binding_safely(&raw, alias_or_id)?;
+                validate_loaded_binding(&binding, alias_or_id)?;
+                return Ok(binding);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(binding_unreadable_error(alias_or_id, &e)),
         }
         drop(bindings_lock);
         // Scan for id match
@@ -821,28 +915,29 @@ impl Store {
     }
 
     pub fn list_bindings(&self) -> Result<Vec<BindingSummary>> {
+        Ok(self
+            .load_bindings()?
+            .iter()
+            .map(BindingSummary::from)
+            .collect())
+    }
+
+    /// Every binding, sorted by file name, read and parsed once under one
+    /// bindings lock. Fails closed on the first unreadable or invalid file.
+    pub fn load_bindings(&self) -> Result<Vec<Binding>> {
         let _lock = self.lock_bindings_for_read()?;
         let mut out = Vec::new();
         let dir = self.bindings_dir();
-        if !dir.exists() {
-            return Ok(out);
-        }
-        let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("toml") {
-                continue;
-            }
+        for (path, raw) in crate::fs_scan::list_files_text(&dir, "toml")? {
             let label = path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .filter(|s| validate_name_component("alias", s).is_ok())
                 .unwrap_or("unknown");
-            let raw = fs::read_to_string(&path).map_err(|_| binding_unreadable_error(label))?;
+            let raw = raw.map_err(|e| binding_unreadable_error(label, &e))?;
             let binding = parse_binding_safely(&raw, label)?;
             validate_loaded_binding(&binding, label)?;
-            out.push(BindingSummary::from(&binding));
+            out.push(binding);
         }
         Ok(out)
     }
@@ -893,7 +988,7 @@ impl Store {
         fs::create_dir_all(self.workspaces_dir())?;
         let path = self.workspaces_dir().join(format!("{name}.toml"));
         ensure_under_dir(&self.workspaces_dir(), &path)?;
-        fs::write(&path, cfg.to_toml()?)?;
+        crate::fs_atomic::write_private(&path, cfg.to_toml()?.as_bytes())?;
         Ok(path)
     }
 
@@ -901,16 +996,7 @@ impl Store {
     pub fn list_workspace_templates(&self) -> Result<Vec<WorkspaceTemplate>> {
         let mut out = Vec::new();
         let dir = self.workspaces_dir();
-        if !dir.exists() {
-            return Ok(out);
-        }
-        let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("toml") {
-                continue;
-            }
+        for (path, raw) in crate::fs_scan::list_files_text(&dir, "toml")? {
             let name = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -919,8 +1005,7 @@ impl Store {
             if name.is_empty() {
                 continue;
             }
-            let raw = fs::read_to_string(&path)?;
-            match WorkspaceConfig::parse(&raw) {
+            match WorkspaceConfig::parse(&raw?) {
                 Ok(config) => out.push(WorkspaceTemplate { name, config }),
                 Err(_) => continue,
             }
@@ -988,12 +1073,23 @@ impl Store {
         let plain = envelope.to_json_bytes()?;
         let encrypted = encrypt_graph(&plain, passphrase)?;
 
-        if let Some(parent) = out.parent() {
-            if !parent.as_os_str().is_empty() {
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)?;
             }
-        }
-        fs::write(out, &encrypted)?;
+            fs::write(out, &encrypted)
+        };
+        write().map_err(|e| {
+            let why = if out.is_dir() {
+                "that path is a directory, not a file".to_string()
+            } else {
+                e.to_string()
+            };
+            LocusError::msg(format!(
+                "cannot write graph file {}: {why} — nothing was exported; choose a file path in a directory you can write to, then re-run `locus graph export --out <file>`",
+                out.display()
+            ))
+        })?;
 
         let binding_aliases: Vec<String> =
             envelope.bindings.iter().map(|b| b.alias.clone()).collect();
@@ -1206,23 +1302,12 @@ impl Store {
         self.pin_with_opts(alias_or_id, cwd, client, force, None, true, ttl)
     }
 
-    /// Experimental namespaced multi-binding pin.
+    /// Experimental namespaced multi-binding pin, with an explicit auto-leave
+    /// TTL request capped by the primary binding's `policy.max_ttl`.
     ///
     /// `aliases` must contain at least two distinct binding aliases. Tools are
     /// exposed as `alias__toolname` in locus-mcp. Primary (first) alias owns
     /// whoami tenant display and seal binding_id.
-    pub fn pin_namespaced(
-        &self,
-        aliases: &[String],
-        cwd: &Path,
-        client: Option<String>,
-        force: bool,
-    ) -> Result<Session> {
-        self.pin_namespaced_with_ttl(aliases, cwd, client, force, None)
-    }
-
-    /// [`Store::pin_namespaced`] with an explicit auto-leave TTL request,
-    /// capped by the primary binding's `policy.max_ttl`.
     pub fn pin_namespaced_with_ttl(
         &self,
         aliases: &[String],
@@ -1248,7 +1333,7 @@ impl Store {
         }
         if seen.len() < 2 {
             return Err(LocusError::msg(
-                "namespaced pin requires at least two distinct bindings",
+                "namespaced pin requires at least two distinct bindings: pass them as `--ns <alias1>,<alias2>` (list aliases with `locus binding list`), or pin one with `locus enter <alias>`",
             ));
         }
         let primary = seen[0].clone();
@@ -1312,8 +1397,7 @@ impl Store {
     }
 
     pub fn run_session_path(&self, suffix: &str) -> PathBuf {
-        self.home
-            .join("sessions")
+        self.sessions_dir()
             .join(format!("run-{}.json", sanitize_session_suffix(suffix)))
     }
 
@@ -1368,8 +1452,7 @@ impl Store {
     }
 
     pub fn ci_session_path(&self, suffix: &str) -> PathBuf {
-        self.home
-            .join("sessions")
+        self.sessions_dir()
             .join(format!("ci-{}.json", sanitize_session_suffix(suffix)))
     }
 
@@ -1390,7 +1473,7 @@ impl Store {
         if !wh.exists() {
             return;
         }
-        let Ok(workers_root) = self.home.join("workers").canonicalize() else {
+        let Ok(workers_root) = self.workers_dir().canonicalize() else {
             return;
         };
         let Ok(canonical) = wh.canonicalize() else {
@@ -1407,7 +1490,7 @@ impl Store {
         self.revoke_session_authority(session)?;
         self.remove_worker_home_if_safe(&session.worker_home);
         if path.exists()
-            && path.starts_with(self.home.join("sessions"))
+            && path.starts_with(self.sessions_dir())
             && path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1452,12 +1535,8 @@ impl Store {
         force: bool,
     ) -> Result<(Session, McpGrant, String)> {
         let (session, _ci_path) = self.create_ci_session(alias_or_id, cwd, force, ttl)?;
-        let mut id_bytes = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut id_bytes);
-        let grant_id = hex::encode(id_bytes);
-        let mut secret_bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut secret_bytes);
-        let secret = hex::encode(secret_bytes);
+        let grant_id = crate::seal::random_hex(8);
+        let secret = crate::seal::random_hex(32);
         let token = format!("lmt_{grant_id}.{secret}");
         let token_seal = self
             .seal_key()?
@@ -1469,15 +1548,15 @@ impl Store {
             session_id: session.session_id.clone(),
             binding_alias: session.binding_alias.clone(),
             tenant: session.tenant.clone(),
-            created_at: Utc::now().to_rfc3339(),
+            created_at: crate::time::now_rfc3339(),
             expires_at: session.expires_at,
             label,
             revoked: false,
         };
         fs::create_dir_all(self.mcp_grants_dir())?;
-        let path = self
-            .mcp_grant_path(&grant_id)
-            .ok_or_else(|| LocusError::msg("invalid grant id"))?;
+        let path = self.mcp_grant_path(&grant_id).ok_or_else(|| {
+            LocusError::msg("invalid grant id: list grants with `locus mcp list`")
+        })?;
         // Fail closed on grant_id collision: never overwrite an existing
         // grant record (create_new / O_EXCL semantics).
         crate::fs_atomic::write_private_new(
@@ -1526,15 +1605,8 @@ impl Store {
     /// All grant records (operator surface: `locus mcp list`, doctor).
     pub fn list_mcp_grants(&self) -> Result<Vec<McpGrant>> {
         let dir = self.mcp_grants_dir();
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
         let mut out = Vec::new();
-        for entry in fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
+        for path in crate::fs_scan::list_files(&dir, "json")? {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
@@ -1651,7 +1723,7 @@ impl Store {
         {
             return Ok(None);
         }
-        let dir = self.home.join("sessions");
+        let dir = self.sessions_dir();
         if !dir.exists() {
             return Ok(None);
         }
@@ -1659,8 +1731,11 @@ impl Store {
         if let Some(tail) = session_id.strip_prefix("ses_") {
             let ci = self.ci_session_path(tail);
             if ci.exists() {
-                let raw = fs::read_to_string(&ci)?;
-                let s: Session = serde_json::from_str(&raw)?;
+                // Same checks, and the same named-file errors, as every other
+                // session read; the id comparison below is the only difference.
+                let s = self
+                    .read_session_resolved(&ci, SessionBackingType::Ci)?
+                    .session;
                 if s.session_id == session_id {
                     return Ok(Some(ci));
                 }
@@ -1673,15 +1748,8 @@ impl Store {
             }
         }
         // Scan remaining session files
-        for ent in fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
-            let path = ent.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let raw = match fs::read_to_string(&path) {
-                Ok(r) => r,
-                Err(_) => continue,
-            };
+        for (path, raw) in crate::fs_scan::list_files_text(&dir, "json")? {
+            let Ok(raw) = raw else { continue };
             if let Ok(s) = serde_json::from_str::<Session>(&raw) {
                 if s.session_id == session_id {
                     return Ok(Some(path));
@@ -1734,14 +1802,18 @@ impl Store {
     ) -> Result<PinResolution> {
         let binding = self.load_binding(alias_or_id)?;
         let ws = find_workspace(cwd)?;
+        let mut workspace_override = false;
 
         if let Some((ref policy, ref cfg)) = ws {
-            if !cfg.allows(&binding.alias) && !cfg.allows(&binding.id) && !force {
-                return Err(LocusError::binding_not_allowed(
-                    &binding.alias,
-                    policy,
-                    &cfg.allowed_bindings,
-                ));
+            if !cfg.allows(&binding.alias) && !cfg.allows(&binding.id) {
+                if !force {
+                    return Err(LocusError::binding_not_allowed(
+                        &binding.alias,
+                        policy,
+                        &cfg.allowed_bindings,
+                    ));
+                }
+                workspace_override = true;
             }
         }
 
@@ -1752,12 +1824,15 @@ impl Store {
             for alias in extra {
                 let b = self.load_binding(&alias)?;
                 if let Some((ref policy, ref cfg)) = ws {
-                    if !cfg.allows(&b.alias) && !cfg.allows(&b.id) && !force {
-                        return Err(LocusError::binding_not_allowed(
-                            &b.alias,
-                            policy,
-                            &cfg.allowed_bindings,
-                        ));
+                    if !cfg.allows(&b.alias) && !cfg.allows(&b.id) {
+                        if !force {
+                            return Err(LocusError::binding_not_allowed(
+                                &b.alias,
+                                policy,
+                                &cfg.allowed_bindings,
+                            ));
+                        }
+                        workspace_override = true;
                     }
                 }
                 if b.alias == binding.alias {
@@ -1800,6 +1875,7 @@ impl Store {
             workspace: ws,
             ttl,
             ttl_source,
+            workspace_override,
         })
     }
 
@@ -1831,8 +1907,8 @@ impl Store {
             workspace: ws,
             ttl,
             ttl_source,
+            workspace_override,
         } = self.resolve_pin(alias_or_id, cwd, force, extra_namespaces, ttl_override)?;
-
         let source = if let Some(src) = source_override {
             src
         } else if client.as_deref() == Some("run") {
@@ -1855,8 +1931,7 @@ impl Store {
 
         let key = self.seal_key()?;
         let worker_home = self
-            .home
-            .join("workers")
+            .workers_dir()
             .join(format!("pending-{}", binding.alias));
         let mut session = Session::new_with_authority(
             &binding.id,
@@ -1870,7 +1945,7 @@ impl Store {
             worker_home.display().to_string(),
             &key,
         );
-        let worker_home = self.home.join("workers").join(&session.session_id);
+        let worker_home = self.workers_dir().join(&session.session_id);
         fs::create_dir_all(&worker_home)?;
         fs::create_dir_all(worker_home.join("gh"))?;
         fs::create_dir_all(worker_home.join("aws"))?;
@@ -1915,22 +1990,22 @@ impl Store {
                 )?;
             }
             self.write_session_file(&path, &session)?;
-            self.audit(
-                "session.pin",
-                &binding.alias,
-                Some(serde_json::json!({
-                    "session_id": session.session_id,
-                    "tenant": session.tenant,
-                    "cwd": cwd.display().to_string(),
-                    "mode": match session.mode {
-                        SessionMode::Exclusive => "exclusive",
-                        SessionMode::Namespaced => "namespaced",
-                    },
-                    "namespaces": session.namespaces,
-                    "ttl_secs": ttl.num_seconds(),
-                    "ttl_source": ttl_source,
-                })),
-            )?;
+            let mut detail = serde_json::json!({
+                "session_id": session.session_id,
+                "tenant": session.tenant,
+                "cwd": cwd.display().to_string(),
+                "mode": match session.mode {
+                    SessionMode::Exclusive => "exclusive",
+                    SessionMode::Namespaced => "namespaced",
+                },
+                "namespaces": session.namespaces,
+                "ttl_secs": ttl.num_seconds(),
+                "ttl_source": ttl_source,
+            });
+            if workspace_override {
+                detail["workspace_override"] = serde_json::json!(true);
+            }
+            self.audit("session.pin", &binding.alias, Some(detail))?;
             crate::pin_history::record(&self.home, "pin", Some(&binding.alias), None, cwd);
         }
         Ok(session)
@@ -1958,7 +2033,7 @@ impl Store {
     }
 
     fn canonical_session_path(&self, path: &Path) -> Result<PathBuf> {
-        let sessions_dir = self.home.join("sessions");
+        let sessions_dir = self.sessions_dir();
         let sessions = fs::canonicalize(&sessions_dir)?;
         let parent = path
             .parent()
@@ -2003,8 +2078,18 @@ impl Store {
         backing_type: SessionBackingType,
     ) -> Result<ResolvedSession> {
         let canonical = self.canonical_session_path(path)?;
-        let raw = fs::read_to_string(&canonical)?;
-        let session: Session = serde_json::from_str(&raw)?;
+        let fix = match backing_type {
+            SessionBackingType::Active => {
+                "clear it with `locus leave --force`, then `locus enter <alias>`"
+            }
+            _ => "delete it and start a new session with `locus run` or `locus ci run`",
+        };
+        let raw = fs::read_to_string(&canonical).map_err(|e| {
+            LocusError::damaged_state("session file", &canonical, Some(&e), None, fix)
+        })?;
+        let session: Session = serde_json::from_str(&raw).map_err(|e| {
+            LocusError::damaged_state("session file", &canonical, None, Some(&e), fix)
+        })?;
         session.verify_backing(backing_type, &canonical)?;
         Ok(ResolvedSession {
             session,
@@ -2213,7 +2298,7 @@ impl Store {
         let report = crate::autopin_suggest::suggest(&self.home, cwd)?;
         let Some(alias) = report.suggestion.clone() else {
             return Err(LocusError::msg(format!(
-                "no autopin suggestion to apply ({}); nothing was written",
+                "no autopin suggestion to apply ({}); nothing was written. Pin by hand with `locus enter <alias>`, or re-check with `locus autopin suggest`",
                 report.reason
             )));
         };
@@ -2505,7 +2590,9 @@ impl Store {
     ) -> Result<EngagementInitPlan> {
         validate_name_component("alias", alias)?;
         if tenant.trim().is_empty() {
-            return Err(LocusError::msg("tenant must be non-empty"));
+            return Err(LocusError::msg(
+                "tenant must be non-empty: pass `--tenant <name>`",
+            ));
         }
 
         let binding_path = self.bindings_dir().join(format!("{alias}.toml"));
@@ -2634,7 +2721,7 @@ impl Store {
             lines.push_str(&serde_json::to_string(e)?);
             lines.push('\n');
         }
-        fs::write(&path, lines)?;
+        crate::fs_atomic::write_private(&path, lines.as_bytes())?;
         self.audit(
             "engagement.archive",
             alias,
@@ -2720,8 +2807,14 @@ impl Store {
         }))
     }
 
-    fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
+    /// Build a [`Whoami`] from a session + its binding already verified by a
+    /// caller-side check ([`Store::check_drift_and_freeze_checked`]): skips
+    /// the second session read, seal verify, broker round trip and binding
+    /// parse [`Store::whoami`] would repeat. `binding` must be
+    /// `session.binding_alias`'s — the pair is trusted as already proven.
+    pub fn whoami_from_parts(session: Session, binding: &Binding) -> Result<Whoami> {
         let backing = session.backing.as_ref().ok_or(LocusError::InvalidSeal)?;
+        let expires_in_secs = session.expires_in_secs();
         Ok(Whoami {
             session_id: session.session_id,
             binding_alias: session.binding_alias,
@@ -2730,7 +2823,7 @@ impl Store {
             principal: session.principal,
             providers: binding.providers.iter().map(ProviderView::from).collect(),
             expires_at: session.expires_at.to_rfc3339(),
-            expires_in_secs: (session.expires_at - Utc::now()).num_seconds().max(0),
+            expires_in_secs,
             worker_home: session.worker_home,
             seal_ok: true,
             seal: session.seal,
@@ -2753,24 +2846,21 @@ impl Store {
         })
     }
 
-    /// Continuous identity check: re-load active session + binding and report drift.
-    ///
-    /// Never returns secrets. Returns `Ok` with a populated [`RuntimeDrift`] even
-    /// when unpinned (drift flags set). Does **not** mutate the session (see
-    /// [`check_drift_and_freeze`]).
+    /// Test shorthand: [`Self::verify_runtime_for`] on the active pin, or
+    /// [`RuntimeDrift::unpinned`] when there is none.
+    #[cfg(test)]
     pub fn verify_runtime(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.verify_runtime_for(&resolved),
-            None => {
-                let mut drift = empty_runtime_drift();
-                drift.issues.push("not_pinned".into());
-                Ok(drift)
-            }
+            None => Ok(RuntimeDrift::unpinned()),
         }
     }
 
-    /// [`Store::verify_runtime`] against an explicit resolved session (MCP
-    /// tenant grants) — identical checks, no `active.json` involvement.
+    /// Continuous identity check against an explicit resolved session (the
+    /// active pin, MCP tenant grants): re-load the binding and report drift.
+    ///
+    /// Never returns secrets. Does **not** mutate the session (see
+    /// [`check_drift_and_freeze`]). No `active.json` involvement.
     pub fn verify_runtime_for(&self, resolved: &ResolvedSession) -> Result<RuntimeDrift> {
         self.verify_runtime_inner(resolved, false, None, None)
     }
@@ -2967,7 +3057,7 @@ impl Store {
     pub fn check_drift_and_freeze(&self) -> Result<RuntimeDrift> {
         match self.resolve_active_session()? {
             Some(resolved) => self.check_drift_and_freeze_for(&resolved),
-            None => self.verify_runtime(),
+            None => Ok(RuntimeDrift::unpinned()),
         }
     }
 
@@ -3162,6 +3252,36 @@ impl Store {
         Ok(())
     }
 
+    /// [`Store::audit`] for long-running request loops (locus-mcp): the line
+    /// is still appended under the audit file lock before returning — the
+    /// same ack point [`Store::audit_via_broker`] uses — but the durability
+    /// `sync_all` runs on a dedicated flusher thread instead of the request
+    /// path. An OS crash or power loss between append and fsync can lose the
+    /// line (a process crash cannot: the write has already reached the
+    /// kernel); the write ordering and the record are unchanged. During a
+    /// burst the flusher paces itself and appends share one sync, so that
+    /// window is bounded by `AUDIT_SYNC_MAX_REST` plus one sync. If the
+    /// flusher is unavailable, the caller syncs inline. Short-lived CLI
+    /// calls also keep the inline fsync.
+    pub fn audit_deferred(
+        &self,
+        op: &str,
+        binding: &str,
+        detail: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let file = append_audit_line(&self.home, &audit_event_line(op, binding, detail, None))?;
+        // Release the file lock before queueing — the flusher owns the File
+        // until it fsyncs, and a still-held lock would stall the next append.
+        if file.unlock().is_err() {
+            // Lock could not be released for the flusher; pay the sync here
+            // rather than leave the record under a held lock.
+            file.sync_all()?;
+            return Ok(());
+        }
+        sync_or_defer(file, audit_sync_slot())?;
+        Ok(())
+    }
+
     /// Read all audit events (jsonl). Corrupt lines are skipped.
     pub fn read_audit_events(&self) -> Result<Vec<AuditEvent>> {
         let mut out = Vec::new();
@@ -3179,47 +3299,71 @@ impl Store {
     /// lines skipped), so counts match; only the per-event JSON tree
     /// allocation is avoided, which dominates on a large log.
     pub fn read_audit_events_light(&self, full_tail: usize) -> Result<Vec<AuditEvent>> {
-        #[derive(serde::Deserialize)]
-        struct Light<'a> {
-            #[serde(borrow)]
-            ts: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            op: std::borrow::Cow<'a, str>,
-            #[serde(borrow)]
-            binding: std::borrow::Cow<'a, str>,
-            #[serde(default)]
-            #[allow(dead_code)]
-            detail: Option<serde::de::IgnoredAny>,
-        }
-        let path = self.audit_path();
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let raw = fs::read_to_string(path)?;
-        let mut out = Vec::new();
-        let mut lines: Vec<&str> = Vec::new();
-        for line in raw.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        // Stream with the shared line loop: no whole-file String, and only the
+        // last `full_tail` raw lines are retained for the full re-parse.
+        let mut out: Vec<AuditEvent> = Vec::new();
+        let mut tail: std::collections::VecDeque<String> =
+            std::collections::VecDeque::with_capacity(full_tail + 1);
+        for_each_audit_line(&self.audit_path(), |_, line| {
+            let l = serde_json::from_str::<AuditLineLight>(line).ok()?;
+            out.push(AuditEvent {
+                ts: l.ts.into_owned(),
+                op: l.op.into_owned(),
+                binding: l.binding.into_owned(),
+                detail: None,
+            });
+            if full_tail > 0 {
+                // Recycle the evicted line's buffer: one allocation per
+                // retained slot instead of one per audit line.
+                let mut slot = if tail.len() == full_tail {
+                    tail.pop_front().unwrap_or_default()
+                } else {
+                    String::with_capacity(line.len())
+                };
+                slot.clear();
+                slot.push_str(line);
+                tail.push_back(slot);
             }
-            if let Ok(l) = serde_json::from_str::<Light>(line) {
-                out.push(AuditEvent {
-                    ts: l.ts.into_owned(),
-                    op: l.op.into_owned(),
-                    binding: l.binding.into_owned(),
-                    detail: None,
-                });
-                lines.push(line);
-            }
-        }
-        let start = out.len().saturating_sub(full_tail);
-        for (ev, line) in out[start..].iter_mut().zip(&lines[start..]) {
+            Some(std::ops::ControlFlow::Continue(()))
+        })?;
+        let start = out.len() - tail.len();
+        for (ev, line) in out[start..].iter_mut().zip(&tail) {
             if let Ok(full) = serde_json::from_str::<AuditEvent>(line) {
                 *ev = full;
             }
         }
         Ok(out)
+    }
+
+    /// The last `last` audit events matching the `locus events` filters (`op`
+    /// exact-or-substring, `binding` exact), oldest first — same result as
+    /// [`crate::filter_audit_events`] over [`Store::read_audit_events`], but
+    /// streamed: only `ts`/`op`/`binding` are read per line, and only the
+    /// `last` surviving lines are parsed in full, so a 200k-line log costs one
+    /// light pass instead of a JSON tree per event.
+    pub fn tail_audit_events(
+        &self,
+        last: usize,
+        op_substr: Option<&str>,
+        binding: Option<&str>,
+    ) -> Result<Vec<AuditEvent>> {
+        let mut keep: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        for_each_audit_line(&self.audit_path(), |_, line| {
+            let light = serde_json::from_str::<AuditLineLight>(line).ok()?;
+            let matches = op_substr.is_none_or(|o| light.op.contains(o))
+                && binding.is_none_or(|b| light.binding == b);
+            if matches && last > 0 {
+                if keep.len() == last {
+                    keep.pop_front();
+                }
+                keep.push_back(line.to_owned());
+            }
+            Some(std::ops::ControlFlow::Continue(()))
+        })?;
+        Ok(keep
+            .iter()
+            .filter_map(|l| serde_json::from_str::<AuditEvent>(l).ok())
+            .collect())
     }
 
     // ── Approvals ─────────────────────────────────────────────────────────
@@ -3234,7 +3378,7 @@ impl Store {
     fn write_approval(&self, rec: &ApprovalRecord) -> Result<()> {
         fs::create_dir_all(self.approvals_dir())?;
         let path = self.approval_path(&rec.id)?;
-        fs::write(&path, serde_json::to_string_pretty(rec)?)?;
+        crate::fs_atomic::write_private(&path, &serde_json::to_vec_pretty(rec)?)?;
         Ok(())
     }
 
@@ -3250,8 +3394,15 @@ impl Store {
                  run `locus approve list` to see active approval ids"
             )));
         }
-        let raw = fs::read_to_string(&path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let fix = format!(
+            "inspect it with `cat {p}`, remove it with `rm {p}`, then re-run the tool call so a fresh approval is requested (`locus approve list`)",
+            p = path.display()
+        );
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            LocusError::damaged_state("approval record", &path, Some(&e), None, &fix)
+        })?;
+        serde_json::from_str(&raw)
+            .map_err(|e| LocusError::damaged_state("approval record", &path, None, Some(&e), &fix))
     }
 
     /// All approval records on disk (any status). Corrupt files are skipped.
@@ -3348,7 +3499,9 @@ impl Store {
         let principal = principal.trim();
         if principal.is_empty() {
             return Err(LocusError::msg(
-                "principal is required (pass --as <name>, LOCUS_PRINCIPAL, or $USER)",
+                "principal is required: the approval label is blank, so the record would not \
+                 say who reviewed it — pass a name, for example \
+                 `locus approve grant <id> --as <name>`",
             ));
         }
         // Principals become path/audit labels — constrain charset (no injection)
@@ -3363,13 +3516,15 @@ impl Store {
         }
         if rec.status == ApprovalStatus::Approved {
             return Err(LocusError::msg(format!(
-                "approval {id} is marked approved but no peer-authenticated external authority verifier is available"
+                "approval {id} is already marked approved, so no further grant was recorded: this release \
+                 records local advisory grants only and cannot verify an approval it did not record — \
+                 inspect it with `locus approve status {id}`, or re-run the tool call to open a new request"
             )));
         }
 
         if rec.has_grant_from(principal) {
             return Err(LocusError::msg(format!(
-                "local advisory label '{principal}' is already recorded for approval {id}"
+                "local advisory label '{principal}' is already recorded for approval {id}; record a different label with `locus approve grant {id} --as <other-name>`, or check state with `locus approve list`"
             )));
         }
 
@@ -3469,7 +3624,7 @@ impl Store {
         let rec = self.load_approval(id)?;
         if !rec.is_valid_grant() {
             return Err(LocusError::msg(format!(
-                "approval {id} is not a valid grant (status={}, expired={})",
+                "approval {id} is not a valid grant (status={}, expired={}); re-run the tool call to open a new request, then find it with `locus approve list`",
                 rec.status.as_str(),
                 rec.expires_at
                     .map(|e| (Utc::now() > e).to_string())
@@ -3479,7 +3634,7 @@ impl Store {
         let digest = args_digest(args);
         if !rec.matches_call(tool, binding, &digest) {
             return Err(LocusError::msg(format!(
-                "approval {id} does not match this call (tool/binding/args_digest)"
+                "approval {id} does not match this call (tool/binding/args_digest); a grant covers exactly one call, so re-run the tool call to open a new request and find it with `locus approve list`"
             )));
         }
         Ok(rec)
@@ -3501,41 +3656,32 @@ impl Store {
         let mut writable = false;
 
         if exists {
-            // Probe writability without leaving debris when possible
-            let probe = dir.join(".locus_write_probe");
-            writable = fs::write(&probe, b"ok").is_ok();
-            let _ = fs::remove_file(&probe);
+            writable = dir_is_writable(&dir);
 
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for ent in entries.flatten() {
-                    let path = ent.path();
-                    if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            for (_path, raw) in crate::fs_scan::list_files_text(&dir, "json").unwrap_or_default() {
+                total += 1;
+                let raw = match raw {
+                    Ok(r) => r,
+                    Err(_) => {
+                        corrupt += 1;
                         continue;
                     }
-                    total += 1;
-                    let raw = match fs::read_to_string(&path) {
-                        Ok(r) => r,
-                        Err(_) => {
-                            corrupt += 1;
-                            continue;
-                        }
-                    };
-                    match serde_json::from_str::<ApprovalRecord>(&raw) {
-                        Ok(rec) => match rec.status {
-                            ApprovalStatus::Pending => pending += 1,
-                            ApprovalStatus::Denied => denied += 1,
-                            ApprovalStatus::Approved => {
-                                if rec.is_valid_grant() {
-                                    approved += 1;
-                                } else if rec.is_expired_authenticated_grant() {
-                                    expired_grants += 1;
-                                } else {
-                                    untrusted_approved += 1;
-                                }
+                };
+                match serde_json::from_str::<ApprovalRecord>(&raw) {
+                    Ok(rec) => match rec.status {
+                        ApprovalStatus::Pending => pending += 1,
+                        ApprovalStatus::Denied => denied += 1,
+                        ApprovalStatus::Approved => {
+                            if rec.is_valid_grant() {
+                                approved += 1;
+                            } else if rec.is_expired_authenticated_grant() {
+                                expired_grants += 1;
+                            } else {
+                                untrusted_approved += 1;
                             }
-                        },
-                        Err(_) => corrupt += 1,
-                    }
+                        }
+                    },
+                    Err(_) => corrupt += 1,
                 }
             }
         }
@@ -3574,7 +3720,7 @@ pub(crate) fn audit_event_line(
     source: Option<&str>,
 ) -> String {
     let mut record = serde_json::json!({
-        "ts": chrono::Utc::now().to_rfc3339(),
+        "ts": crate::time::now_rfc3339(),
         "op": op,
         "binding": binding,
         "detail": detail.map(sanitize_audit_value),
@@ -3614,6 +3760,115 @@ pub(crate) fn append_audit_line(home: &Path, line: &str) -> Result<fs::File> {
     f.write_all(line.as_bytes())?;
     f.write_all(b"\n")?;
     Ok(f)
+}
+
+/// An appended audit file and its [`file_identity`].
+type PendingAuditSync = (fs::File, Option<(u64, u64)>);
+
+/// One-slot handoff to the fsync worker behind [`Store::audit_deferred`].
+/// `pending` is a file whose sync has not started yet, with its identity.
+#[derive(Default)]
+struct AuditSyncSlot {
+    pending: Mutex<Option<PendingAuditSync>>,
+    ready: std::sync::Condvar,
+}
+
+impl AuditSyncSlot {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<PendingAuditSync>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Worker loop. An fsync blocks every concurrent append to the same file
+    /// for its whole duration (about 4 ms for a macOS full flush), so syncing
+    /// after each line makes a burst of requests pay one fsync per request
+    /// even though none of them calls it. After a sync the worker therefore
+    /// rests for four times as long as that sync took, capped at
+    /// [`AUDIT_SYNC_MAX_REST`]: at most a fifth of the time is spent holding
+    /// appends up. The file stays in the slot while the worker rests, so
+    /// appends that arrive meanwhile share its sync. A request after an idle
+    /// period is still synced at once.
+    fn run(&self) -> ! {
+        let mut rest_until = std::time::Instant::now();
+        loop {
+            let mut pending = self.pending();
+            while pending.is_none() {
+                pending = self
+                    .ready
+                    .wait(pending)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            drop(pending);
+            std::thread::sleep(rest_until.saturating_duration_since(std::time::Instant::now()));
+            // Only this thread empties the slot, so the file is still there.
+            let Some((file, _)) = self.pending().take() else {
+                continue;
+            };
+            let started = std::time::Instant::now();
+            let _ = file.sync_all();
+            let finished = std::time::Instant::now();
+            rest_until = finished + ((finished - started) * 4).min(AUDIT_SYNC_MAX_REST);
+        }
+    }
+}
+
+/// Longest the fsync worker rests between two syncs, and so (plus one sync)
+/// the longest an appended audit line waits for its fsync during a burst.
+const AUDIT_SYNC_MAX_REST: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Process-wide fsync worker for [`Store::audit_deferred`], or `None` when
+/// its thread could not be spawned (callers then sync inline).
+fn audit_sync_slot() -> Option<&'static AuditSyncSlot> {
+    static SLOT: OnceLock<Option<&'static AuditSyncSlot>> = OnceLock::new();
+    *SLOT.get_or_init(|| {
+        let slot: &'static AuditSyncSlot = Box::leak(Box::default());
+        std::thread::Builder::new()
+            .name("locus-audit-fsync".into())
+            .spawn(move || slot.run())
+            .ok()
+            .map(|_| slot)
+    })
+}
+
+/// Device and inode of an open file: two handles with the same identity are
+/// flushed by one fsync. `None` where the platform has no cheap identity.
+fn file_identity(file: &fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Hand an appended audit file to the fsync worker. A sync that is still
+/// pending for the same file starts after this append was written, so it
+/// already covers it and no second fsync is issued. A pending sync for a
+/// different file (rotation, another home), or no worker, syncs inline.
+fn sync_or_defer(file: fs::File, slot: Option<&AuditSyncSlot>) -> std::io::Result<()> {
+    let Some(slot) = slot else {
+        return file.sync_all();
+    };
+    let identity = file_identity(&file);
+    let mut pending = slot.pending();
+    match &*pending {
+        Some((_, queued)) if identity.is_some() && *queued == identity => Ok(()),
+        Some(_) => {
+            drop(pending);
+            file.sync_all()
+        }
+        None => {
+            *pending = Some((file, identity));
+            slot.ready.notify_one();
+            Ok(())
+        }
+    }
 }
 
 fn sanitize_audit_value(value: serde_json::Value) -> serde_json::Value {
@@ -3666,6 +3921,38 @@ fn sanitize_session_suffix(suffix: &str) -> String {
         .collect()
 }
 
+/// Whether this process may create entries in `dir`.
+///
+/// Unix asks the kernel (`faccessat` with the effective ids) instead of
+/// creating and unlinking a probe file, so a read-only diagnostic such as
+/// `locus doctor` writes nothing and pays no create/unlink per run.
+#[cfg(unix)]
+fn dir_is_writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the whole call.
+    let rc = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    };
+    rc == 0
+}
+
+/// Whether this process may create entries in `dir` (create-and-remove probe).
+#[cfg(not(unix))]
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(".locus_write_probe");
+    let writable = fs::write(&probe, b"ok").is_ok();
+    let _ = fs::remove_file(&probe);
+    writable
+}
+
 /// Ensure `path` resolves under `base` (no path traversal escapes).
 fn ensure_under_dir(base: &Path, path: &Path) -> Result<()> {
     ensure_under_dir_labeled(base, path, "store")
@@ -3673,7 +3960,16 @@ fn ensure_under_dir(base: &Path, path: &Path) -> Result<()> {
 
 /// Ensure `path` resolves under `base`, reporting `label` in refusal errors.
 pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) -> Result<()> {
-    let refused = || LocusError::msg(format!("refusing path outside {label}: {}", path.display()));
+    let refused = || {
+        LocusError::msg(format!(
+            "refusing path outside {label}: {} resolves outside {} (a `..` component or a \
+             symlink points elsewhere) — Locus only reads and writes inside its own store; \
+             use a plain name without `/` or `..`, and inspect links with `ls -la {}`",
+            path.display(),
+            base.display(),
+            base.display()
+        ))
+    };
     // Lexical check: no parent components after join
     if path
         .components()
@@ -3681,26 +3977,59 @@ pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) ->
     {
         return Err(refused());
     }
-    // When both exist, also compare canonical prefixes
-    if base.exists() && path.exists() {
-        let base_c = fs::canonicalize(base)?;
-        let path_c = fs::canonicalize(path)?;
+    // Compare canonical prefixes. Canonicalizing is itself the existence
+    // probe (NotFound = absent), so no separate stat per path. The base side
+    // (a store dir under the canonical home) is memoized per process: a
+    // same-spelling recreate yields the same canonical path, and a mid-
+    // process symlink swap is caught anyway by the *path-side* canonicalize
+    // failing the cached-prefix test — refusal, never a wrong-account read.
+    let Some(base_c) = canonical_base(base)? else {
+        return Ok(());
+    };
+    if let Some(path_c) = canonicalize_if_exists(path)? {
         if !path_c.starts_with(&base_c) {
             return Err(refused());
         }
-    } else if base.exists() {
-        let base_c = fs::canonicalize(base)?;
-        // Resolve parent + file name against base
-        if let Some(parent) = path.parent() {
-            if parent.exists() {
-                let parent_c = fs::canonicalize(parent)?;
-                if !parent_c.starts_with(&base_c) {
-                    return Err(refused());
-                }
+    } else if let Some(parent) = path.parent() {
+        // Resolve the parent (when present) against base instead.
+        if let Some(parent_c) = canonicalize_if_exists(parent)? {
+            if !parent_c.starts_with(&base_c) {
+                return Err(refused());
             }
         }
     }
     Ok(())
+}
+
+/// `canonicalize_if_exists` for the *base* side of [`ensure_under_dir_labeled`],
+/// memoized per process. Bases are store dirs (`bindings`, `sessions`,
+/// `approvals`, ...) under the canonical home — a bounded set — and every
+/// path check still canonicalizes the file side, so an injected symlink is
+/// refused by the cached-prefix comparison rather than followed.
+fn canonical_base(base: &Path) -> Result<Option<PathBuf>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(base) {
+        return Ok(Some(hit.clone()));
+    }
+    let resolved = canonicalize_if_exists(base)?;
+    if let Some(c) = &resolved {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(base.to_path_buf(), c.clone());
+    }
+    Ok(resolved)
+}
+
+/// `fs::canonicalize`, mapping NotFound to `None` (replaces `exists()` +
+/// `canonicalize`, which stat the same path twice).
+fn canonicalize_if_exists(path: &Path) -> Result<Option<PathBuf>> {
+    match fs::canonicalize(path) {
+        Ok(p) => Ok(Some(p)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Doctor / ops view of `$LOCUS_HOME/approvals`.
@@ -3746,38 +4075,39 @@ pub struct CredentialRefMigration {
     pub recovered: bool,
 }
 
-fn binding_unreadable_error(label: &str) -> LocusError {
-    let safe = if crate::recovery::is_plain_alias(label) {
-        label
-    } else {
-        "<alias>"
-    };
+fn binding_unreadable_error(label: &str, cause: &std::io::Error) -> LocusError {
+    let safe = crate::recovery::alias_or_placeholder(label);
+    let reason = cause.kind().to_string();
     LocusError::msg(format!(
-        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` (fail closed) — \
-         check file permissions or diagnose with `locus doctor`"
+        "binding '{label}' is unreadable: could not read `$LOCUS_HOME/bindings/{safe}.toml` ({reason}; fail closed) — \
+         restore access with `chmod 600 \"$LOCUS_HOME/bindings/{safe}.toml\"` (home defaults to ~/.locus), or diagnose with `locus doctor`"
     ))
 }
 
 fn parse_binding_safely(raw: &str, label: &str) -> Result<Binding> {
-    let safe = if crate::recovery::is_plain_alias(label) {
-        label
-    } else {
-        "<alias>"
-    };
+    let safe = crate::recovery::alias_or_placeholder(label);
     Binding::parse_toml(raw).map_err(|_| {
+        // Name the line for a syntax error, but never the toml error text: it
+        // quotes the offending source line, which may hold a credential ref.
+        let at = match raw.parse::<toml::Table>() {
+            Err(e) => match e.span() {
+                Some(span) => format!(
+                    "TOML syntax error on line {}",
+                    raw[..span.start.min(raw.len())].matches('\n').count() + 1
+                ),
+                None => "TOML syntax error".to_string(),
+            },
+            Ok(_) => "TOML is valid but its tables or fields are not a binding".to_string(),
+        };
         LocusError::msg(format!(
-            "binding '{label}' is malformed: TOML failed to parse and Locus fails closed rather than dropping scope rules — \
+            "binding '{label}' is malformed: {at}, and Locus fails closed rather than dropping scope rules — \
              run `locus doctor` to diagnose, fix `$LOCUS_HOME/bindings/{safe}.toml`, or recreate it with `locus binding add {safe} --force`"
         ))
     })
 }
 
 fn validate_loaded_binding(binding: &Binding, label: &str) -> Result<()> {
-    let safe = if crate::recovery::is_plain_alias(label) {
-        label
-    } else {
-        "<alias>"
-    };
+    let safe = crate::recovery::alias_or_placeholder(label);
     // Checked before `validate` below so the failure names the policy field
     // instead of the catch-all credential message. Policy errors echo only
     // policy values, never a credential ref, so they are safe to print.
@@ -3884,7 +4214,7 @@ pub fn renew_bounds(
     let lifetime_ends_at = session
         .pinned_at
         .checked_add_signed(lifetime)
-        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     if now >= lifetime_ends_at {
         return Err(LocusError::msg(format!(
             "pin reached policy.max_session_lifetime ({lifetime_raw}) at {}; renew refused, \
@@ -3895,7 +4225,7 @@ pub fn renew_bounds(
     }
     let by_ttl = now
         .checked_add_signed(max_ttl)
-        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     let (new_expiry, capped_by) = if by_ttl <= lifetime_ends_at {
         (by_ttl, "max_ttl")
     } else {
@@ -3903,11 +4233,11 @@ pub fn renew_bounds(
     };
     // Round down to whole seconds so the rfc3339 seal tuple is stable.
     let new_expiry = DateTime::<Utc>::from_timestamp(new_expiry.timestamp(), 0)
-        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     let min_extension = session
         .expires_at
         .checked_add_signed(Duration::minutes(1))
-        .ok_or_else(|| LocusError::msg(RENEW_RANGE_MSG))?;
+        .ok_or_else(|| LocusError::msg("renew expiry out of range: policy.max_ttl or max_session_lifetime is too large; set a smaller value such as `8h` in the binding (`locus binding show <alias>`)"))?;
     if new_expiry < min_extension {
         let why = if capped_by == "max_session_lifetime" {
             format!(
@@ -3920,7 +4250,7 @@ pub fn renew_bounds(
             "pin is already at policy.max_ttl; renew again later".to_string()
         };
         return Err(LocusError::msg(format!(
-            "renew would not extend the pin by at least 1m (expires {}): {why}",
+            "renew would not extend the pin by at least 1m (expires {}): {why}; pin fresh with `locus enter <alias>` if it has expired",
             session.expires_at.to_rfc3339()
         )));
     }
@@ -3966,7 +4296,7 @@ fn default_mode_exclusive() -> String {
     "exclusive".into()
 }
 
-/// Result of [`Store::verify_runtime`] — continuous identity / drift check.
+/// Result of [`Store::verify_runtime_for`] — continuous identity / drift check.
 ///
 /// Never contains secret values. Safe for agent-facing heartbeats.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -4013,6 +4343,14 @@ pub struct RuntimeDrift {
 }
 
 impl RuntimeDrift {
+    /// Report an observed absence of a session without re-reading the active pin.
+    pub fn unpinned() -> Self {
+        Self {
+            issues: vec!["not_pinned".into()],
+            ..empty_runtime_drift()
+        }
+    }
+
     /// Degraded drift facts for a **wedged** active session — one whose file
     /// exists but cannot even be read/resolved (corrupt JSON, invalid backing,
     /// unavailable seal key). Doctor uses this to keep reporting (with a
@@ -4102,10 +4440,7 @@ pub enum McpGrantAuthError {
 
 /// Grant ids are 16 lowercase hex chars — path-safe by construction.
 pub fn is_safe_mcp_grant_id(id: &str) -> bool {
-    id.len() == 16
-        && id
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    crate::seal::is_lower_hex_of_len(id, 16)
 }
 
 /// Parse `lmt_<grant_id>.<secret>` without any store access. Charset-strict
@@ -4116,11 +4451,7 @@ pub fn parse_mcp_grant_token(token: &str) -> Option<(&str, &str)> {
     if !is_safe_mcp_grant_id(grant_id) {
         return None;
     }
-    if secret.len() != 64
-        || !secret
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-    {
+    if !crate::seal::is_lower_hex_of_len(secret, 64) {
         return None;
     }
     Some((grant_id, secret))
@@ -4210,7 +4541,11 @@ fn apply_target(cwd: &Path) -> Result<PathBuf> {
     let root_c = fs::canonicalize(&root)?;
     if !fs::canonicalize(cwd)?.starts_with(&root_c) {
         return Err(LocusError::msg(
-            "git toplevel does not contain the current directory; refusing to write .locus.toml",
+            "git toplevel does not contain the current directory (GIT_WORK_TREE or \
+             `core.worktree` points at another checkout); refusing to write .locus.toml there. \
+             Run `cd \"$(git rev-parse --show-toplevel)\"` and re-run \
+             `locus autopin suggest --apply`, or set the default by hand with \
+             `locus workspace --default <alias>`",
         ));
     }
     match find_workspace(cwd)? {
@@ -4264,10 +4599,62 @@ fn git_toplevel(cwd: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
+/// `bindings/` under `home` — free function so read-only observers resolve
+/// the layout without opening (initializing) a `Store`.
+pub fn bindings_dir(home: &Path) -> PathBuf {
+    home.join("bindings")
+}
+
+/// `workspaces/` under `home`.
+pub fn workspaces_dir(home: &Path) -> PathBuf {
+    home.join("workspaces")
+}
+
+/// `approvals/` under `home`.
+pub fn approvals_dir(home: &Path) -> PathBuf {
+    home.join("approvals")
+}
+
+/// `engagements/` under `home`.
+pub fn engagements_dir(home: &Path) -> PathBuf {
+    home.join("engagements")
+}
+
+/// `archives/` under `home`.
+pub fn archives_dir(home: &Path) -> PathBuf {
+    home.join("archives")
+}
+
+/// `sessions/` under `home`.
+pub fn sessions_dir(home: &Path) -> PathBuf {
+    home.join("sessions")
+}
+
+/// `workers/` under `home` — per-session worker homes.
+pub fn workers_dir(home: &Path) -> PathBuf {
+    home.join("workers")
+}
+
+/// `audit/` under `home`.
+pub fn audit_dir(home: &Path) -> PathBuf {
+    home.join("audit")
+}
+
+/// `budgets/` under `home` — per-session call counters.
+pub fn budgets_dir(home: &Path) -> PathBuf {
+    home.join("budgets")
+}
+
+/// `daemon.key` under `home` — free function so init / dry-run gating checks
+/// resolve the seal-key path without opening (initializing) a `Store`.
+pub fn seal_key_path(home: &Path) -> PathBuf {
+    home.join("daemon.key")
+}
+
 /// `audit/events.jsonl` under `home` — free function so read-only observers
 /// resolve the log without opening (initializing) a `Store`.
 pub fn audit_events_path(home: &Path) -> PathBuf {
-    home.join("audit").join("events.jsonl")
+    audit_dir(home).join("events.jsonl")
 }
 
 /// Stream parsed [`AuditEvent`] records from `path`, skipping blank and
@@ -4278,25 +4665,82 @@ pub fn scan_audit_events(
     path: &Path,
     mut visit: impl FnMut(usize, AuditEvent) -> std::ops::ControlFlow<()>,
 ) -> std::io::Result<Option<usize>> {
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<AuditEvent>(line) {
+            Ok(event) => Some(visit(parsed, event)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// [`scan_audit_events`] for observers that classify by `op` and only need
+/// the full record for a few lines: `visit(position, op, line)` gets the
+/// borrowed `op` and the raw trimmed line, and no `detail` tree is built.
+/// A line counts as parsed under exactly the same rule as the full scan
+/// (valid JSON object with string `ts`, `op`, `binding`; any `detail`), so
+/// positions are identical; callers parse `line` as [`AuditEvent`] when they
+/// need the rest. This is the large-log fast path: a full parse allocates a
+/// JSON tree per line, which dominates a 200k-event scan.
+pub fn scan_audit_ops(
+    path: &Path,
+    mut visit: impl FnMut(usize, &str, &str) -> std::ops::ControlFlow<()>,
+) -> std::io::Result<Option<usize>> {
+    for_each_audit_line(path, |parsed, line| {
+        match serde_json::from_str::<AuditLineLight>(line) {
+            Ok(light) => Some(visit(parsed, &light.op, line)),
+            Err(_) => None,
+        }
+    })
+}
+
+/// Borrowed audit-line shape for the light scans ([`scan_audit_ops`],
+/// [`Store::read_audit_events_light`], [`Store::tail_audit_events`]): parses a
+/// line under the same validity rule as [`AuditEvent`] (string `ts`, `op`,
+/// `binding`; any `detail`) without building the `detail` JSON tree.
+#[derive(serde::Deserialize)]
+struct AuditLineLight<'a> {
+    #[serde(borrow)]
+    #[allow(dead_code)]
+    ts: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    op: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    binding: std::borrow::Cow<'a, str>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    detail: Option<serde::de::IgnoredAny>,
+}
+
+/// Shared line loop: one reused buffer, blank lines skipped, `each` returns
+/// `None` for a corrupt line (not counted) or `Some(flow)` for a parsed one
+/// (`parsed` is the 1-based count including this line).
+fn for_each_audit_line(
+    path: &Path,
+    mut each: impl FnMut(usize, &str) -> Option<std::ops::ControlFlow<()>>,
+) -> std::io::Result<Option<usize>> {
     use std::io::BufRead as _;
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+    let mut buf = String::new();
     let mut parsed = 0usize;
-    for line in std::io::BufReader::new(file).lines() {
-        let line = line?;
-        let trimmed = line.trim();
+    loop {
+        buf.clear();
+        if reader.read_line(&mut buf)? == 0 {
+            break;
+        }
+        let trimmed = buf.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(event) = serde_json::from_str::<AuditEvent>(trimmed) else {
-            continue;
-        };
-        parsed += 1;
-        if visit(parsed, event).is_break() {
-            break;
+        if let Some(flow) = each(parsed + 1, trimmed) {
+            parsed += 1;
+            if flow.is_break() {
+                break;
+            }
         }
     }
     Ok(Some(parsed))
@@ -4305,22 +4749,9 @@ pub fn scan_audit_events(
 /// Read all valid [`ApprovalRecord`] files under `dir`, sorted by file name.
 /// Returns an empty list if `dir` does not exist; skips corrupt/unreadable entries.
 pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
-    let entries_iter = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
     let mut out = Vec::new();
-    let mut entries: Vec<_> = entries_iter.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for ent in entries {
-        let path = ent.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
+    for (_path, raw) in crate::fs_scan::list_files_text(dir, "json")? {
+        let Ok(raw) = raw else { continue };
         if let Ok(rec) = serde_json::from_str::<ApprovalRecord>(&raw) {
             out.push(rec);
         }
@@ -4328,11 +4759,31 @@ pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
     Ok(out)
 }
 
+/// Resolve the user's home directory, honoring explicit `USERPROFILE` / `HOME`
+/// environment overrides on Windows where `dirs::home_dir()` queries the OS
+/// known-folder API and ignores process-level env overrides.
+pub fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        for key in ["USERPROFILE", "HOME"] {
+            if let Some(h) = std::env::var_os(key).filter(|h| !h.is_empty()) {
+                return Some(PathBuf::from(h));
+            }
+        }
+    }
+    dirs::home_dir()
+}
+
+/// Current working directory, `"."` when the platform cannot report it.
+pub fn cwd() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
 pub fn locus_home() -> Result<PathBuf> {
     if let Some(h) = std::env::var_os("LOCUS_HOME").filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h));
     }
-    let home = dirs::home_dir().ok_or_else(|| {
+    let home = user_home_dir().ok_or_else(|| {
         LocusError::msg(
             "cannot find the Locus home: LOCUS_HOME is unset and this user has no home directory — \
              set one explicitly, e.g. `export LOCUS_HOME=/path/to/.locus`, then run `locus init`",
@@ -4344,6 +4795,66 @@ pub fn locus_home() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn containment_check_keeps_refusing_escapes_and_allows_missing_paths() {
+        let d = tempfile::tempdir().unwrap();
+        let base = d.path().join("base");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(base.join("inner")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let check = |p: &std::path::Path| super::ensure_under_dir_labeled(&base, p, "store");
+
+        // Existing path inside, and a not-yet-created file inside an existing dir.
+        assert!(check(&base.join("inner")).is_ok());
+        assert!(check(&base.join("inner/new.toml")).is_ok());
+        // Missing base: nothing to compare against.
+        assert!(super::ensure_under_dir_labeled(&d.path().join("nope"), &base, "store").is_ok());
+        // Lexical traversal. The refusal names both paths, why, and a check.
+        let err = check(&base.join("../outside")).unwrap_err().to_string();
+        assert!(err.starts_with("refusing path outside store: "), "{err}");
+        assert!(err.contains("resolves outside"), "{err}");
+        assert!(
+            err.contains(&format!("`ls -la {}`", base.display())),
+            "{err}"
+        );
+        // A path (or only its parent) outside the base is refused.
+        assert!(check(&outside).is_err());
+        assert!(check(&outside.join("new.toml")).is_err());
+        #[cfg(unix)]
+        {
+            // Symlink escape: existing target, missing leaf through it, and dangling.
+            std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
+            assert!(check(&base.join("link")).is_err());
+            assert!(check(&base.join("link/new.toml")).is_err());
+            std::os::unix::fs::symlink(d.path().join("gone"), base.join("dangling")).unwrap();
+            assert!(check(&base.join("dangling")).is_ok());
+        }
+    }
+
+    #[test]
+    fn terse_refusals_name_the_command_that_fixes_them() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let err = super::Store::open_existing(&home).unwrap_err().to_string();
+        assert!(err.contains("`locus quickstart`"), "{err}");
+
+        let s = super::Store::open(&home).unwrap();
+        let err = s.load_binding("../x").unwrap_err().to_string();
+        assert!(err.contains("`locus binding list`"), "{err}");
+
+        let err = s
+            .pin_namespaced_with_ttl(&["a".into(), "a".into()], d.path(), None, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--ns <alias1>,<alias2>"), "{err}");
+
+        let err = s
+            .engagement_init_preflight("acme", " ", d.path(), false, false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`--tenant <name>`"), "{err}");
+    }
+
+    #[test]
     fn open_existing_never_creates_a_home_or_seal_key() {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
@@ -4352,7 +4863,7 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         assert!(super::Store::open_existing(&home).is_err());
         assert!(
-            !home.join("daemon.key").exists(),
+            !seal_key_path(&home).exists(),
             "open_existing minted a seal key"
         );
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
@@ -4380,13 +4891,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = d.path().join("home");
         super::Store::open(&home).unwrap();
-        let key = home.join("daemon.key");
+        // Errors name the key where it is read: under the canonical home.
+        let key = seal_key_path(&std::fs::canonicalize(&home).unwrap());
         assert!(super::Store::open_existing(&home).is_ok());
 
         // Group/other readable key is refused.
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
         let err = super::Store::open_existing(&home).unwrap_err().to_string();
-        assert!(err.contains("0600"), "{err}");
+        assert!(err.contains("readable by group or others"), "{err}");
+        assert!(
+            err.contains(&format!("`chmod 600 {}`", key.display())),
+            "{err}"
+        );
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         // Symlinked key is refused even when the target is a valid key.
@@ -4394,12 +4910,15 @@ mod tests {
         std::fs::rename(&key, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &key).unwrap();
         let err = super::Store::open_existing(&home).unwrap_err().to_string();
-        assert!(err.contains("symlink"), "{err}");
+        assert!(err.contains("is a symlink"), "{err}");
+        assert!(err.contains(&format!("`ls -l {}`", key.display())), "{err}");
         std::fs::remove_file(&key).unwrap();
 
         // Directory in place of the key is refused.
         std::fs::create_dir(&key).unwrap();
-        assert!(super::Store::open_existing(&home).is_err());
+        let err = super::Store::open_existing(&home).unwrap_err().to_string();
+        assert!(err.contains("is not a regular file"), "{err}");
+        assert!(err.contains("`locus init`"), "{err}");
         std::fs::remove_dir(&key).unwrap();
         std::fs::rename(&elsewhere, &key).unwrap();
 
@@ -4407,8 +4926,37 @@ mod tests {
         let s = super::Store::open_existing(&home).unwrap();
         std::fs::remove_file(&key).unwrap();
         assert!(s.seal_key().is_err());
-        assert!(s.seal_key_existing().is_err());
+        let err = s.seal_key_existing().err().unwrap().to_string();
+        assert!(err.contains("is missing"), "{err}");
+        assert!(err.contains("`locus quickstart`"), "{err}");
         assert!(!key.exists(), "read-only store minted a seal key");
+    }
+
+    #[test]
+    fn corrupt_seal_key_names_the_file_and_recovery_without_echoing_it() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        super::Store::open(&home).unwrap();
+        let key = seal_key_path(&std::fs::canonicalize(&home).unwrap());
+        // Not hex ('Q' must never be quoted back), then hex of the wrong length.
+        for body in ["Q".repeat(64), "ab".repeat(8)] {
+            crate::fs_atomic::write_private(&key, body.as_bytes()).unwrap();
+            for err in [
+                super::Store::open(&home).and_then(|s| s.seal_key()),
+                super::Store::open_existing(&home).and_then(|s| s.seal_key()),
+            ] {
+                let err = err.err().unwrap().to_string();
+                let p = key.display();
+                assert!(
+                    err.starts_with(&format!("seal key {p} is corrupt")),
+                    "{err}"
+                );
+                assert!(err.contains(&format!("`mv {p} {p}.bad`")), "{err}");
+                assert!(err.contains("`locus init`"), "{err}");
+                assert!(err.contains("`locus enter <alias>`"), "{err}");
+                assert!(!err.contains("'Q'") && !err.contains(&body), "{err}");
+            }
+        }
     }
 
     #[test]
@@ -4423,6 +4971,63 @@ mod tests {
             .to_string();
         assert!(err.contains("ghost"), "{err}");
         assert!(!s.active_session_path().exists());
+    }
+
+    #[test]
+    fn default_binding_writer_names_a_malformed_policy_and_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        let broken = "default_binding = \n";
+        fs::write(&file, broken).unwrap();
+        let binding = sample_binding("acme", "acme-corp", "proj_acme");
+        let err = super::write_default_binding(&file, &binding)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with(&format!(
+                "workspace policy malformed at {}: ",
+                file.display()
+            )),
+            "{err}"
+        );
+        assert!(err.contains("nothing was written"), "{err}");
+        assert!(
+            err.contains("`locus workspace --default <alias> --force`"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    #[test]
+    fn autopin_apply_refuses_a_git_worktree_elsewhere_with_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, other) = (dir.path().join("repo"), dir.path().join("other"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.worktree", other.to_str().unwrap()]);
+        let err = super::apply_target(&repo).unwrap_err().to_string();
+        assert!(
+            err.contains("git toplevel does not contain the current directory"),
+            "{err}"
+        );
+        assert!(err.contains("`core.worktree`"), "{err}");
+        assert!(
+            err.contains("`locus autopin suggest --apply`")
+                && err.contains("`locus workspace --default <alias>`"),
+            "{err}"
+        );
+        assert!(!repo.join(".locus.toml").exists());
+        assert!(!other.join(".locus.toml").exists());
     }
 
     #[test]
@@ -4455,7 +5060,7 @@ mod tests {
             assert_eq!(cfg.default_binding.as_deref(), Some("acme"));
             assert!(cfg.require_pin);
             assert_eq!(fs::read_dir(parent)?.count(), 1, "temp already renamed");
-            fs::File::open(parent)?.sync_all()?;
+            crate::fs_atomic::sync_dir(parent)?;
             synced = true;
             Ok(())
         })
@@ -4500,6 +5105,34 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn seal_key_is_read_once_and_never_re_minted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let store = Store::open(&home).unwrap();
+        let key = store.seal_key().unwrap();
+        let key_path = seal_key_path(&home);
+
+        // A vanished daemon.key used to silently re-mint a *different* key
+        // (breaking every seal this store wrote). The cached key is the one
+        // authority this store must keep using.
+        std::fs::remove_file(&key_path).unwrap();
+        let again = store.seal_key().unwrap();
+        assert_eq!(again.to_hex(), key.to_hex());
+        assert!(
+            !key_path.exists(),
+            "cached key must not write a new daemon.key"
+        );
+
+        // A clone shares the same cached key; a fresh store on that home
+        // re-mints (documenting the boundary of the per-store cache).
+        assert_eq!(store.clone().seal_key().unwrap().to_hex(), key.to_hex());
+        let reopened = Store::open(&home).unwrap();
+        let reminted = reopened.seal_key().unwrap();
+        assert_ne!(reminted.to_hex(), key.to_hex());
+        assert!(key_path.exists());
     }
 
     #[cfg(unix)]
@@ -4736,7 +5369,12 @@ mod tests {
 
     #[test]
     fn whoami_credential_presence_tracks_environment_resolution() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "whoami_credential_presence_tracks_environment_resolution",
+        ) {
+            return;
+        }
         const VAR: &str = "LOCUS_TEST_WHOAMI_CREDENTIAL";
         std::env::remove_var(VAR);
 
@@ -4803,6 +5441,27 @@ allowed_bindings = ["acme"]
         assert!(matches!(err, LocusError::BindingNotAllowed { .. }));
         // force overrides
         store.pin("personal", &project, None, true).unwrap();
+
+        // Only the forced pin's audit record carries the override marker.
+        let log = fs::read_to_string(audit_events_path(store.home())).unwrap();
+        let pins: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| event["op"] == "session.pin")
+            .collect();
+        let overrides: Vec<_> = pins
+            .iter()
+            .map(|event| {
+                (
+                    event["binding"].as_str().unwrap(),
+                    event["detail"].get("workspace_override").cloned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            overrides,
+            [("acme", None), ("personal", Some(serde_json::json!(true)))]
+        );
     }
 
     #[test]
@@ -4982,6 +5641,62 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(!error.contains("ghp_UNSAFE/CANARY"));
     }
 
+    /// `scan_audit_ops` sees the same records at the same positions as
+    /// `scan_audit_events` over blank, corrupt, CRLF and detail-less lines,
+    /// and stops early the same way.
+    #[test]
+    fn scan_audit_ops_matches_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let log = concat!(
+            "{\"ts\":\"t1\",\"op\":\"a.deny\",\"binding\":\"x\",\"detail\":{\"exit\":3}}\n",
+            "\n",
+            "not json\n",
+            "{\"ts\":\"t2\",\"op\":\"b\",\"binding\":\"x\"}\r\n",
+            "{\"ts\":\"t3\",\"op\":\"c\"}\n",
+            "{\"ts\":\"t4\",\"op\":\"d\",\"binding\":\"y\",\"detail\":7}\n",
+            "{\"ts\":\"t5\",\"op\":\"e\",\"binding\":\"y\",\"detail\":{\"bad\":}\n",
+            "  {\"ts\":\"t6\",\"op\":\"f\",\"binding\":\"z\",\"detail\":null}",
+        );
+        fs::write(&path, log).unwrap();
+
+        let mut full = Vec::new();
+        let n_full = scan_audit_events(&path, |i, e| {
+            full.push((i, e.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let n_light = scan_audit_ops(&path, |i, op, line| {
+            assert!(serde_json::from_str::<AuditEvent>(line).is_ok(), "{line}");
+            light.push((i, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(n_full, Some(4));
+        assert_eq!(n_full, n_light);
+        assert_eq!(full, light);
+
+        let stop = |i: usize| {
+            if i == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        };
+        assert_eq!(
+            scan_audit_events(&path, |i, _| stop(i)).unwrap(),
+            scan_audit_ops(&path, |i, _, _| stop(i)).unwrap()
+        );
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("missing.jsonl"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
+    }
+
     #[test]
     fn audit_redacts_locator_keys_and_values_recursively() {
         let dir = tempdir().unwrap();
@@ -5027,6 +5742,67 @@ credential_ref = "ghp_UNSAFE/CANARY"
     }
 
     #[test]
+    fn audit_deferred_appends_under_the_same_lock_and_stays_readable() {
+        // Only the fsync is deferred — the line is appended under the audit
+        // lock before returning, so it must read back identically to `audit`
+        // and compose with later direct writes.
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .audit_deferred("probe", "deferred", Some(serde_json::json!({"exit": 0})))
+            .unwrap();
+        store.audit("probe2", "direct", None).unwrap();
+        let events = store.read_audit_events().unwrap();
+        let ops: Vec<_> = events.iter().map(|event| event.op.as_str()).collect();
+        assert_eq!(ops[..2], ["probe", "probe2"], "{ops:?}");
+        let event = events.iter().find(|event| event.op == "probe").unwrap();
+        assert_eq!(event.binding, "deferred");
+        assert_eq!(event.detail.as_ref().unwrap()["exit"], 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_sync_coalesces_same_file_and_syncs_other_files_inline() {
+        use std::os::fd::OwnedFd;
+
+        // A pipe cannot be fsynced, so an error proves the caller attempted
+        // the sync inline and `Ok` proves it did not. No worker drains this
+        // slot, so the first file stays pending throughout.
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let pipe = fs::File::from(OwnedFd::from(writer));
+        let slot = AuditSyncSlot::default();
+
+        // No worker at all: sync inline.
+        assert!(sync_or_defer(pipe.try_clone().unwrap(), None).is_err());
+        // Free slot: queued for the worker.
+        sync_or_defer(pipe.try_clone().unwrap(), Some(&slot)).unwrap();
+        // Same file already pending: its sync covers this append too.
+        sync_or_defer(pipe.try_clone().unwrap(), Some(&slot)).unwrap();
+        // A different file is not covered by the pending sync.
+        let (_reader, other) = std::io::pipe().unwrap();
+        assert!(sync_or_defer(fs::File::from(OwnedFd::from(other)), Some(&slot)).is_err());
+        sync_or_defer(tempfile::tempfile().unwrap(), Some(&slot)).unwrap();
+        assert_eq!(slot.pending().as_ref().unwrap().1, file_identity(&pipe));
+    }
+
+    #[test]
+    fn audit_sync_worker_drains_the_slot() {
+        let slot: &'static AuditSyncSlot = Box::leak(Box::default());
+        std::thread::spawn(move || slot.run());
+        for _ in 0..3 {
+            sync_or_defer(tempfile::tempfile().unwrap(), Some(slot)).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while slot.pending().is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "worker never took the file"
+                );
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    #[test]
     fn light_audit_read_matches_full_read_counts_and_tail_detail() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -5050,6 +5826,96 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let split = full.len() - 2;
         assert!(light[..split].iter().all(|e| e.detail.is_none()));
         assert_eq!(full[split..], light[split..]);
+    }
+
+    #[test]
+    fn tail_audit_events_matches_filter_over_full_read() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..12 {
+            let op = if i % 3 == 0 { "scope_freeze" } else { "pin" };
+            let binding = if i % 2 == 0 { "a" } else { "b" };
+            store
+                .audit(op, binding, Some(serde_json::json!({"n": i})))
+                .unwrap();
+        }
+        let mut raw = fs::read_to_string(store.audit_path()).unwrap();
+        raw.push_str("not json\n\n{\"ts\":\"t\",\"op\":\"x\"}\n");
+        fs::write(store.audit_path(), raw).unwrap();
+
+        let all = store.read_audit_events().unwrap();
+        for (last, op, binding) in [
+            (5, None, None),
+            (50, None, None),
+            (0, None, None),
+            (3, Some("freeze"), None),
+            (10, Some("pin"), Some("b")),
+            (4, None, Some("a")),
+            (4, Some("nomatch"), None),
+        ] {
+            assert_eq!(
+                store.tail_audit_events(last, op, binding).unwrap(),
+                crate::filter_audit_events(&all, last, op, binding),
+                "last={last} op={op:?} binding={binding:?}"
+            );
+        }
+        let empty = Store::open(tempdir().unwrap().path()).unwrap();
+        assert!(empty.tail_audit_events(5, None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn scan_audit_ops_positions_and_validity_match_full_scan() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let raw = concat!(
+            "{\"ts\":\"t\",\"op\":\"a.deny\",\"binding\":\"b\",\"detail\":{\"x\":[1,{\"y\":null}]}}\n",
+            "not json\n",
+            "\n",
+            "{\"ts\":\"t\",\"op\":\"missing-binding\"}\n",
+            "{\"ts\":1,\"op\":\"num-ts\",\"binding\":\"b\"}\n",
+            "{\"ts\":\"t\",\"op\":\"esc\\u0041pe\",\"binding\":\"b\",\"detail\":null}\n",
+            "  {\"ts\":\"t\",\"op\":\"padded\",\"binding\":\"b\"}  \n",
+            "{\"ts\":\"t\",\"op\":\"trailing\",\"binding\":\"b\"} junk\n",
+            "{\"ts\":\"t\",\"op\":\"last\",\"binding\":\"b\"}",
+        );
+        fs::write(&path, raw).unwrap();
+
+        let mut full = Vec::new();
+        let full_count = scan_audit_events(&path, |n, ev| {
+            full.push((n, ev.op));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut light = Vec::new();
+        let light_count = scan_audit_ops(&path, |n, op, line| {
+            // The raw line is the same record the full scan parsed.
+            assert_eq!(serde_json::from_str::<AuditEvent>(line).unwrap().op, op);
+            light.push((n, op.to_string()));
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(full, light);
+        assert_eq!(full_count, light_count);
+        assert_eq!(full_count, Some(4));
+        assert_eq!(full[1].1, "escApe");
+
+        // Early break reports the same count; a missing log is `None`.
+        let broke = scan_audit_ops(&path, |n, _, _| {
+            if n == 2 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .unwrap();
+        assert_eq!(broke, Some(2));
+        assert_eq!(
+            scan_audit_ops(&dir.path().join("none"), |_, _, _| {
+                std::ops::ControlFlow::Continue(())
+            })
+            .unwrap(),
+            None
+        );
     }
 
     #[cfg(unix)]
@@ -5412,9 +6278,8 @@ credential_ref = "ghp_UNSAFE/CANARY"
 
         let path = store.active_session_path();
         let mut s: Session = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        s.worker_home = dir
-            .path()
-            .join("workers")
+        s.worker_home = store
+            .workers_dir()
             .join("..")
             .join("victim")
             .display()
@@ -5447,7 +6312,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         fs::create_dir_all(&victim).unwrap();
         fs::write(victim.join("keep.txt"), "keep").unwrap();
 
-        let workers = dir.path().join("workers");
+        let workers = store.workers_dir();
         fs::create_dir_all(&workers).unwrap();
         let link = workers.join("escape");
         std::os::unix::fs::symlink(&victim, &link).unwrap();
@@ -5685,11 +6550,45 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert_eq!(h.total, 0);
     }
 
+    /// Doctor's approvals check is a pure read: it must not create (or leave)
+    /// a probe file, and it must still notice a directory it cannot write.
+    #[cfg(unix)]
+    #[test]
+    fn approvals_health_probes_writability_without_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let approvals = store.approvals_dir();
+        let entries = || fs::read_dir(&approvals).unwrap().count();
+        let mtime = || fs::metadata(&approvals).unwrap().modified().unwrap();
+        let (before_entries, before_mtime) = (entries(), mtime());
+        assert!(store.approvals_health().unwrap().writable);
+        assert_eq!(entries(), before_entries);
+        assert_eq!(mtime(), before_mtime, "health check modified the dir");
+
+        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o500)).unwrap();
+        let h = store.approvals_health().unwrap();
+        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o700)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!h.writable, "read-only approvals dir reported writable");
+            assert!(!h.ok);
+        }
+        assert!(!dir_is_writable(&approvals.join("missing")));
+    }
+
     #[test]
     fn dual_control_one_grant_insufficient() {
         use crate::adapters::{call_tool_gated, ApprovalGate};
         use crate::approval::ApprovalStatus;
         use serde_json::json;
+
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "dual_control_one_grant_insufficient",
+        ) {
+            return;
+        }
 
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -5731,13 +6630,8 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(hint.contains(&id), "hint must include approval id: {hint}");
 
         // One grant → still pending (partial notify is opt-in; LOCUS_NOTIFY off stays silent)
-        let prev_notify = std::env::var_os("LOCUS_NOTIFY");
         std::env::set_var("LOCUS_NOTIFY", "0");
         let partial = store.grant_approval(&id, None, "alice").unwrap();
-        match prev_notify {
-            Some(v) => std::env::set_var("LOCUS_NOTIFY", v),
-            None => std::env::remove_var("LOCUS_NOTIFY"),
-        }
         assert_eq!(partial.status, ApprovalStatus::Pending);
         assert_eq!(partial.grants.len(), 1);
         assert!(!partial.is_valid_grant());
@@ -6094,17 +6988,17 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let home = store.home().to_path_buf();
-        let sessions = fs::canonicalize(home.join("sessions")).unwrap();
+        let sessions = fs::canonicalize(store.sessions_dir()).unwrap();
 
         // Store-built spelling: no second realpath, same canonical answer.
         assert_eq!(
             store
-                .canonical_session_path(&home.join("sessions").join("active.json"))
+                .canonical_session_path(&store.sessions_dir().join("active.json"))
                 .unwrap(),
             sessions.join("active.json")
         );
         // A different spelling that still resolves to sessions/ is accepted.
-        std::os::unix::fs::symlink(home.join("sessions"), home.join("alias")).unwrap();
+        std::os::unix::fs::symlink(store.sessions_dir(), home.join("alias")).unwrap();
         assert_eq!(
             store
                 .canonical_session_path(&home.join("alias").join("active.json"))
@@ -6117,7 +7011,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         for parent in [
             home.join("elsewhere"),
             home.join("decoy"),
-            home.join("sessions").join(".."),
+            store.sessions_dir().join(".."),
         ] {
             assert!(matches!(
                 store.canonical_session_path(&parent.join("active.json")),
@@ -6275,6 +7169,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(runtime.issues.iter().any(|issue| issue == "invalid_seal"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn save_binding_never_writes_through_a_symlink() {
         let dir = tempdir().unwrap();
@@ -6289,6 +7184,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let b = sample_binding("acme", "acme-corp", "p1");
         let err = store.save_binding(&b).unwrap_err().to_string();
         assert!(err.contains("symlink"), "{err}");
+        assert!(err.contains("would land in the link's target"), "{err}");
+        let link = store.bindings_dir().join("acme.toml");
+        assert!(err.contains(&format!("`rm {}`", link.display())), "{err}");
         assert!(!victim.exists(), "nothing written outside the store");
         let err = store
             .create_binding_with_outcome(&b, true)
@@ -6296,6 +7194,36 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .to_string();
         assert!(err.contains("symlink"), "{err}");
         assert!(!victim.exists());
+    }
+
+    #[test]
+    fn workspace_template_replacement_preserves_the_previous_readers_snapshot() {
+        use std::io::Read;
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut config = WorkspaceConfig {
+            version: 1,
+            default_binding: Some("personal".into()),
+            ..Default::default()
+        };
+        let path = store.save_workspace_template("team", &config).unwrap();
+        let mut reader = fs::File::open(&path).unwrap();
+        config.default_binding = Some("team".into());
+        store.save_workspace_template("team", &config).unwrap();
+
+        let mut snapshot = String::new();
+        reader.read_to_string(&mut snapshot).unwrap();
+        assert_eq!(
+            WorkspaceConfig::parse(&snapshot)
+                .unwrap()
+                .default_binding
+                .as_deref(),
+            Some("personal")
+        );
+        assert_eq!(
+            WorkspaceConfig::parse(&fs::read_to_string(path).unwrap()).unwrap(),
+            config
+        );
     }
 
     #[test]
@@ -6769,7 +7697,12 @@ allowed_bindings = ["acme"]
 
     #[test]
     fn create_ci_session_does_not_touch_active() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "create_ci_session_does_not_touch_active",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_SESSION_ID");
 
         let dir = tempdir().unwrap();
@@ -7545,7 +8478,12 @@ allowed_bindings = ["acme"]
 
     #[test]
     fn exact_ci_drift_freezes_ci_file_without_replacing_global_pin() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "exact_ci_drift_freezes_ci_file_without_replacing_global_pin",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_SESSION_ID");
 
         let dir = tempdir().unwrap();
@@ -7582,7 +8520,12 @@ allowed_bindings = ["acme"]
 
     #[test]
     fn locus_session_id_missing_does_not_fallthrough() {
-        let _env_guard = lock_session_env();
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "locus_session_id_missing_does_not_fallthrough",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_SESSION_ID");
 
         let dir = tempdir().unwrap();
@@ -7733,11 +8676,12 @@ allowed_bindings = ["acme"]
             .unwrap();
 
         let s = store
-            .pin_namespaced(
+            .pin_namespaced_with_ttl(
                 &["acme".into(), "personal".into()],
                 dir.path(),
                 Some("cli".into()),
                 false,
+                None,
             )
             .unwrap();
         assert!(s.is_namespaced());
@@ -7802,7 +8746,13 @@ allowed_bindings = ["acme"]
 
         // Namespaced pin, primary first then namespaces.
         store
-            .pin_namespaced(&["acme".into(), "personal".into()], dir.path(), None, false)
+            .pin_namespaced_with_ttl(
+                &["acme".into(), "personal".into()],
+                dir.path(),
+                None,
+                false,
+                None,
+            )
             .unwrap();
         let (drift, got) = checked(&store);
         assert!(drift.ok);
@@ -7844,7 +8794,7 @@ allowed_bindings = ["acme"]
             .save_binding(&sample_binding("acme", "acme-corp", "p1"))
             .unwrap();
         assert!(store
-            .pin_namespaced(&["acme".into()], dir.path(), None, false)
+            .pin_namespaced_with_ttl(&["acme".into()], dir.path(), None, false, None)
             .is_err());
     }
 

@@ -253,12 +253,15 @@ APP
 printf 'ok: home allocation failure stops before Locus\n'
 
 # Run the real entry point through its containment check, then exit normally
-# before invoking Locus. Use real mktemp and the production EXIT trap.
+# before invoking Locus. Use real mktemp and the production EXIT trap, and
+# record the cleanup arguments so the initial home path is removed intact.
 (
   test_dir="$fixture/startup"
   scratch="$test_dir/tmp  root with spaces"
-  mkdir -p "$scratch" "$test_dir/home"
+  decoy="$test_dir/tmp"
+  mkdir -p "$scratch" "$test_dir/home" "$test_dir/bin" "$decoy"
   printf 'unrelated' >"$scratch/keep"
+  printf 'decoy' >"$decoy/keep"
 
   cat >"$test_dir/stubs.sh" <<'STUBS'
 cargo() { return 0; }
@@ -272,8 +275,23 @@ printf() {
   command printf "$@"
 }
 STUBS
-  env -i HOME="$test_dir/home" PATH=/usr/bin:/bin TMPDIR="$scratch" \
-    TEST_DIR="$test_dir" BASH_ENV="$test_dir/stubs.sh" LOCUS_CONTROL_CAPABILITY=synthetic \
+  cat >"$test_dir/bin/rm" <<'RM'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f "$HOME_PATH" ]]; then
+  home="$(cat "$HOME_PATH")"
+  for arg in "$@"; do
+    if [[ "$arg" == "$home" ]]; then
+      printf '%s' "$arg" >"$CLEANED_HOME"
+    fi
+  done
+fi
+exec /bin/rm "$@"
+RM
+  chmod +x "$test_dir/bin/rm"
+  env -i HOME="$test_dir/home" PATH="$test_dir/bin:/usr/bin:/bin" TMPDIR="$scratch" \
+    TEST_DIR="$test_dir" HOME_PATH="$test_dir/home-path" CLEANED_HOME="$test_dir/cleaned-home" \
+    BASH_ENV="$test_dir/stubs.sh" LOCUS_CONTROL_CAPABILITY=synthetic \
     LOCUS_BIN=/usr/bin/false MCP_BIN=/usr/bin/false \
     bash "$script_dir/e2e.sh" >"$test_dir/stdout" 2>"$test_dir/stderr" || {
       echo 'offline startup did not exit successfully' >&2
@@ -281,14 +299,18 @@ STUBS
     }
 
   [[ -s "$test_dir/home-path" ]] || { echo 'home containment checkpoint was not reached' >&2; exit 1; }
+  [[ -s "$test_dir/cleaned-home" ]] || { echo 'cleanup did not receive the initial home path' >&2; exit 1; }
   home="$(cat "$test_dir/home-path")"
+  [[ "$(cat "$test_dir/cleaned-home")" == "$home" ]] \
+    || { echo 'cleanup did not receive the intact initial home path' >&2; exit 1; }
   [[ ! -e "$home" && ! -L "$home" ]] || { echo 'home survived successful exit' >&2; exit 1; }
   [[ "$(cat "$scratch/keep")" == unrelated ]]
+  [[ "$(cat "$decoy/keep")" == decoy ]]
   shopt -s dotglob
   entries=("$scratch"/*)
   [[ ${#entries[@]} -eq 1 ]]
 )
-printf 'ok: startup creates its home beneath spaced TMPDIR and cleans it on successful exit\n'
+printf 'ok: startup passes its initial home path intact to cleanup under spaced TMPDIR\n'
 
 # Run the actual script offline and interrupt it at its first ready checkpoint,
 # after LOCUS_HOME exists and the production cleanup traps have been installed.

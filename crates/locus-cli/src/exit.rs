@@ -133,7 +133,7 @@ impl ExitCode {
         }
     }
 
-    /// Markdown table for `locus topic exit-codes` and the docs section.
+    /// Markdown table for `locus topic agent-contract` and the docs section.
     pub(crate) fn markdown_table() -> String {
         let mut out = String::from("| Code | Name | Meaning |\n| --- | --- | --- |\n");
         for c in Self::ALL {

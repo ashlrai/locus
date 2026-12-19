@@ -17,7 +17,11 @@ control capability. No real credentials or pin are needed.
 ```bash
 set -eu
 LOCUS_BIN=${LOCUS_BIN:-"$(pwd)/target/debug/locus"}
-case "$LOCUS_BIN" in /*) ;; *) echo 'LOCUS_BIN must be absolute' >&2; exit 1;; esac
+# Windows hands this script native paths (C:\dir\locus.exe); Git Bash accepts
+# them with forward slashes, so normalize before the absolute-path check.
+LOCUS_BIN=$(printf '%s' "$LOCUS_BIN" | tr '\134' '/')
+case "$LOCUS_BIN" in //?/[A-Za-z]:/*) LOCUS_BIN=${LOCUS_BIN#//?/} ;; esac
+case "$LOCUS_BIN" in /* | [A-Za-z]:/* | [A-Za-z]:\\*) ;; *) echo "LOCUS_BIN must be absolute (got: $LOCUS_BIN)" >&2; exit 1;; esac
 scratch=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$scratch"' EXIT
 mkdir -p "$scratch/state/user" "$scratch/state/project"
@@ -33,6 +37,7 @@ PYPROFILE
 # Isolate the CLI from the operator's home, identity and workspace.
 locus_test() {
   (cd "$scratch/state/project" && env -i PATH="$PATH" \
+    ${SYSTEMROOT:+SYSTEMROOT="$SYSTEMROOT"} ${WINDIR:+WINDIR="$WINDIR"} \
     HOME="$scratch/state/user" USERPROFILE="$scratch/state/user" \
     LOCUS_HOME="$scratch/state/locus" NO_COLOR=1 LOCUS_NON_INTERACTIVE=1 \
     LLVM_PROFILE_FILE="$profile_file" \
@@ -96,10 +101,25 @@ from pathlib import Path
 p = json.load(open(sys.argv[1], encoding="utf-8"))
 home = Path(sys.argv[2])
 assert p['schema'] == 'locus.plan.v1' and p['ok'] and p['dry_run']
-changes = {(c['action'], c['target']) for c in p['changes']}
-assert ('create', str(home)) in changes
-assert ('create', str(home / 'bindings/personal.toml')) in changes
-assert ('create', str(home / 'bindings/acme.toml')) in changes
+def _norm(value):
+    # Windows targets may differ from pathlib's spelling by separator,
+    # case, the verbatim prefix, or the 8.3 short name (RUNNER~1).
+    import os
+    text = str(value)
+    if os.name == 'nt':
+        prefix = os.sep * 2 + '?' + os.sep
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+        if os.path.isabs(text):
+            text = os.path.realpath(text)
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+            text = os.path.normcase(text).replace(os.sep, '/')
+    return text
+changes = {(c['action'], _norm(c['target'])) for c in p['changes']}
+assert ('create', _norm(home)) in changes
+assert ('create', _norm(home / 'bindings/personal.toml')) in changes
+assert ('create', _norm(home / 'bindings/acme.toml')) in changes
 assert not home.exists()
 PY
 
@@ -148,14 +168,29 @@ from pathlib import Path
 p = json.load(open(sys.argv[1], encoding="utf-8"))
 scenario, root = sys.argv[2], Path(sys.argv[3])
 assert p['schema'] == 'locus.plan.v1' and p['ok'] and p['dry_run']
-changes = {(c['action'], c['target']) for c in p['changes']}
+def _norm(value):
+    # Windows targets may differ from pathlib's spelling by separator,
+    # case, the verbatim prefix, or the 8.3 short name (RUNNER~1).
+    import os
+    text = str(value)
+    if os.name == 'nt':
+        prefix = os.sep * 2 + '?' + os.sep
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+        if os.path.isabs(text):
+            text = os.path.realpath(text)
+            if text.startswith(prefix):
+                text = text[len(prefix):]
+            text = os.path.normcase(text).replace(os.sep, '/')
+    return text
+changes = {(c['action'], _norm(c['target'])) for c in p['changes']}
 if scenario == 'workspace':
-    assert ('create', str(root / 'project/.locus.toml')) in changes
+    assert ('create', _norm(root / 'project/.locus.toml')) in changes
 elif scenario == 'remove':
-    assert ('delete', str(root / 'locus/bindings/personal.toml')) in changes
+    assert ('delete', _norm(root / 'locus/bindings/personal.toml')) in changes
 else:
     assert ('pin', 'personal') in changes
-    assert ('create', str(root / 'locus/sessions/active.json')) in changes
+    assert ('create', _norm(root / 'locus/sessions/active.json')) in changes
 PY
   fi
 done

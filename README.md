@@ -24,19 +24,19 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [![npm: locus-cli](https://img.shields.io/npm/v/locus-cli?style=for-the-badge&logo=npm&label=locus-cli&labelColor=0b0b14)](https://www.npmjs.com/package/locus-cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge&labelColor=0b0b14)](./LICENSE)
 [![Rust ≥1.89](https://img.shields.io/badge/rust-%E2%89%A51.89-CE412B?style=for-the-badge&logo=rust&labelColor=0b0b14)](./docs/MSRV.md)
-[![GitHub stars](https://img.shields.io/github/stars/ashlrai/locus?style=for-the-badge&labelColor=0b0b14&logo=github)](https://github.com/ashlrai/locus/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/ashlrai/locus?style=for-the-badge&labelColor=0b0b14&logo=github)](https://github.com/ashlrai/locus)
 [![npm downloads](https://img.shields.io/npm/dm/locus-cli?style=for-the-badge&labelColor=0b0b14&logo=npm&label=npm%20downloads)](https://www.npmjs.com/package/locus-cli)
 [![Discord: The Dev Shack](https://img.shields.io/badge/discord-The%20Dev%20Shack-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=0b0b14)](https://discord.gg/jBQrSU6XeD)
 
 <!-- fresh:begin release -->
 Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 ## Get started
 
-Five steps, about a minute. Use zsh or bash. Step 2 uses a temporary `LOCUS_HOME`, so your real `~/.locus` stays untouched. Other install routes: [Install options](#install-options).
+Five steps, about a minute. Use zsh or bash on macOS or Linux. Step 2 uses a temporary `LOCUS_HOME`, so your real `~/.locus` stays untouched. For native Windows pins, see the [PowerShell walkthrough](./docs/copy-paste.md#pin-a-sample-on-windows). Other install routes: [Install options](#install-options).
 
 ```bash
 # 1. Install the CLI and the MCP server.
@@ -58,13 +58,13 @@ locus exec --expect personal --no-resolve -- echo ok
 locus exec --expect acme -- echo ok     # refused: exit 1, the child never starts
 ```
 
-npm 11 skips install scripts unless you allow them. The wrappers use `postinstall` to fetch the release binary during install. On npm 11, use the command in [Install options](#install-options). The `npm install -g` line above is enough on npm 10 and earlier.
+npm 11 skips install scripts unless you allow them. On supported macOS and Linux hosts, the CLI wrapper's `postinstall` attempts to fetch and link the native binary during install. On npm 11, use the command in [Install options](#install-options). The `npm install -g` line above is enough on npm 10 and earlier.
 
 What you should see:
 
-- **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict. A `phantom_missing` WARN is expected unless you use Phantom Secrets.
+- **Step 2:** `pinned personal`, a `whoami personal` line, and a `doctor` verdict in a directory without a workspace pin. A `phantom_missing` WARN is expected if the Phantom executable is absent from `PATH`.
 - **Step 3:** a session ID and an expiry time.
-- **Step 4:** a line that starts with the pinned alias and `tenant=personal`, then the providers, then `ok`.
+- **Step 4:** a line with the pinned alias and `tenant=personal`, then the providers, then an `exec as personal` line and `ok`.
 - **Step 5:** `pin_mismatch: expected binding 'acme' but 'personal' is pinned; nothing was run.` and exit code 1.
 
 ### Details
@@ -82,7 +82,7 @@ Step 4 uses `--no-resolve` because the `echo` check needs no credentials. `--no-
 What the extra steps are for:
 
 - **Control capability.** `enter`, `pin`, `leave`, and `exec` need `LOCUS_CONTROL_CAPABILITY`. `locus quickstart` mints it and saves it at `~/.locus/control_capability` (mode 0600, respects `LOCUS_HOME`). `eval "$(locus hook zsh)"` exports it and does not print it. Without it, `locus exec` stops with `LOCUS_CONTROL_CAPABILITY is required for control-plane authority`. `locus capability status` shows the posture and not the value.
-- **Broker.** The shell that pins supervises an authority broker. `locus enter personal` works after `quickstart`, including when quickstart ran in a shell that has already exited.
+- **Broker.** The parent process of the native CLI supervises its authority broker. Use the native binary directly from the long-lived operator shell. `locus enter personal` works after `quickstart`, including when quickstart ran in a shell that has already exited.
 - **Recovery.** If the next command says `human re-pin required` or `no current broker endpoint`, use [Recovering after the broker exits](#recovering-after-the-broker-exits).
 
 Step 3 runs `enter` after the hook so the current shell supervises the pin. A broker started by `quickstart` does not survive the process that started it.
@@ -95,11 +95,11 @@ Install the CLI and MCP packages:
 npm install -g locus-cli @ashlrai/locus-mcp
 ```
 
-On npm 11, allow the install scripts or the release binary is not linked until a later run. The exact command is in [Install options](#install-options).
+On npm 11, allow the install scripts to enable eager native linking on supported macOS and Linux hosts. The exact command and the Windows native binary instructions are in [Install options](#install-options).
 
 Homebrew and Cargo are in [Install options](#install-options). npm tracks the latest release. The Homebrew tap can lag behind it, so check `locus --version` after `brew install`.
 
-Read state as JSON. The first key is `schema`. Failures on stderr use `locus.error.v1`. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
+Read state as JSON. The first key is `schema`. A failing command prints a `locus.error.v1` object on stderr, and on stdout too unless it already printed a report. These status commands do not print secret values. Some operator commands, such as `locus mcp mint`, print a credential once; handle that output privately.
 
 ```bash
 locus whoami --json
@@ -121,7 +121,7 @@ Gate on `session_ok` or `exec_ready`, respectively. See the
 `fleet-outcomes` was added in 0.7.2; check `locus --version` and `locus --help`
 on the installed binary.
 
-Print the MCP entries without writing a client config. Use one path: run `locus setup --client <name>` when Locus knows the client, or `locus setup --client generic` to get the paste-ready block for any other stdio MCP client.
+Print the MCP entries without writing a client config. For a known client, add `--print` to `locus setup --client <name>`. For any other stdio MCP client, run `locus setup --client generic` and paste the printed block into that client's MCP settings.
 
 ```bash
 locus setup --client claude --print
@@ -214,7 +214,7 @@ Credential refs in a binding are pointers, never raw tokens.
 
 ### One pin is the only account
 
-<img src="docs/assets/feature-pin.svg" alt="personal is pinned and its provider tools require supervision. acme is not this pin. An agent can ask to pin and cannot pin." width="720" />
+<img src="docs/assets/feature-pin.svg" alt="personal is pinned. Its provider tools require supervised executor authority. acme's provider tools are absent. An agent can ask to pin and cannot pin." width="720" />
 
 Unpinned sessions get control tools only. Provider tools also require a supervised launch bound to the pin. There is no fallthrough to a personal account. `locus_request_pin` asks a person to pin. It does not pin.
 
@@ -273,7 +273,7 @@ Open a new shell, load the hook, and `locus enter` the same alias. Steps: [Recov
 
 If a pin kept an agent on the right account, star the repo so the next person can find it.
 
-[Star ashlrai/locus](https://github.com/ashlrai/locus/stargazers)
+[Star ashlrai/locus](https://github.com/ashlrai/locus)
 
 ## Install options
 
@@ -321,17 +321,23 @@ The shell installer supports Linux x86_64 with glibc. On Linux arm64, use npm or
 
 ### Windows
 
-Releases built after the Windows archive landed on `main` publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. v0.7.2 is the first release with it. The wrapper also looks for `locus-aarch64-pc-windows-msvc.zip` (arm64), which is not published. When the zip for your architecture is absent, the first run builds from source with Cargo.
+Releases starting with v0.7.2 publish `locus-x86_64-pc-windows-msvc.zip` (x64) with a `.sha256` sidecar. The current npm wrapper builds from source with Cargo on Windows arm64, which has no prebuilt archive. Native Windows pin authority is implemented in the 0.8.0 source candidate; an archive or successful `--version` alone does not establish that an older release supports native pins.
 
 ```powershell
 irm https://raw.githubusercontent.com/ashlrai/locus/main/scripts/install.ps1 | iex
 ```
 
-The same npm command is what that script runs:
+With npm 11, the script uses this command (older npm versions omit `--allow-scripts`):
 
 ```powershell
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp
 ```
+
+The Windows npm launcher fetches the executable on first use and leaves the
+JavaScript shim in place. To keep a pin alive past that shim's exit, run the
+cached native `locus.exe` directly from PowerShell. See the
+[Windows walkthrough](./docs/copy-paste.md#pin-a-sample-on-windows) for the
+native binary path and operator capability setup.
 
 ### Shell installer
 
@@ -575,6 +581,7 @@ Goals and live status: [GOALS.md](./GOALS.md). Design: [DESIGN.md](./DESIGN.md).
 | 0.2 to 0.6 Dashboard, forensics, HTTP MCP, agent report, switch, registry | released (0.6.x) |
 | 3 Offboard an engagement as a unit (`locus offboard`) | released in 0.6.0 |
 | 3 SIEM NDJSON export, fleet-outcomes, Windows x64 archive | released (0.7.0 to 0.7.2) |
+| 3 Native Windows authority broker, faster MCP and fleet observations | implemented in 0.8.0 source |
 | 3 Shared remote binding graph, policy packs, authenticated dual-control authority | planned |
 
 `dual_control` policy rules already parse and fail closed: local approval labels never count, so matching calls stay blocked until an independent authority exists ([docs/policy.md](./docs/policy.md#dual-control)). The encrypted local graph share (`locus graph export|import`) shipped in phase 2.

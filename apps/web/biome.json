@@ -1,0 +1,6 @@
+{
+  "html": {
+    "experimentalFullSupportEnabled": true,
+    "linter": { "enabled": true }
+  }
+}

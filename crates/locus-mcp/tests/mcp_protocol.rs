@@ -5,6 +5,7 @@
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store, UpstreamSpec};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
@@ -840,7 +841,6 @@ fn pinned_upstream_auto_spawn_list_and_call() {
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let discovery_marker = dir.path().join("discovery-worker-token.txt");
-    std::env::set_var("LOCUS_DISCOVERY_GITHUB_TOKEN", "discovery-github-canary");
 
     let binding = Binding::from_body(BindingBody {
         id: "bnd_up".into(),
@@ -886,7 +886,12 @@ fn pinned_upstream_auto_spawn_list_and_call() {
         .pin("up", dir.path(), Some("mcp-upstream".into()), false)
         .unwrap();
 
-    let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
+    let mut client = McpClient::spawn_opts(
+        dir.path(),
+        Framing::Ndjson,
+        None,
+        &[("LOCUS_DISCOVERY_GITHUB_TOKEN", "discovery-github-canary")],
+    );
     handshake(&mut client);
 
     let list = client.request("tools/list", json!({}));
@@ -932,7 +937,6 @@ fn pinned_upstream_auto_spawn_list_and_call() {
             "arguments": { "text": "via-locus-mcp" }
         }),
     );
-    std::env::remove_var("LOCUS_DISCOVERY_GITHUB_TOKEN");
     let (text, is_err) = McpClient::tool_text(&echo);
     assert!(!is_err, "github.echo failed: {text}");
     assert!(text.contains("via-locus-mcp"), "echo body: {text}");
@@ -1032,8 +1036,6 @@ time.sleep(30)
 #[cfg(target_os = "macos")]
 #[test]
 fn broker_session_gates_sandbox_start_and_scopes_each_provider_environment() {
-    use std::os::unix::fs::PermissionsExt;
-
     assert!(
         std::path::Path::new("/usr/bin/sandbox-exec").is_file(),
         "native Seatbelt backend is required for this integration regression"
@@ -1048,8 +1050,7 @@ fn broker_session_gates_sandbox_start_and_scopes_each_provider_environment() {
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     let fixture = project.join("sandbox-scope-fixture.sh");
-    std::fs::write(&fixture, sandbox_scope_fixture_script()).unwrap();
-    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::write_executable_script(&fixture, sandbox_scope_fixture_script(), 0o700);
 
     let store = Store::open(&home).unwrap();
     let upstream = || {
@@ -2273,16 +2274,14 @@ fn seatbelt_apply_permitted() -> bool {
 /// `phantom_on_path` assertion unreachable.
 #[cfg(unix)]
 fn phantom_version_fixture(dir: &std::path::Path) -> (String, PathBuf, bool) {
-    use std::os::unix::fs::PermissionsExt;
     let shim_dir = dir.join("shim-bin");
     std::fs::create_dir_all(&shim_dir).unwrap();
     let shim = shim_dir.join("phantom");
-    std::fs::write(
+    common::write_executable_script(
         &shim,
         "#!/bin/sh\ncase \"$1\" in --version) exit 0;; *) printf invoked > \"$LOCUS_VERIFY_PHANTOM_MARKER\"; exit 1;; esac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let shim_runs = std::process::Command::new(&shim)
         .arg("--version")
         .stdin(std::process::Stdio::null())
@@ -3637,11 +3636,12 @@ fn route_requires_an_exclusive_binding_even_for_namespaced_tool_calls() {
         .unwrap();
     beta_binding(&store);
     store
-        .pin_namespaced(
+        .pin_namespaced_with_ttl(
             &["router".into(), "beta".into()],
             dir.path(),
             Some("route-namespaced".into()),
             false,
+            None,
         )
         .unwrap();
     let mut client = McpClient::spawn_args(
@@ -3669,13 +3669,11 @@ fn route_requires_an_exclusive_binding_even_for_namespaced_tool_calls() {
 #[cfg(unix)]
 #[test]
 fn route_never_launches_an_executable_named_locus_mcp() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let marker = dir.path().join("recursive-started");
     let executable = dir.path().join("locus-mcp");
-    std::fs::write(&executable, "#!/bin/sh\ntouch \"$1\"\nexit 1\n").unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    common::write_executable_script(&executable, "#!/bin/sh\ntouch \"$1\"\nexit 1\n", 0o700);
     let mut binding = routed_binding(dir.path(), Policy::default());
     binding.providers[0].upstream = Some(
         UpstreamSpec::new(executable.display().to_string())
@@ -3726,4 +3724,70 @@ fn route_wrapper_cannot_bypass_upstream_child_recursion_guard() {
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "github");
     let response = client.request("tools/call", json!({"name":"locus_whoami","arguments":{}}));
     assert!(response.get("result").is_some());
+}
+
+/// Tool errors an agent can hit mid-session carry a `hint` naming the next
+/// step, not just a bare error code.
+#[test]
+fn tool_errors_carry_a_recovery_hint() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    pin_routed_binding(
+        &store,
+        dir.path(),
+        &routed_binding(dir.path(), Policy::default()),
+    );
+    let mut client = McpClient::spawn_args(
+        dir.path(),
+        Framing::Ndjson,
+        None,
+        &[],
+        &["--route", "github"],
+    );
+    handshake(&mut client);
+    let call = |client: &mut McpClient, name: &str, args: Value| {
+        let response = client.request("tools/call", json!({"name": name, "arguments": args}));
+        let (text, error) = McpClient::tool_text(&response);
+        assert!(error, "{response}");
+        serde_json::from_str::<Value>(&text).unwrap_or_else(|_| panic!("not JSON: {text}"))
+    };
+
+    let routed_out = call(&mut client, "supabase.scope", json!({}));
+    assert_eq!(routed_out["error"], "route_not_enabled");
+    let hint = routed_out["hint"].as_str().unwrap();
+    assert!(hint.contains("--route <provider>"), "{hint}");
+
+    let claim = call(&mut client, "locus_verify_claim", json!({}));
+    assert!(claim["error"].as_str().unwrap().contains("required"));
+    assert!(
+        claim["hint"].as_str().unwrap().contains("\"text\""),
+        "{claim}"
+    );
+}
+
+/// A worker that cannot start tells the human which command diagnoses it.
+#[cfg(unix)]
+#[test]
+fn worker_failure_names_the_diagnostic_command() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut binding = routed_binding(dir.path(), Policy::default());
+    binding.providers[0].upstream = Some(UpstreamSpec::new(mcp_bin().display().to_string()));
+    pin_routed_binding(&store, dir.path(), &binding);
+    let mut client = McpClient::spawn_args(
+        dir.path(),
+        Framing::Ndjson,
+        None,
+        &[],
+        &["--route", "github"],
+    );
+    handshake(&mut client);
+    let response = client.request("tools/call", json!({"name":"github.ping","arguments":{}}));
+    let (text, error) = McpClient::tool_text(&response);
+    assert!(error, "{response}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["error"], "worker_ensure_failed");
+    let hint = body["hint"].as_str().unwrap();
+    assert!(hint.contains("`locus doctor`"), "{hint}");
+    assert!(hint.contains("`locus upstream list`"), "{hint}");
 }

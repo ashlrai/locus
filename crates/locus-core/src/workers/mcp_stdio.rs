@@ -28,15 +28,20 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
-fn slot_client_key(slot: &WorkerSlot) -> String {
-    if slot.key.binding_alias.is_empty() {
-        client_key(&slot.key.session_id, &slot.key.provider)
+/// The one client-map key for a worker. `ensure` stores under it and every
+/// lookup (`call_tool`, `teardown`, listings) derives it the same way, so a
+/// provider spelled `GitHub` in the binding still reaches its live child.
+fn worker_client_key(key: &WorkerKey) -> String {
+    let provider = key.provider.to_ascii_lowercase();
+    if key.binding_alias.is_empty() {
+        client_key(&key.session_id, &provider)
     } else {
-        format!(
-            "{}:{}:{}",
-            slot.key.session_id, slot.key.binding_alias, slot.key.provider
-        )
+        format!("{}:{}:{}", key.session_id, key.binding_alias, provider)
     }
+}
+
+fn slot_client_key(slot: &WorkerSlot) -> String {
+    worker_client_key(&slot.key)
 }
 
 /// Bind a child to the publisher envelope and the operator's concrete context.
@@ -139,7 +144,13 @@ impl McpStdioBackend {
             let signed = manifest
                 .upstream
                 .as_ref()
-                .ok_or_else(|| LocusError::msg("community adapter missing signed upstream"))?
+                .ok_or_else(|| {
+                    LocusError::msg(
+                        "community adapter missing signed upstream: the verified manifest \
+                         declares no upstream worker — re-verify the adapter with \
+                         `locus adapter verify` or reinstall it",
+                    )
+                })?
                 .expand()?;
             if self.config.command != signed.command
                 || self.config.args != signed.args
@@ -148,7 +159,10 @@ impl McpStdioBackend {
                 || (signed.sandbox_no_network && !self.config.sandbox_no_network)
             {
                 return Err(LocusError::msg(
-                    "worker configuration differs from signed community executable contract",
+                    "worker configuration differs from signed community executable contract: \
+                     the binding's upstream command, args, or sandbox flags were edited after \
+                     verification — restore them to match the signed manifest (`locus binding \
+                     show <alias>` to inspect, `locus adapter verify` to re-check)",
                 ));
             }
         }
@@ -162,7 +176,10 @@ impl McpStdioBackend {
         );
         if self.config.resolve_secrets && !iso.secrets_failed.is_empty() {
             return Err(LocusError::msg(
-                "upstream credential resolution failed; refusing worker launch",
+                "upstream credential resolution failed; refusing worker launch: the upstream \
+                 worker resolves secrets itself, and one or more `env:VAR` references in the \
+                 binding did not resolve — export the referenced variables (`locus binding \
+                 show <alias>` lists them, `locus doctor` reports which are missing)",
             ));
         }
         // Community subprocesses receive a private config root for this exact slot.
@@ -320,15 +337,6 @@ impl McpStdioBackend {
         Ok(())
     }
 
-    /// List tools from a live upstream client (handshake if needed).
-    pub fn list_upstream_tools(
-        &self,
-        session_id: &str,
-        provider: &str,
-    ) -> Result<Vec<super::UpstreamTool>> {
-        self.list_upstream_tools_for(session_id, None, provider)
-    }
-
     /// List tools; `binding_alias` disambiguates namespaced multi-bind clients.
     pub fn list_upstream_tools_for(
         &self,
@@ -340,24 +348,20 @@ impl McpStdioBackend {
             .clients
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?;
-        let ck = match binding_alias {
-            Some(a) if !a.is_empty() => format!("{session_id}:{a}:{provider}"),
-            _ => client_key(session_id, provider),
-        };
-        let selected = clients.get_key_value(&ck).or_else(|| {
-            if clients.len() == 1 {
-                clients.iter().next()
-            } else {
-                None
-            }
+        // Exact key only: a backend never answers for a session, binding or
+        // provider whose child it does not hold (fail closed).
+        let ck = worker_client_key(&match binding_alias {
+            Some(a) if !a.is_empty() => WorkerKey::namespaced(session_id, a, provider),
+            _ => WorkerKey::new(session_id, provider),
         });
-        let (actual_key, client) =
-            selected.ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
+        let client = clients
+            .get(&ck)
+            .ok_or_else(|| LocusError::msg("no live mcp client for provider"))?;
         let known = self
             .known_secrets
             .lock()
             .map_err(|_| LocusError::msg("worker secret guard unavailable"))?
-            .get(actual_key)
+            .get(&ck)
             .cloned()
             .ok_or_else(|| LocusError::msg("worker secret guard unavailable"))?;
         let mut tools = client.list_tools_cached()?;
@@ -371,10 +375,6 @@ impl McpStdioBackend {
 }
 
 impl WorkerBackend for McpStdioBackend {
-    fn name(&self) -> &'static str {
-        "mcp_stdio"
-    }
-
     fn ensure(
         &self,
         session: &Session,
@@ -399,7 +399,10 @@ impl WorkerBackend for McpStdioBackend {
         if self.config.spawn {
             if self.config.command.is_empty() {
                 return Err(LocusError::msg(
-                    "mcp_stdio spawn requested but command is empty",
+                    "mcp_stdio spawn requested but command is empty — the provider's upstream \
+                     table declares no command to run; set `command = \"...\"` in \
+                     `[binding.providers.upstream]` (inspect with `locus binding show \
+                     <alias>` and `locus upstream list`)",
                 ));
             }
             let cap = crate::workspace::find_workspace(&std::env::current_dir()?)?
@@ -442,15 +445,7 @@ impl WorkerBackend for McpStdioBackend {
                     match client.handshake() {
                         Ok(_tools) => {
                             state = WorkerState::Running;
-                            // Disambiguate client map when namespaced multi-bind
-                            let ck = if session.is_namespaced() {
-                                format!(
-                                    "{}:{}:{}",
-                                    session.session_id, binding.alias, provider.provider
-                                )
-                            } else {
-                                client_key(&session.session_id, &provider.provider)
-                            };
+                            let ck = worker_client_key(&key);
                             self.known_secrets
                                 .lock()
                                 .map_err(|_| LocusError::msg("worker secret guard unavailable"))?
@@ -479,7 +474,10 @@ impl WorkerBackend for McpStdioBackend {
                                 return Err(LocusError::ChildRssStopped);
                             }
                             return Err(LocusError::msg(format!(
-                                "mcp handshake failed for {}: {}",
+                                "mcp handshake failed for {}: {} — the upstream did not \
+                                 complete the MCP initialize handshake over stdio; check \
+                                 that its command is an MCP server (`locus upstream list` \
+                                 shows configured upstreams) and that it runs standalone",
                                 provider.provider,
                                 redact_known_text(&e.to_string(), &known)
                             )));
@@ -488,7 +486,10 @@ impl WorkerBackend for McpStdioBackend {
                 }
                 Err(e) => {
                     return Err(LocusError::msg(format!(
-                        "failed to spawn mcp_stdio worker `{}`: {e}",
+                        "failed to spawn mcp_stdio worker `{}`: {e} — check that the command \
+                         exists on PATH and is executable (`locus upstream list` shows the \
+                         configured upstream commands, `locus binding show <alias>` the \
+                         binding's)",
                         self.config.command
                     )));
                 }
@@ -523,12 +524,6 @@ impl WorkerBackend for McpStdioBackend {
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?
             .remove(&ck);
-        // Also try exclusive-form key for legacy slots
-        let _ = self
-            .clients
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(&client_key(&slot.key.session_id, &slot.key.provider)));
         let mut guard = self
             .children
             .lock()
@@ -570,10 +565,7 @@ impl WorkerBackend for McpStdioBackend {
             .lock()
             .map_err(|_| LocusError::msg("clients lock poisoned"))?;
 
-        let client = clients
-            .get(&ck)
-            .or_else(|| clients.get(&client_key(&slot.key.session_id, &slot.key.provider)));
-        let Some(client) = client else {
+        let Some(client) = clients.get(&ck) else {
             return Ok(WorkerToolResult {
                 ok: false,
                 content: json!({
@@ -605,13 +597,13 @@ impl WorkerBackend for McpStdioBackend {
                     .get("isError")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                Ok::<WorkerToolResult, LocusError>(WorkerToolResult {
+                WorkerToolResult {
                     ok: !is_error,
                     content: result,
                     provider: slot.key.provider.clone(),
-                })
+                }
             }
-            Err(e) => Ok(WorkerToolResult {
+            Err(e) => WorkerToolResult {
                 ok: false,
                 content: json!({
                     "error": "upstream_call_failed",
@@ -619,24 +611,55 @@ impl WorkerBackend for McpStdioBackend {
                     "tool": tool,
                     "upstream_tool": upstream_name,
                     "provider": slot.key.provider,
+                    "hint": "The operation may have completed. Check the provider's state before retrying a call with side effects. Run `locus doctor` to diagnose the worker.",
                 }),
                 provider: slot.key.provider.clone(),
-            }),
-        }?;
+            },
+        };
         redact_known_value(&mut response.content, &known, 0);
         Ok(response)
     }
 }
 
 fn redact_known_text(text: &str, known: &[zeroize::Zeroizing<String>]) -> String {
-    // Longest first: otherwise a registered prefix of a longer secret would be
-    // replaced first and leave the longer secret's tail in the output.
-    let mut secrets: Vec<&zeroize::Zeroizing<String>> =
-        known.iter().filter(|secret| !secret.is_empty()).collect();
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.into_iter().fold(text.to_string(), |text, secret| {
-        text.replace(secret.as_str(), "[redacted]")
-    })
+    let first = known
+        .iter()
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| text.find(s.as_str()))
+        .min();
+    let Some(first) = first else {
+        return text.to_owned();
+    };
+    let mut output = text[..first].to_owned();
+    let mut covered_until = first;
+    // Match against the original text even inside a redacted span: another
+    // occurrence can start there and extend beyond its end.
+    for (offset, ch) in text[first..].char_indices() {
+        let start = first + offset;
+        let length = known
+            .iter()
+            .filter(|s| text[start..].starts_with(s.as_str()))
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0);
+        if length > 0 {
+            if start >= covered_until {
+                output.push_str("[redacted]");
+            }
+            covered_until = covered_until.max(start + length);
+        } else if start >= covered_until {
+            output.push(ch);
+        }
+    }
+    // Even the marker (or its boundary with retained text) can spell a
+    // registered value. Omit this field's text if rendering introduced one.
+    if known
+        .iter()
+        .any(|s| !s.is_empty() && output.contains(s.as_str()))
+    {
+        output.clear();
+    }
+    output
 }
 
 fn redact_known_value(value: &mut Value, known: &[zeroize::Zeroizing<String>], depth: usize) {
@@ -726,6 +749,28 @@ mod community_concurrency_tests {
             let out = redact_known_text("echo synthetic-key-TAIL42!", &known);
             assert!(!out.contains("TAIL42"), "{out}");
             assert!(!out.contains("synthetic"), "{out}");
+        }
+    }
+
+    #[test]
+    fn redaction_covers_crossing_and_repeated_matches() {
+        for (values, text, expected) in [
+            (
+                vec!["one-two", "two-three"],
+                "α one-two-three ω",
+                "α [redacted] ω",
+            ),
+            (vec!["two-three", "one-two"], "one-two-three", "[redacted]"),
+            (vec!["éé"], "ééé", "[redacted]"),
+            (vec!["", "xx"], "xx!xx", "[redacted]![redacted]"),
+            (vec!["fixture", "redacted"], "fixture", ""),
+            (vec!["fixture", "]tail"], "fixturetail", ""),
+        ] {
+            let known = values
+                .into_iter()
+                .map(|s| zeroize::Zeroizing::new(s.to_owned()))
+                .collect::<Vec<_>>();
+            assert_eq!(redact_known_text(text, &known), expected);
         }
     }
 

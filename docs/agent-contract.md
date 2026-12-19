@@ -26,7 +26,7 @@ With `--json`, the commands below print one JSON object whose first key is
   as `schema_version`, `kind` and `version` stay for older readers.
 - No document carries a secret, a control-capability value or a credential.
   `locus status`, `locus watch`, `locus version`, `locus capability status`,
-  `locus notify status` and the four `fleet-*` commands print one line; the
+  `locus notify status`, `locus --ashlr-handshake` and the four `fleet-*` commands print one line; the
   others (including `locus verify session` and `locus verify claim`) are pretty
   JSON under `--json`.
 - MCP tool payloads and the dashboard `/api/*` responses are not stamped.
@@ -220,7 +220,7 @@ a new command does not compile until it picks one.
 | --- | --- | --- |
 | Plans | Performs read-only preflight checks, prints a `locus.plan.v1` plan, writes nothing (see print-only setup exception below) | `init`, `quickstart`, `onboard`, `setup`, `workspace`, `enter`, `switch`, `pin`, `leave`, `renew`, `engagement init/close`, `graph export/import`, `binding add/rm/migrate-credential-refs`, `client add`, `offboard`, `autopin suggest --apply`, `capability persist/unpersist`, `ci mint/env`, `mcp mint/revoke`, `agent setup`, `doctor --fix`, `adapter install/uninstall`, `adapter trust add`, `adapter registry export`, `adapter registry index add/remove`, `approve grant/deny`, `notify on/off`, `events export`, `forensics export` |
 | Read-only | Accepted and ignored: the command runs exactly as without the flag (see below) | `whoami`, `status`, `doctor`, `watch`, `hook`, `goal`, `verify`, `upstream`, `completion`, `topic`, `version`, `fleet-preflight`, `fleet-feed`, `fleet-denials`, `fleet-outcomes`, `events`, `agent doctor/report`, `binding list/show`, `graph list`, `capability status`, `notify status`, `approve list/status/wait`, `mcp list`, `autopin suggest`, `adapter search/list/verify/verify-manifest`, `adapter trust list`, `adapter registry index list` |
-| Unsupported | Not accepted, exactly as before the global flag: `exec --dry-run -- …` fails exec's own argument check (exit 1); every other placement, and the other commands, are a clap usage error (exit 2, `unexpected argument '--dry-run' found`) | `exec`, `run`, `ci run`, `mcp` (server), `serve`, `dashboard` |
+| Unsupported | Not accepted, exactly as before the global flag: on `exec`, `run` and `ci run` a `--dry-run` that lands where the child command begins (`exec --dry-run -- …`, `run -b a --dry-run -- …`) fails the shared "a command cannot start with `-`" argument check (exit 1). Before the subcommand (`locus --dry-run run …`), or on `serve` / `dashboard` / the `mcp` server, it is a clap usage error (exit 2, `unexpected argument '--dry-run' found`); on `run` / `ci run` a `--dry-run` placed before the required `--binding` instead reports the missing `--binding` (exit 2) | `exec`, `run`, `ci run`, `mcp` (server), `serve`, `dashboard` |
 
 Read-only commands make no requested change, but they keep two side effects
 of a normal run under `--dry-run`: opening the store creates `LOCUS_HOME` on
@@ -280,7 +280,7 @@ Plan shape:
 ```
 
 `action` is one of `create`, `overwrite`, `update`, `delete`, `pin`,
-`unpin`, `mint`, `revoke`, `grant`, `deny`, `register`, `send`, `print`.
+`unpin`, `renew`, `mint`, `revoke`, `grant`, `deny`, `register`, `send`, `print`.
 Fields after `notes` are command-specific and can never shadow the standard
 ones. `changes` may be empty (for example `leave` with no pin): the plan is
 then "nothing to do", still exit 0.

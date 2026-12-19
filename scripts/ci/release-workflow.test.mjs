@@ -10,6 +10,7 @@ import test from "node:test";
 const workflows = new URL("../../.github/workflows/", import.meta.url);
 const release = readFileSync(new URL("release.yml", workflows), "utf8");
 const auto = readFileSync(new URL("auto-tag.yml", workflows), "utf8");
+const releaseDoc = readFileSync(new URL("../../docs/RELEASE.md", import.meta.url), "utf8");
 const job = (text, name) => text.match(new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z][\\w-]*:|$(?![\\s\\S]))`, "m"))?.[1];
 const step = (text, name) => {
   const block = text.split("      - name: ").find((s) => s.startsWith(name + "\n"));
@@ -135,6 +136,30 @@ test("privileged auto-tag trusts only main manual CI and mints only after full e
   assert.equal(privileged.match(/if: steps.evidence.outputs.qualified == 'true'/g)?.length, 3);
   assert.match(privileged, /gh api -X POST .*\/git\/refs/);
   assert.doesNotMatch(privileged, /-X (PATCH|DELETE)|force/);
+});
+
+test("release guide names every PR dry-run target and verifies both archive formats", () => {
+  const matrix = job(release, "build").split("    steps:")[0];
+  const entries = matrix.split(/^          - name: /m).slice(1);
+  assert.ok(entries.length > 0, "release build matrix must contain targets");
+  const dryRunTargets = entries
+    .filter((entry) => !/^            release_only: true$/m.test(entry))
+    .flatMap((entry) => entry.match(/^            targets: (.+)$/m)[1].split(/\s+/))
+    .sort();
+  const description = releaseDoc.match(/The PR dry run builds ([^.]+)\./);
+  assert.ok(description, "missing PR dry-run target list in release guide");
+  const documented = [...description[1].matchAll(/`([^`]+)`/g)]
+    .map((match) => match[1])
+    .sort();
+  assert.deepEqual(documented, dryRunTargets);
+
+  const verification = releaseDoc.split("## Verify a release\n")[1].split("## Hotfix policy")[0];
+  for (const ext of ["tar.gz", "zip"]) {
+    assert.ok(verification.includes(`-p 'locus-*.${ext}*'`), `download ${ext} archives and sidecars`);
+  }
+  assert.match(verification, /for archive in locus-\*\.tar\.gz locus-\*\.zip; do/);
+  assert.match(verification, /test -f "\$archive\.sha256"/);
+  assert.match(verification, /sha256sum "\$archive" \| cmp -s - "\$archive\.sha256"/);
 });
 
 for (const [name, overrides] of [

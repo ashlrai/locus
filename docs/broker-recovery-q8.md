@@ -25,6 +25,12 @@ fish use `locus hook fish | source`. The hook relies on the operator's control
 capability being available; a missing or mismatched capability must be resolved
 by the operator, not bypassed by an agent.
 
+For native Windows, start PowerShell and invoke the native `locus.exe`
+directly, since the npm shim exits after each invocation. Load the persisted
+capability from the same affected store as in the
+[PowerShell walkthrough](copy-paste.md#pin-a-sample-on-windows), then enter
+the intended alias and check `whoami` from that shell.
+
 For an intact local-control session whose broker is unavailable or whose
 broker generation is stale, `enter` can replace the active pin directly after
 authenticating the control capability. Replacement is audited as

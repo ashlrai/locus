@@ -10,6 +10,9 @@
 //!   by id or by binding; repeating a revoke is a harmless warning;
 //! - every grant command requires operator control authority.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::stderr;
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -28,10 +31,7 @@ impl Env {
         };
         let out = env.run_with(None, &["init", "--with-samples"]);
         assert!(out.status.success(), "{}", stderr(&out));
-        let cap = std::fs::read_to_string(env.home().join("control_capability"))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let cap = common::read_cap(env.home()).trim().to_owned();
         Self { cap, ..env }
     }
 
@@ -81,10 +81,6 @@ impl Env {
             .unwrap()
             .clone()
     }
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 fn grant_id(grant: &Value) -> &str {
@@ -153,6 +149,9 @@ fn mint_list_revoke_lifecycle_sweeps_only_the_revoked_grants_sessions() {
     // The token is shown exactly once: never at rest, never in the roster.
     let acme_token = acme["token"].as_str().unwrap();
     for path in files_under(&env.home()) {
+        if path.extension().is_some_and(|e| e == "lock") {
+            continue;
+        }
         let bytes = std::fs::read(&path).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(

@@ -9,10 +9,8 @@
 //! envelopes. No external verifier is shipped yet, so that path fails closed.
 
 use chrono::{DateTime, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 pub const EXTERNAL_APPROVAL_AUTHORITY_BLOCKER: &str =
     "peer_authenticated_os_broker_and_non_agent_issue_capability_required";
@@ -82,43 +80,6 @@ pub struct ApprovalGrant {
     pub envelope_id: Option<String>,
 }
 
-/// Closed schema required from a future external approval authority.
-///
-/// Persisting or editing this data is not verification. An authoritative
-/// adapter must authenticate the signature with a trust root independent from
-/// the Locus daemon key and atomically consume `(issuer, nonce)` before a grant
-/// can be used.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ExternalApprovalEnvelope {
-    pub schema_version: u32,
-    pub issuer: String,
-    pub key_id: String,
-    pub signature_algorithm: String,
-    /// Peer-authenticated broker identity, separate from the agent process.
-    pub broker_id: String,
-    /// Digest of the broker's OS-isolation attestation.
-    pub broker_attestation_sha256: String,
-    /// Opaque capability issued through a channel inaccessible to the agent.
-    pub issue_capability_id: String,
-    /// Digest only; the issue capability itself must never enter Locus JSON.
-    pub issue_capability_sha256: String,
-    pub issue_capability_audience: String,
-    pub envelope_id: String,
-    pub idempotency_key: String,
-    pub nonce: String,
-    pub approval_id: String,
-    pub approver_id: String,
-    pub requester_id: String,
-    pub tool: String,
-    pub binding: String,
-    pub session_id: String,
-    pub args_digest: String,
-    pub issued_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-    pub signature: String,
-}
-
 /// One approval file under `$LOCUS_HOME/approvals/{id}.json`.
 ///
 /// Never stores raw tool args (only `args_digest`). Safe to list/print.
@@ -173,8 +134,16 @@ impl ApprovalRecord {
     }
 
     /// Distinct local advisory labels that have been recorded.
+    ///
+    /// Duplicate principals (only possible via an edited record file — the
+    /// store refuses them) collapse to their first position.
     pub fn grant_principals(&self) -> Vec<&str> {
-        self.grants.iter().map(|g| g.principal.as_str()).collect()
+        let mut seen = std::collections::BTreeSet::new();
+        self.grants
+            .iter()
+            .map(|g| g.principal.as_str())
+            .filter(|p| seen.insert(*p))
+            .collect()
     }
 
     /// Whether `principal` has already granted this approval.
@@ -273,10 +242,7 @@ pub fn notifications_enabled() -> bool {
     {
         return false;
     }
-    if std::env::var("CI")
-        .map(|v| v == "true" || v == "1")
-        .unwrap_or(false)
-    {
+    if crate::config::env_truthy("CI") {
         return false;
     }
     // Explicit enable
@@ -284,15 +250,7 @@ pub fn notifications_enabled() -> bool {
         return true;
     }
     // Config opt-in (best-effort; never fail)
-    if let Ok(home) = crate::store::locus_home() {
-        let path = home.join("config.toml");
-        if let Ok(Some(cfg)) = crate::config::LocusConfig::load(&path) {
-            if cfg.notify.enabled {
-                return true;
-            }
-        }
-    }
-    false
+    crate::store::locus_home().is_ok_and(|home| crate::config::load_config(&home).notify.enabled)
 }
 
 /// Best-effort desktop notification when a **new** pending approval is created.
@@ -420,9 +378,7 @@ pub fn escape_applescript(s: &str, allow_newlines: bool) -> String {
 
 /// Mint a stable approval id: `appr_<24 hex chars>`.
 pub fn mint_approval_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("appr_{}", hex::encode(buf))
+    format!("appr_{}", crate::seal::random_hex(12))
 }
 
 /// Reject path traversal and malformed ids before joining under `approvals/`.
@@ -430,17 +386,22 @@ pub fn mint_approval_id() -> String {
 /// Accepts minted `appr_<hex>` and other single-component safe ids
 /// (`[A-Za-z0-9_-]+`, no `.` / `/` / `\`). Path separators are always denied.
 pub fn validate_approval_id(id: &str) -> crate::Result<()> {
+    const APPROVAL_ID_FIX: &str =
+        "list pending ids with `locus approve list` (format: `appr_<hex>`)";
     if id.is_empty() {
-        return Err(crate::LocusError::msg("approval id is required"));
+        return Err(crate::LocusError::msg(
+            "approval id is required: list pending ids with `locus approve list`, then pass \
+             one, for example `locus approve status appr_<hex>`",
+        ));
     }
     if id.contains('/') || id.contains('\\') || id.contains("..") || id.contains('\0') {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': path separators and '..' are not allowed"
+            "invalid approval id '{id}': path separators and '..' are not allowed — {APPROVAL_ID_FIX}"
         )));
     }
     if id.contains('.') {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': must not contain '.'"
+            "invalid approval id '{id}': must not contain '.' — {APPROVAL_ID_FIX}"
         )));
     }
     if !id
@@ -448,13 +409,13 @@ pub fn validate_approval_id(id: &str) -> crate::Result<()> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(crate::LocusError::msg(format!(
-            "invalid approval id '{id}': use letters, digits, '-', '_'"
+            "invalid approval id '{id}': use letters, digits, '-', '_' — {APPROVAL_ID_FIX}"
         )));
     }
     if id.len() > 128 {
-        return Err(crate::LocusError::msg(
-            "invalid approval id: exceeds maximum length (128)",
-        ));
+        return Err(crate::LocusError::msg(format!(
+            "invalid approval id: exceeds maximum length (128) — {APPROVAL_ID_FIX}"
+        )));
     }
     Ok(())
 }
@@ -503,9 +464,7 @@ fn is_stripped_key(key: &str) -> bool {
 pub fn args_digest(args: &Value) -> String {
     let sanitized = sanitize_for_digest(args);
     let canonical = canonical_json(&sanitized);
-    let mut hasher = Sha256::new();
-    hasher.update(canonical.as_bytes());
-    format!("sha256:{}", hex::encode(hasher.finalize()))
+    format!("sha256:{}", crate::seal::sha256_hex(canonical))
 }
 
 fn sanitize_for_digest(v: &Value) -> Value {
@@ -557,6 +516,12 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use serde_json::json;
+
+    #[test]
+    fn empty_approval_id_names_the_list_command() {
+        let err = validate_approval_id("").unwrap_err().to_string();
+        assert!(err.contains("`locus approve list`"), "{err}");
+    }
 
     #[test]
     fn digest_stable_and_key_order_independent() {
@@ -742,72 +707,6 @@ mod tests {
     }
 
     #[test]
-    fn external_envelope_requires_closed_broker_and_capability_provenance() {
-        let complete = json!({
-            "schema_version": 1,
-            "issuer": "locus-human-broker",
-            "key_id": "broker-key-1",
-            "signature_algorithm": "ed25519",
-            "broker_id": "peer-broker-1",
-            "broker_attestation_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "issue_capability_id": "cap-1",
-            "issue_capability_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "issue_capability_audience": "locus-approval",
-            "envelope_id": "env-1",
-            "idempotency_key": "idem-1",
-            "nonce": "nonce-1",
-            "approval_id": "appr_test",
-            "approver_id": "human-1",
-            "requester_id": "agent-1",
-            "tool": "supabase.table.delete",
-            "binding": "acme",
-            "session_id": "ses-1",
-            "args_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-            "issued_at": "2026-08-09T00:00:00Z",
-            "expires_at": "2026-08-09T00:05:00Z",
-            "signature": "base64-signature"
-        });
-        assert!(serde_json::from_value::<ExternalApprovalEnvelope>(complete.clone()).is_ok());
-
-        let mut absent_attestation = complete.clone();
-        absent_attestation
-            .as_object_mut()
-            .unwrap()
-            .remove("broker_attestation_sha256");
-        assert!(
-            serde_json::from_value::<ExternalApprovalEnvelope>(absent_attestation).is_err(),
-            "missing OS-broker attestation must fail closed"
-        );
-
-        let mut substituted_capability = complete;
-        let fields = substituted_capability.as_object_mut().unwrap();
-        fields.remove("issue_capability_sha256");
-        fields.insert(
-            "issue_capability".into(),
-            json!("caller-controlled-raw-capability"),
-        );
-        assert!(
-            serde_json::from_value::<ExternalApprovalEnvelope>(substituted_capability).is_err(),
-            "raw or substituted issue capability must not satisfy the closed envelope"
-        );
-
-        let duplicate_broker = r#"{
-            "schema_version":1,"issuer":"i","key_id":"k","signature_algorithm":"ed25519",
-            "broker_id":"a","broker_id":"b","broker_attestation_sha256":"sha256:a",
-            "issue_capability_id":"c","issue_capability_sha256":"sha256:b",
-            "issue_capability_audience":"locus-approval","envelope_id":"e",
-            "idempotency_key":"i","nonce":"n","approval_id":"a","approver_id":"h",
-            "requester_id":"r","tool":"t","binding":"b","session_id":"s",
-            "args_digest":"sha256:c","issued_at":"2026-08-09T00:00:00Z",
-            "expires_at":"2026-08-09T00:05:00Z","signature":"s"
-        }"#;
-        assert!(
-            serde_json::from_str::<ExternalApprovalEnvelope>(duplicate_broker).is_err(),
-            "duplicate broker identity must fail closed"
-        );
-    }
-
-    #[test]
     fn required_grant_count_dual() {
         assert_eq!(required_grant_count(false), 1);
         assert_eq!(required_grant_count(true), 2);
@@ -960,9 +859,13 @@ mod tests {
 
     #[test]
     fn try_notify_partial_grant_silent_when_notify_off() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "try_notify_partial_grant_silent_when_notify_off",
+        ) {
+            return;
+        }
         // Default / kill-switch path must never panic and must not require a display.
-        let prev_notify = std::env::var_os("LOCUS_NOTIFY");
-        let prev_quiet = std::env::var_os("LOCUS_QUIET");
         // Force OFF even if CI runner or shell has LOCUS_NOTIFY=1
         std::env::set_var("LOCUS_NOTIFY", "0");
         std::env::remove_var("LOCUS_QUIET");
@@ -993,15 +896,6 @@ mod tests {
         // Must be a pure no-op (no osascript) when notify is off.
         try_notify_partial_grant(&rec);
         try_notify_pending_approval(&rec);
-
-        match prev_notify {
-            Some(v) => std::env::set_var("LOCUS_NOTIFY", v),
-            None => std::env::remove_var("LOCUS_NOTIFY"),
-        }
-        match prev_quiet {
-            Some(v) => std::env::set_var("LOCUS_QUIET", v),
-            None => std::env::remove_var("LOCUS_QUIET"),
-        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1029,5 +923,14 @@ mod tests {
     fn escape_applescript_escapes_quotes_backslashes_and_controls() {
         assert_eq!(escape_applescript("a\"b\\c\n\x07d", false), "a\\\"b\\\\cd");
         assert_eq!(escape_applescript("a\"b\\c\n\x07d", true), "a\\\"b\\\\c\nd");
+    }
+
+    #[test]
+    fn invalid_approval_ids_name_locus_approve_list() {
+        let too_long = "a".repeat(129);
+        for bad in ["", "../escape", "bad.id", "bad id!", too_long.as_str()] {
+            let err = validate_approval_id(bad).unwrap_err().to_string();
+            assert!(err.contains("`locus approve list`"), "bad={bad:?}: {err}");
+        }
     }
 }

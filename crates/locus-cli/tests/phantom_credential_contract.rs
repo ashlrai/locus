@@ -82,16 +82,18 @@ fn unsupported_phantom_run_and_ci_run_fail_before_child_or_session_effects() {
 }
 
 #[cfg(unix)]
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
+#[cfg(unix)]
 #[test]
 fn unsupported_launch_does_not_invoke_a_phantom_executable_on_path() {
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
     store_with_phantom_binding(home.path());
     let bin = cwd.path().join("phantom");
     let marker = cwd.path().join("phantom-invoked");
-    std::fs::write(&bin, "#!/bin/sh\nprintf invoked > phantom-invoked\n").unwrap();
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    common::write_executable_script(&bin, "#!/bin/sh\nprintf invoked > phantom-invoked\n", 0o755);
     let output = Command::new(env!("CARGO_BIN_EXE_locus"))
         .args(["run", "-b", "contract", "--", "unavailable-child-canary"])
         .env_clear()

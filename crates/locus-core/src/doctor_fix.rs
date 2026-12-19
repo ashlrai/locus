@@ -115,22 +115,11 @@ fn safe_label(s: &str) -> String {
 fn scan_bindings(store: &Store) -> Result<Vec<ScannedBinding>> {
     let dir = store.bindings_dir();
     let mut out = Vec::new();
-    if !dir.exists() {
-        return Ok(out);
-    }
-    let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for ent in entries {
-        let path = ent.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("toml") {
-            continue;
-        }
+    for (path, raw) in crate::fs_scan::list_files_text(&dir, "toml")? {
         let Some(alias) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let binding = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| Binding::parse_toml(&raw).ok());
+        let binding = raw.ok().and_then(|raw| Binding::parse_toml(&raw).ok());
         out.push(ScannedBinding {
             alias: alias.to_string(),
             binding,

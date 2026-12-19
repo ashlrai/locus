@@ -685,7 +685,7 @@ function parseLocusCiMint(raw: unknown): LocusCiMint {
     seal: raw.seal,
     path: raw.path,
     worker_home: raw.worker_home,
-    secrets_resolved: raw.secrets_resolved === true,
+    secrets_resolved: false,
     env: validateMintEnv(raw.env),
   };
 }
@@ -731,11 +731,9 @@ function parseMcpRegistered(value: unknown): LocusAgentReport["mcp_registered"] 
 
 function parseStringRecord(value: unknown): Record<string, string> {
   if (!isRecord(value)) return {};
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (typeof v === "string") out[k] = v;
-  }
-  return out;
+  return Object.fromEntries(Object.entries(value).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  ));
 }
 
 function parseStringArray(value: unknown): string[] | undefined {
@@ -772,13 +770,9 @@ function parseMcpServersRecord(
   raw: unknown,
 ): Record<string, McpServerEntry | Record<string, unknown>> {
   if (!isRecord(raw)) return {};
-  const servers: Record<string, McpServerEntry | Record<string, unknown>> = {};
-  for (const [name, entry] of Object.entries(raw)) {
-    if (isRecord(entry)) {
-      servers[name] = entry;
-    }
-  }
-  return servers;
+  return Object.fromEntries(Object.entries(raw).filter(
+    (entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]),
+  ));
 }
 
 // ---------------------------------------------------------------------------
@@ -1454,7 +1448,7 @@ function coerceSafeNextAction(v: unknown): string | undefined {
 
 /**
  * Stable keys every hub consumer should see on agent report JSON.
- * Keep aligned with AGENT_REPORT_JSON_KEYS in locus-core.
+ * Keep aligned with the AgentReport struct in locus-core.
  */
 export const AGENT_REPORT_STABLE_KEYS = [
   "version",
@@ -2342,9 +2336,7 @@ export function locusCiMint(
     throw new LocusMintError(`ci mint failed: ${r.error.message}`);
   }
   if (r.status !== 0) {
-    throw new LocusMintError(
-      `ci mint exit ${r.status}: ${(r.stderr ?? r.stdout ?? "").trim() || "unknown"}`,
-    );
+    throw new LocusMintError(`ci mint failed (${r.signal ?? `exit ${r.status}`})`);
   }
   const stdout = (r.stdout ?? "").trim();
   if (!stdout) {
@@ -2353,10 +2345,8 @@ export function locusCiMint(
   let parsedMint: unknown;
   try {
     parsedMint = parseJsonUnknown(stdout);
-  } catch (e) {
-    throw new LocusMintError(
-      `ci mint JSON parse failed: ${e instanceof Error ? e.message : String(e)}`,
-    );
+  } catch {
+    throw new LocusMintError("ci mint output is not valid JSON");
   }
   const mint = parseLocusCiMint(parsedMint);
   return validateMintBinding(binding, mint);
@@ -2481,10 +2471,9 @@ export function mergeLocusIntoMcpConfig(
 
   const prev = existingServers[serverName];
   const changed = !serverEntryEqual(prev, entry);
-  existingServers[serverName] = entry;
 
   return {
-    config: { ...rest, mcpServers: existingServers },
+    config: { ...rest, mcpServers: { ...existingServers, [serverName]: entry } },
     changed,
     serverName,
   };
@@ -3040,10 +3029,7 @@ export function locusMcpMint(
     throw new LocusMcpGrantError(`mcp mint failed: ${r.error.message}`);
   }
   if (r.status !== 0) {
-    // stderr only — mint stdout is the one-time token payload, never echoed.
-    throw new LocusMcpGrantError(
-      `mcp mint exit ${r.status}: ${(r.stderr ?? "").trim() || "unknown"}`,
-    );
+    throw new LocusMcpGrantError(`mcp mint failed (${r.signal ?? `exit ${r.status}`})`);
   }
   const mint = parseMcpMintOutput(r.stdout ?? "");
   if (mint.binding !== binding.trim()) {

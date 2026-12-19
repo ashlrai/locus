@@ -1,7 +1,7 @@
 # Releasing Locus
 
 Version lives in the workspace root [`Cargo.toml`](../Cargo.toml) under
-`[workspace.package] version` (currently **0.7.2** in source). This is not
+`[workspace.package] version` (currently **0.8.0** in source). This is not
 proof of publication; see `scripts/freshness/published.json` for the last
 verified published release. Crates inherit via
 `version.workspace = true`. npm packages under `npm/`, `npm-mcp/`, and
@@ -84,19 +84,19 @@ node --test scripts/release-version.test.mjs scripts/ci/release-workflow.test.mj
 The helper and workflow tests originate in PR #731. Its alternate automatic
 release gate accepting merge-queue evidence is intentionally excluded. The
 release workflow retains tag/manual publication and a PR dry run that builds
-and checks Linux assets without publishing. Registry export explicitly selects
-`--bin locus` because `locus-cli` also supplies `locus-mcp`.
+and checks Linux and Windows assets without publishing. Registry export
+explicitly selects `--bin locus` because `locus-cli` also supplies `locus-mcp`.
 
 ## 0.6.0 release candidate — prepared 2026-10-31
 
 This section records the 0.6.0 preparation; a version bump alone is not publication evidence.
 After merging the final candidate, run `ci.yml` with `workflow_dispatch` and
 verify success on the exact final commit SHA before creating its non-forced tag.
-The release workflow requires that evidence. Current manual CI runs Linux
-stable full checks and Linux rustc 1.89 checking, not native macOS/Windows tests.
-The tag workflow builds Linux x64 and macOS arm64/x64 archives, checks their
-SHA256 sidecars, exports an unsigned adapter manifest, creates the GitHub
-Release, then publishes both npm packages through trusted OIDC. Verify every
+The release workflow requires that evidence. At the time of this candidate,
+manual CI ran Linux stable full checks and Linux rustc 1.89 checking. The tag
+workflow at that time was configured to build Linux x64 and macOS arm64/x64
+archives, check their SHA256 sidecars, export an unsigned adapter manifest,
+create the GitHub Release and publish both npm packages through trusted OIDC. Verify every
 stage and both registry versions; a GitHub Release alone does not prove npm
 publication. Only then update `scripts/freshness/published.json` to the verified
 version, run `node scripts/freshness/sync.mjs` and
@@ -121,6 +121,14 @@ on scheduled and manual runs. The shell suite uses isolated Locus homes and
 synthetic fixtures; its summary includes feature-detected skips. Inspect that
 summary and the exact release SHA before claiming runtime coverage. Adding the
 step alone is not evidence that a hosted run passed.
+
+Manual CI also runs workspace-wide Windows check, build and tests, macOS
+check and build, and install smokes on Linux, Windows and macOS. Inspect the
+separate `Gate (windows)` and `Gate (macos)` jobs for their results. These
+checks report separately from `CI Gate`; the macOS job does not run the Rust
+test suite. The daily 10:00 UTC schedule runs the OS fast legs, while the
+16:23 UTC schedule runs the install smokes. See
+[Contributing](../CONTRIBUTING.md#contribute-with-an-agent) for the gate layout.
 
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -331,7 +339,8 @@ curl -sL "https://github.com/ashlrai/locus/archive/refs/tags/v0.1.0.tar.gz" | sh
 [`release.yml`](../.github/workflows/release.yml) runs on a `v*` tag push (the
 tag auto-tag creates), on a manual `workflow_dispatch` retry with
 `version=X.Y.Z` for an existing tag, and as a dry run on pull requests that
-change the release workflows or `scripts/release-version*.mjs`. Its jobs:
+change the release workflows, `scripts/release-version*.mjs` or
+`scripts/ci/release-workflow.test.mjs`. Its jobs:
 
 1. **Full suite green on release sha.** Resolves the release commit (on
    dispatch, the existing tag `vX.Y.Z`; it fails if the tag is missing) and
@@ -350,7 +359,8 @@ change the release workflows or `scripts/release-version*.mjs`. Its jobs:
    `sha256sum -c` format. The Windows target is a `locus-<target>.zip` with
    `locus.exe` and `locus-mcp.exe` and a `.zip.sha256` sidecar written with LF
    line endings so `sha256sum -c` accepts it. The sidecar is integrity metadata, not a signature.
-   The PR dry run builds Linux only.
+   The PR dry run builds `x86_64-unknown-linux-gnu` and
+   `x86_64-pc-windows-msvc`. The macOS leg runs as a no-op on Ubuntu.
 3. **Create GitHub Release.** Requires exactly one matching sidecar per
    archive, exports the built-in adapter catalog **unsigned** as
    `locus-adapters-vX.Y.Z.json` (`locus adapter registry export`; see
@@ -370,6 +380,8 @@ https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-aarch64-apple-da
 https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-aarch64-apple-darwin.tar.gz.sha256
 https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-x86_64-apple-darwin.tar.gz
 https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-x86_64-unknown-linux-gnu.tar.gz
+https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-x86_64-pc-windows-msvc.zip
+https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-x86_64-pc-windows-msvc.zip.sha256
 https://github.com/ashlrai/locus/releases/download/vX.Y.Z/locus-adapters-vX.Y.Z.json
 ```
 
@@ -386,8 +398,8 @@ https://github.com/ashlrai/locus/archive/refs/tags/vX.Y.Z.tar.gz
 1. Compute source tarball sha256 for the **new** tag (see checklist).
 2. Update `integrations/homebrew/Formula/locus.rb`: set `version` and replace the
    placeholder `sha256`.
-3. Copy the formula into the live tap (`ashlrai/homebrew-ashlr` or
-   `ashlrai/homebrew-locus`) and open a PR. See
+3. Copy the formula into the live tap (`ashlrai/homebrew-tap`) and
+   open a PR. See
    [integrations/homebrew/README.md](../integrations/homebrew/README.md).
 
 ### Homebrew (optional prebuilt)
@@ -406,15 +418,36 @@ the sanctioned flow. Verify both registry versions, integrity and gitHead.
 ## Verify a release
 
 ```bash
-# GitHub CLI
-gh release view vX.Y.Z -R ashlrai/locus
-gh release download vX.Y.Z -R ashlrai/locus -p 'locus-*.tar.gz*' -D /tmp/locus-rel
-(cd /tmp/locus-rel && sha256sum -c locus-*.tar.gz.sha256)   # macOS: shasum -a 256 -c
+(
+  set -euo pipefail
+  gh release view vX.Y.Z -R ashlrai/locus
+  release_dir=$(mktemp -d)
+  gh release download vX.Y.Z -R ashlrai/locus -p 'locus-*.tar.gz*' -p 'locus-*.zip*' -D "$release_dir"
+  cd "$release_dir"
+  for archive in locus-*.tar.gz locus-*.zip; do
+    test -f "$archive.sha256"
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$archive" | cmp -s - "$archive.sha256"
+    else
+      shasum -a 256 "$archive" | cmp -s - "$archive.sha256"
+    fi
+    echo "Verified $archive"
+  done
+  echo "Verified release assets: $release_dir"
 
-# Local binary
-tar -xzf /tmp/locus-rel/locus-aarch64-apple-darwin.tar.gz -C /tmp
-/tmp/locus-aarch64-apple-darwin/locus --version
+  # Local binary (Apple Silicon)
+  tar -xzf locus-aarch64-apple-darwin.tar.gz
+  ./locus-aarch64-apple-darwin/locus --version
+)
 ```
+
+The example compares each archive's checksum and filename with its sidecar,
+then executes the verified Apple Silicon binary. On Windows, run the download
+and checksum steps in Git Bash, omitting the Apple Silicon extraction and
+execution. Extract the verified zip and run `locus.exe --version` and
+`locus-mcp.exe --version` from the extracted directory. Check runtime pin
+authority separately using the
+[PowerShell walkthrough](copy-paste.md#pin-a-sample-on-windows).
 
 ## Hotfix policy
 

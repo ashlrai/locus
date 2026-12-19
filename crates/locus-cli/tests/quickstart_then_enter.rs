@@ -1,6 +1,8 @@
 //! E2E: `locus quickstart` followed by `locus enter acme` from the same
 //! supervising process must succeed (regression for the stale session
 //! authority error seen right after quickstart).
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::process::Command;
 
@@ -29,8 +31,7 @@ fn quickstart_then_enter_switches_binding() {
     let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
 
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home.path());
     let cap = cap.trim();
 
     let enter = locus(home.path(), cwd.path(), Some(cap), &["enter", "acme"]);
@@ -110,8 +111,7 @@ fn quickstart_in_exited_shell(home: &std::path::Path, cwd: &std::path::Path) -> 
         .status()
         .expect("sh runs");
     assert!(status.success());
-    let cap = std::fs::read_to_string(home.join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home);
     let cap = cap.trim().to_string();
     for _ in 0..100 {
         if !locus(home, cwd, Some(&cap), &["whoami"]).status.success() {
@@ -157,7 +157,9 @@ fn quickstart_then_enter_from_a_new_shell_reaches_exec() {
 
     let audit = std::fs::read_dir(home.path().join("audit"))
         .unwrap()
-        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .map(|p| read_when_unlocked(&p))
         .collect::<String>();
     assert_eq!(audit.matches("session.replace_stale").count(), 1, "{audit}");
 }
@@ -171,7 +173,7 @@ fn enter_shows_expiry_in_the_local_time_zone() {
     let cwd = tempfile::tempdir().unwrap();
     let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability")).unwrap();
+    let cap = common::read_cap(home.path());
     let run = |tz: &str, args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_locus"))
             .args(args)
@@ -213,4 +215,22 @@ fn binaries_do_not_link_core_foundation() {
             "{path} links CoreFoundation again; check `cargo tree -i core-foundation-sys`"
         );
     }
+}
+
+/// Windows byte-range locks are mandatory: the broker may still hold the audit
+/// file lock for a moment after `exec` returns, so a plain read can fail with
+/// "locked a portion of the file". Retry briefly instead of failing.
+fn read_when_unlocked(path: &std::path::Path) -> String {
+    let mut last = None;
+    for _ in 0..100 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => return text,
+            Err(err) if cfg!(windows) => {
+                last = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(err) => panic!("read {}: {err}", path.display()),
+        }
+    }
+    panic!("read {}: {:?}", path.display(), last);
 }

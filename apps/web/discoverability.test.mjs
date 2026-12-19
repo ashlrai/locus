@@ -412,3 +412,33 @@ for (const [source, published] of [
     }
   });
 }
+
+test('the ecosystem navigation reaches all nine Ashlr projects', () => {
+  const nav = read('index.html').match(/<nav aria-label="Ashlr ecosystem">([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(nav, 'missing ecosystem navigation');
+  const destinations = tags(nav, 'a').map((tag) => new URL(attr(tag, 'href')).href);
+  assert.deepEqual(destinations.sort(), [
+    'https://ashlr.ai/', 'https://github.com/ashlrai/phantom-world', 'https://lexicon.ashlr.ai/',
+    'https://locus.ashlr.ai/', 'https://md.ashlr.ai/', 'https://phm.dev/', 'https://phm.dev/secrets',
+    'https://plugin.ashlr.ai/', 'https://stack.ashlr.ai/',
+  ].sort());
+});
+
+test('landing links, command controls, provider marks and local font files resolve', () => {
+  const html = read('index.html');
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(new Set(ids).size, ids.length, 'duplicate element id');
+  for (const [, id] of html.matchAll(/(?:href="#|aria-controls="|data-target="|\bfor=")([^"]+)"/g)) {
+    assert.ok(ids.includes(id), `missing target #${id}`);
+  }
+  const site = new URL(SITE);
+  for (const [, path] of html.matchAll(/(?:href|src)="(\/[^"]*)"/g)) {
+    const url = new URL(path, site);
+    if (url.pathname === '/') continue;
+    assert.ok(existsSync(join(PUBLIC, url.pathname)), `missing ${path}`);
+    if (url.hash) assert.ok(read(url.pathname).includes(`id="${url.hash.slice(1)}"`), `missing symbol ${path}`);
+  }
+  for (const [, font] of read('globals.css').matchAll(/url\("(\/fonts\/[^"]+)"\)/g)) {
+    assert.equal(readFileSync(join(PUBLIC, font)).toString('ascii', 0, 4), 'wOF2', font);
+  }
+});

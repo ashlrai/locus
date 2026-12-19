@@ -24,8 +24,8 @@ ref, applies the same CI evidence gate, and names the manifest
 `locus-adapters-vX.Y.Z.json`.
 
 A pull request changing the release workflow triggers a dry run: it builds
-the Linux archive, checks the sidecars, and exports an unsigned manifest, but
-does not publish a release or npm packages. The dry run does not require the
+the Linux and Windows archives, checks the sidecars, and exports an unsigned
+manifest, but does not publish a release or npm packages. The dry run does not require the
 manual CI evidence used by tag releases; its manifest filename uses the PR ref
 with slashes replaced by dashes.
 

@@ -393,7 +393,7 @@ CredentialRef forms:
 4. For HTTP-style providers, prefer Phantom-style base URL rewrite through a **binding-scoped proxy path**:
 
 ```
-http://127.0.0.1:{locus_port}/bind/{binding_id}/supabase/...
+127.0.0.1:{locus_port}/bind/{binding_id}/supabase/...
 ```
 
 Gateway injects credentials + forces `project_ref` path prefix. Agent never holds the service role key.

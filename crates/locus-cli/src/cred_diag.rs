@@ -1,165 +1,21 @@
 //! Visible diagnostics for credential refs that do not resolve.
 //!
-//! `phantom list` only proves a locator exists; it does not prove Locus can
-//! read it. Current Phantom Secrets refuses the non-interactive
-//! `phantom reveal --yes NAME` that Locus uses, so a listed `phm:` ref can
-//! still leave the child without its variable. This module:
-//!
-//! - probes the real resolution path for listed `phm:` refs so `locus doctor`
-//!   (and every CLI surface built on the same external facts) flags a refused
-//!   or failed reveal instead of reporting "credentials ok";
-//! - turns `CredentialResolutionIssue`s into operator lines naming the binding,
-//!   the env vars left unset and the cause.
+//! `phm:` references fail closed since Locus v0.5.1 (`resolve` returns
+//! `unsupported-integration` before any vault access), and `env:` references
+//! resolve only from the parent environment, so every issue this module
+//! renders is produced by the core resolver — it just turns
+//! `CredentialResolutionIssue`s into operator lines naming the binding, the
+//! env vars left unset and the cause.
 //!
 //! Values never leave [`locus_core::resolve`]'s `Zeroizing` buffer here, and
 //! locator names never appear in any output (only provider/source/code).
 
-use locus_core::{CredentialRef, CredentialResolutionIssue, Store};
-use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use locus_core::{safe_provider_label, CredentialResolutionIssue};
 
 /// `phantom reveal` exited non-zero, printed nothing, or could not spawn.
 pub(crate) const REVEAL_FAILED: &str = "reveal-failed";
 /// `phantom reveal` outlived the core deadline and was killed.
 pub(crate) const REVEAL_TIMEOUT: &str = "reveal-timeout";
-
-/// Long-lived CLI loops (`locus watch`) gather doctor facts every tick; cache
-/// each probe outcome so a vault is not asked to reveal on every tick.
-const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
-
-/// Probe the real resolution path for every `phm:` ref whose provider is not
-/// already in `already_unresolved` (the `phantom list` check). Returns extra
-/// issues (`reveal-failed` / `reveal-timeout`) to append. No probe runs when
-/// Phantom is off PATH: every `phm:` ref is already flagged in that case.
-pub(crate) fn probe_phm_reveal(
-    store: &Store,
-    phantom_on_path: bool,
-    already_unresolved: &[CredentialResolutionIssue],
-) -> Vec<CredentialResolutionIssue> {
-    if !phantom_on_path {
-        return Vec::new();
-    }
-    let needed = phm_refs_needing_probe(store, already_unresolved);
-    probe_with(needed, cached_reveal_failure)
-}
-
-/// `(provider label, phantom name)` pairs for listed-but-unprobed `phm:` refs.
-fn phm_refs_needing_probe(
-    store: &Store,
-    already_unresolved: &[CredentialResolutionIssue],
-) -> Vec<(String, String)> {
-    let Ok(summaries) = store.list_bindings() else {
-        return Vec::new();
-    };
-    let mut needed: Vec<(String, String)> = Vec::new();
-    for sum in summaries {
-        let Ok(binding) = store.load_binding(&sum.alias) else {
-            continue;
-        };
-        for p in &binding.providers {
-            let CredentialRef::Phantom { name } = CredentialRef::parse(&p.credential_ref) else {
-                continue;
-            };
-            let provider = provider_label(&p.provider);
-            let flagged = already_unresolved
-                .iter()
-                .any(|i| i.source == "phantom" && i.provider == provider);
-            if !flagged && !needed.iter().any(|(pp, n)| pp == &provider && n == &name) {
-                needed.push((provider, name));
-            }
-        }
-    }
-    needed
-}
-
-/// Run `reveal` for each name once; one issue per failing provider.
-///
-/// After the first `reveal-timeout` no further reveal is spawned: every
-/// remaining name is reported as timed out too. Each reveal may take the full
-/// core deadline (10s), so probing a hung vault name by name would stall
-/// `locus doctor` / `quickstart` / a hub `watch --once` heartbeat for
-/// 10s x N refs. Reporting the rest as timed out keeps the verdict fail
-/// closed (never "ok") while bounding the probe to one deadline.
-fn probe_with(
-    needed: Vec<(String, String)>,
-    reveal: impl Fn(&str) -> Option<&'static str>,
-) -> Vec<CredentialResolutionIssue> {
-    let mut outcomes: HashMap<String, Option<&'static str>> = HashMap::new();
-    let mut issues: Vec<CredentialResolutionIssue> = Vec::new();
-    let mut timed_out = false;
-    for (provider, name) in needed {
-        let failure = *outcomes.entry(name.clone()).or_insert_with(|| {
-            if timed_out {
-                return Some(REVEAL_TIMEOUT);
-            }
-            let outcome = reveal(&name);
-            timed_out = outcome == Some(REVEAL_TIMEOUT);
-            outcome
-        });
-        if let Some(code) = failure {
-            if !issues.iter().any(|i| i.provider == provider) {
-                issues.push(CredentialResolutionIssue {
-                    provider,
-                    source: "phantom".into(),
-                    code: code.into(),
-                });
-            }
-        }
-    }
-    issues.sort_by(|a, b| a.provider.cmp(&b.provider));
-    issues
-}
-
-/// `None` when the name resolves to a non-empty value; otherwise the failure
-/// code. The value is dropped (zeroized) immediately.
-fn reveal_failure(name: &str) -> Option<&'static str> {
-    match locus_core::resolve(&CredentialRef::Phantom { name: name.into() }) {
-        Ok(value) if !value.is_empty() => None,
-        Ok(_) => Some(REVEAL_FAILED),
-        // The core error carries only a static label (never the name or child
-        // output); "timed out" is the deadline runner's wording.
-        Err(e) if e.to_string().contains("timed out") => Some(REVEAL_TIMEOUT),
-        Err(_) => Some(REVEAL_FAILED),
-    }
-}
-
-type ProbeCache = HashMap<(String, Option<String>), (Instant, Option<&'static str>)>;
-
-fn cached_reveal_failure(name: &str) -> Option<&'static str> {
-    static CACHE: OnceLock<Mutex<ProbeCache>> = OnceLock::new();
-    let key = (
-        name.to_string(),
-        std::env::var("LOCUS_PHANTOM_PROJECT").ok(),
-    );
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = match cache.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if let Some((at, outcome)) = map.get(&key) {
-        if at.elapsed() < PROBE_CACHE_TTL {
-            return *outcome;
-        }
-    }
-    let outcome = reveal_failure(name);
-    map.insert(key, (Instant::now(), outcome));
-    outcome
-}
-
-/// Same normalization core applies to `CredentialResolutionIssue::provider`.
-fn provider_label(provider: &str) -> String {
-    if !provider.is_empty()
-        && provider.len() <= 64
-        && provider
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        provider.to_ascii_lowercase()
-    } else {
-        "unknown".into()
-    }
-}
 
 /// Human cause for one issue. `phantom_on_path` disambiguates the generic
 /// `unavailable` code that the `phantom list` check and exec resolution share.
@@ -183,48 +39,18 @@ pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) ->
     }
 }
 
-/// Refine exec-time issues: core reports every failed `phm:` resolve as
-/// `unavailable`. Re-check with `phantom list` (failure path only) so a listed
-/// name that still failed is reported as a refused/failed reveal.
-pub(crate) fn refine_exec_issues(
-    store: &Store,
-    issues: &[CredentialResolutionIssue],
-) -> (Vec<CredentialResolutionIssue>, bool) {
-    let has_phm = issues
-        .iter()
-        .any(|i| i.source == "phantom" && i.code == "unavailable");
-    if !has_phm {
-        return (issues.to_vec(), true);
-    }
-    let phantom = locus_core::phantom_on_path();
-    if !phantom {
-        return (issues.to_vec(), false);
-    }
-    let listed_unresolved =
-        locus_core::collect_unresolved_phm_refs(store, phantom).unwrap_or_default();
-    let refined = issues
-        .iter()
-        .map(|i| {
-            let mut i = i.clone();
-            if i.source == "phantom"
-                && i.code == "unavailable"
-                && !listed_unresolved.iter().any(|l| l.provider == i.provider)
-            {
-                i.code = REVEAL_FAILED.into();
-            }
-            i
-        })
-        .collect();
-    (refined, phantom)
-}
-
 /// One line per issue: binding, provider, env vars left unset, source, cause.
 /// Never includes locator names or values.
 pub(crate) fn describe_unresolved(
     binding: &locus_core::Binding,
     issues: &[CredentialResolutionIssue],
-    phantom_on_path: bool,
 ) -> Vec<String> {
+    // Probing Phantom's status can spawn `phantom --version`; only pay for it
+    // when an issue actually needs the "phantom not on PATH" disambiguation.
+    let phantom_probe_needed = issues
+        .iter()
+        .any(|issue| issue.source == "phantom" && issue.code == "unavailable");
+    let phantom_on_path = phantom_probe_needed && locus_core::phantom_on_path();
     issues
         .iter()
         .map(|issue| {
@@ -232,7 +58,7 @@ pub(crate) fn describe_unresolved(
             for p in binding
                 .providers
                 .iter()
-                .filter(|p| provider_label(&p.provider) == issue.provider)
+                .filter(|p| safe_provider_label(&p.provider) == issue.provider)
             {
                 for key in
                     locus_core::credential::inject_keys_for_binding_provider(p).unwrap_or_default()
@@ -253,7 +79,7 @@ pub(crate) fn describe_unresolved(
                 if binding
                     .providers
                     .iter()
-                    .any(|p| provider_label(&p.provider) == issue.provider)
+                    .any(|p| safe_provider_label(&p.provider) == issue.provider)
                 {
                     issue.provider.as_str()
                 } else {
@@ -284,7 +110,6 @@ pub(crate) fn describe_unresolved(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     fn issue(provider: &str, source: &str, code: &str) -> CredentialResolutionIssue {
         CredentialResolutionIssue {
@@ -292,67 +117,6 @@ mod tests {
             source: source.into(),
             code: code.into(),
         }
-    }
-
-    #[test]
-    fn probe_flags_refused_reveal_once_per_provider_and_name() {
-        let calls = Cell::new(0);
-        let issues = probe_with(
-            vec![
-                ("github".into(), "GH".into()),
-                ("vercel".into(), "VC".into()),
-                ("github".into(), "GH".into()),
-                ("supabase".into(), "GH".into()),
-            ],
-            |name| {
-                calls.set(calls.get() + 1);
-                (name == "GH").then_some(REVEAL_FAILED)
-            },
-        );
-        assert_eq!(calls.get(), 2, "each name revealed once");
-        assert_eq!(
-            issues,
-            vec![
-                issue("github", "phantom", REVEAL_FAILED),
-                issue("supabase", "phantom", REVEAL_FAILED),
-            ]
-        );
-    }
-
-    #[test]
-    fn probe_stops_spawning_reveals_after_first_timeout() {
-        let calls = Cell::new(0);
-        let issues = probe_with(
-            vec![
-                ("github".into(), "GH".into()),
-                ("supabase".into(), "SB".into()),
-                ("vercel".into(), "VC".into()),
-            ],
-            |_| {
-                calls.set(calls.get() + 1);
-                Some(REVEAL_TIMEOUT)
-            },
-        );
-        assert_eq!(
-            calls.get(),
-            1,
-            "a hung vault is asked once, not once per ref"
-        );
-        assert_eq!(
-            issues,
-            vec![
-                issue("github", "phantom", REVEAL_TIMEOUT),
-                issue("supabase", "phantom", REVEAL_TIMEOUT),
-                issue("vercel", "phantom", REVEAL_TIMEOUT),
-            ],
-            "unprobed refs stay flagged (fail closed), never reported ok"
-        );
-    }
-
-    #[test]
-    fn probe_is_empty_when_every_reveal_succeeds() {
-        let issues = probe_with(vec![("github".into(), "GH".into())], |_| None);
-        assert!(issues.is_empty());
     }
 
     #[test]
@@ -408,13 +172,43 @@ mod tests {
                     issue("github", &canary, &canary),
                     issue(&canary, &canary, &canary),
                 ],
-                true,
             )
             .join("\n");
             assert!(!lines.contains(&canary));
             assert!(lines.contains("source=unknown code=unavailable"));
             assert!(lines.contains("env=GH_TOKEN,GITHUB_TOKEN"));
         }
+    }
+
+    #[test]
+    fn describe_matches_providers_case_insensitively() {
+        let binding = locus_core::Binding::parse_toml(
+            r#"
+[binding]
+id = "bnd_acme"
+alias = "acme"
+tenant = "acme"
+
+[[binding.providers]]
+provider = "GitHub"
+account = "acme"
+credential_ref = "env:GH_ACME"
+"#,
+        )
+        .unwrap();
+        let lines = describe_unresolved(&binding, &[issue("github", "environment", "unavailable")]);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].starts_with("binding=acme provider=github source=environment"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("env=GH_TOKEN,GITHUB_TOKEN"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].ends_with("supply the value for the env:VAR reference"));
     }
 
     #[test]
@@ -433,8 +227,7 @@ credential_ref = "phm:GH_TOKEN_SECRET_LOCATOR"
 "#,
         )
         .unwrap();
-        let lines =
-            describe_unresolved(&binding, &[issue("github", "phantom", REVEAL_FAILED)], true);
+        let lines = describe_unresolved(&binding, &[issue("github", "phantom", REVEAL_FAILED)]);
         assert_eq!(lines.len(), 1);
         let line = &lines[0];
         assert!(line.contains("binding=acme"), "{line}");

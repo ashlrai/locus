@@ -41,7 +41,7 @@ impl SwarmBroker {
                 .and_then(Value::as_str)
                 .is_some_and(|name| agent.is_some_and(|a| a.allows(name)))
         });
-        store.audit(
+        store.audit_deferred(
             "mcp.swarm.tools_list",
             tenant.map_or("-", |t| t.binding_alias.as_str()),
             Some(json!({
@@ -64,7 +64,7 @@ impl SwarmBroker {
     ) -> locus_core::Result<bool> {
         let agent = tenant.and_then(|t| self.graph.agent_for_grant(&t.grant_id));
         let allowed = healthy && agent.is_some_and(|a| a.allows(name));
-        store.audit(
+        store.audit_deferred(
             "mcp.swarm.tool_call",
             tenant.map_or("-", |t| t.binding_alias.as_str()),
             Some(json!({
@@ -170,7 +170,7 @@ pub fn resolve_tenant_grant(
             grant_dead,
         }) => {
             if let Some(id) = grant_id {
-                let _ = store.audit(
+                let _ = store.audit_deferred(
                     "mcp.grant_auth_fail",
                     "-",
                     Some(json!({ "grant_id": id.as_str() })),
@@ -185,7 +185,7 @@ pub fn resolve_tenant_grant(
             Err(GrantAuthError::Invalid)
         }
         Err(McpGrantAuthError::Expired { grant }) => {
-            let _ = store.audit(
+            let _ = store.audit_deferred(
                 "mcp.grant_auth_fail",
                 &grant.binding_alias,
                 Some(json!({ "grant_id": grant.grant_id, "reason": "grant_expired" })),

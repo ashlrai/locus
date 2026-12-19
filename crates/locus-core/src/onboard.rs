@@ -100,6 +100,16 @@ fn dedupe_candidates(cands: Vec<DetectedCandidate>) -> Vec<DetectedCandidate> {
     out
 }
 
+/// A file-derived name the wizard may print: trimmed, 1..=64 bytes, and free
+/// of control characters. `.mcp.json` belongs to whatever repository the
+/// operator is standing in, so a name must not be able to carry an escape
+/// sequence or a forged extra line to their terminal.
+fn display_label(raw: &str) -> Option<&str> {
+    let label = raw.trim();
+    (!label.is_empty() && label.len() <= 64 && !label.chars().any(char::is_control))
+        .then_some(label)
+}
+
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
 const PROBE_OUTPUT_LIMIT: u64 = 16 * 1024;
 static PROBE_READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -273,16 +283,13 @@ fn detect_aws_config(home: &Path, out: &mut Vec<DetectedCandidate>) {
             .strip_prefix("[profile ")
             .and_then(|s| s.strip_suffix(']'))
             .or_else(|| (line == "[default]").then_some("default"));
-        if let Some(name) = profile {
-            let name = name.trim();
-            if !name.is_empty() {
-                out.push(DetectedCandidate::new(
-                    "aws-config",
-                    "aws",
-                    name,
-                    format!("AWS config profile [{name}]"),
-                ));
-            }
+        if let Some(name) = profile.and_then(display_label) {
+            out.push(DetectedCandidate::new(
+                "aws-config",
+                "aws",
+                name,
+                format!("AWS config profile [{name}]"),
+            ));
         }
     }
 }
@@ -344,11 +351,7 @@ fn detect_ashlr_config(home: &Path, out: &mut Vec<DetectedCandidate>) {
             }
         }
     }
-    for label in labels {
-        let label = label.trim();
-        if label.is_empty() || label.len() > 64 {
-            continue;
-        }
+    for label in labels.iter().filter_map(|label| display_label(label)) {
         out.push(DetectedCandidate::new(
             "ashlr-config",
             "custom",
@@ -372,11 +375,7 @@ fn detect_mcp_json(cwd: &Path, out: &mut Vec<DetectedCandidate>) {
         .and_then(|x| x.as_object())
         .or_else(|| v.as_object());
     let Some(servers) = servers else { return };
-    for name in servers.keys() {
-        let name = name.trim();
-        if name.is_empty() || name.len() > 64 {
-            continue;
-        }
+    for name in servers.keys().filter_map(|name| display_label(name)) {
         out.push(DetectedCandidate::new(
             "mcp-json",
             name.to_ascii_lowercase(),
@@ -411,16 +410,28 @@ pub struct PlannedBinding {
 }
 
 impl PlannedBinding {
-    /// Validate refs-only invariants before anything is written.
+    /// Check, before anything is written, that this draft converts to a
+    /// binding the store accepts. The wizard validates every draft first so a
+    /// bad one cannot leave the plan half applied.
     pub fn validate(&self) -> Result<()> {
-        if self.alias.trim().is_empty() {
-            return Err(LocusError::msg("binding alias is empty"));
-        }
-        if self.provider.trim().is_empty() {
-            return Err(LocusError::msg("provider is empty"));
-        }
-        if self.account.trim().is_empty() {
-            return Err(LocusError::msg("account is empty"));
+        self.clone().into_binding().map(drop)
+    }
+
+    /// Convert into a real, validated [`Binding`] (single provider).
+    pub fn into_binding(self) -> Result<Binding> {
+        for (field, value) in [
+            ("alias", &self.alias),
+            ("tenant", &self.tenant),
+            ("provider", &self.provider),
+            ("account", &self.account),
+        ] {
+            if value.trim().is_empty() {
+                return Err(LocusError::msg(format!(
+                    "onboard binding has an empty {field}: every binding needs an alias, a tenant, \
+                     a provider and an account, and nothing was written — answer all four in \
+                     `locus onboard`, or discard a saved plan with `locus onboard --reset`"
+                )));
+            }
         }
         // Rejects bare names, raw tokens, empty refs — same gate as bindings.
         CredentialRef::validate(&self.credential_ref).map_err(|e| {
@@ -429,12 +440,6 @@ impl PlannedBinding {
                 self.alias
             ))
         })?;
-        Ok(())
-    }
-
-    /// Convert into a real [`Binding`] (single provider).
-    pub fn into_binding(self) -> Result<Binding> {
-        self.validate()?;
         let mut scope = Scope {
             project_ref: self.project_ref.clone(),
             team_id: self.team_id.clone(),
@@ -446,7 +451,7 @@ impl PlannedBinding {
             scope.orgs = vec![o.clone()];
         }
         scope.repos = self.repos.clone();
-        Ok(Binding::from_body(BindingBody {
+        let binding = Binding::from_body(BindingBody {
             id: format!("bnd_{}", self.alias),
             alias: self.alias,
             tenant: self.tenant,
@@ -462,7 +467,9 @@ impl PlannedBinding {
                 scope,
                 upstream: None,
             }],
-        }))
+        });
+        binding.validate()?;
+        Ok(binding)
     }
 }
 
@@ -473,9 +480,6 @@ pub mod steps {
     pub const CREDENTIALS: &str = "credentials";
     pub const SCOPES: &str = "scopes";
     pub const WORKSPACES: &str = "workspaces";
-    pub const VERIFY: &str = "verify";
-
-    pub const ALL: &[&str] = &[DETECT, TENANTS, CREDENTIALS, SCOPES, WORKSPACES, VERIFY];
 }
 
 /// Resumable wizard state. Stored at `$LOCUS_HOME/onboard-plan.json` (mode 0600).
@@ -507,25 +511,46 @@ impl OnboardPlan {
                 ..Default::default()
             });
         }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| LocusError::msg(format!("read onboard plan {}: {e}", path.display())))?;
-        serde_json::from_str(&text).map_err(|e| LocusError::msg(format!("parse onboard plan: {e}")))
+        let text = std::fs::read_to_string(&path).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read onboard plan {} ({e}); check its permissions, or discard it with \
+                 `locus onboard --reset`",
+                path.display()
+            ))
+        })?;
+        serde_json::from_str(&text).map_err(|e| {
+            LocusError::msg(format!(
+                "onboard plan {} is not valid JSON ({e}); it was edited or truncated: discard \
+                 it with `locus onboard --reset` and run `locus onboard` again",
+                path.display()
+            ))
+        })
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| LocusError::msg(format!("serialize onboard plan: {e}")))?;
-        crate::fs_atomic::write_private(&path, text.as_bytes())
-            .map_err(|e| LocusError::msg(format!("write onboard plan: {e}")))?;
+        crate::fs_atomic::write_private(&path, text.as_bytes()).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot write onboard plan {} ({e}); check that `$LOCUS_HOME` is writable \
+                     (`locus doctor`), then retry",
+                path.display()
+            ))
+        })?;
         Ok(())
     }
 
     pub fn reset(home: &Path) -> Result<()> {
         let path = Self::plan_path(home);
         if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| LocusError::msg(format!("remove onboard plan: {e}")))?;
+            std::fs::remove_file(&path).map_err(|e| {
+                LocusError::msg(format!(
+                    "cannot remove onboard plan {} ({e}); delete that file by hand, then \
+                         run `locus onboard`",
+                    path.display()
+                ))
+            })?;
         }
         Ok(())
     }
@@ -546,36 +571,52 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn tmp_home(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("locus-onboard-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn tmp_home(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("locus-onboard-test-{name}-"))
+            .tempdir()
+            .unwrap()
+    }
+
+    #[test]
+    fn corrupt_plan_names_the_file_and_the_reset_command() {
+        let home_dir = tmp_home("corrupt-plan");
+        let home = home_dir.path().to_path_buf();
+        let path = OnboardPlan::plan_path(&home);
+        std::fs::write(&path, "{").unwrap();
+        let err = OnboardPlan::load(&home).unwrap_err().to_string();
+        assert!(err.contains(&path.display().to_string()), "{err}");
+        assert!(err.contains("`locus onboard --reset`"), "{err}");
     }
 
     #[test]
     fn detect_env_vars_never_reads_values() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "detect_env_vars_never_reads_values",
+        ) {
+            return;
+        }
         // Use a var name unlikely to collide; value content must not matter.
         std::env::set_var("LOCUS_ONBOARD_TEST_PROBE_XYZ", "x");
         let home = tmp_home("env");
-        let cands = detect_ambient_candidates(&home, &home);
+        let cands = detect_ambient_candidates(home.path(), home.path());
         // Our probe var is not in the known list → no candidate; the point is
         // no panic and no secret-shaped output.
         assert!(cands.iter().all(|c| !c.detail.contains("super-secret")));
-        std::env::remove_var("LOCUS_ONBOARD_TEST_PROBE_XYZ");
     }
 
     #[test]
     fn detect_aws_config_profiles() {
         let home = tmp_home("aws");
-        std::fs::create_dir_all(home.join(".aws")).unwrap();
-        let mut f = std::fs::File::create(home.join(".aws").join("config")).unwrap();
+        std::fs::create_dir_all(home.path().join(".aws")).unwrap();
+        let mut f = std::fs::File::create(home.path().join(".aws").join("config")).unwrap();
         writeln!(
             f,
             "[profile acme-prod]\nregion = us-east-1\n[default]\nregion = us-west-2"
         )
         .unwrap();
-        let cands = detect_ambient_candidates(&home, &home);
+        let cands = detect_ambient_candidates(home.path(), home.path());
         let aws: Vec<_> = cands.iter().filter(|c| c.source == "aws-config").collect();
         assert!(aws.iter().any(|c| c.account_hint == "acme-prod"));
         assert!(aws.iter().any(|c| c.account_hint == "default"));
@@ -585,11 +626,11 @@ mod tests {
     fn detect_mcp_json_servers() {
         let home = tmp_home("mcp");
         std::fs::write(
-            home.join(".mcp.json"),
+            home.path().join(".mcp.json"),
             r#"{"mcpServers": {"linear": {"command": "npx"}, "notion": {}}}"#,
         )
         .unwrap();
-        let cands = detect_ambient_candidates(&home, &home);
+        let cands = detect_ambient_candidates(home.path(), home.path());
         let names: Vec<_> = cands
             .iter()
             .filter(|c| c.source == "mcp-json")
@@ -598,8 +639,8 @@ mod tests {
         assert!(names.contains(&"linear"));
         assert!(names.contains(&"notion"));
         // Malformed JSON → no candidates, no error.
-        std::fs::write(home.join(".mcp.json"), "{oops").unwrap();
-        let cands2 = detect_ambient_candidates(&home, &home);
+        std::fs::write(home.path().join(".mcp.json"), "{oops").unwrap();
+        let cands2 = detect_ambient_candidates(home.path(), home.path());
         assert!(cands2
             .iter()
             .all(|c| c.source != "mcp-json" || !c.detail.contains("linear")));
@@ -608,13 +649,13 @@ mod tests {
     #[test]
     fn detect_dedupes() {
         let home = tmp_home("dedupe");
-        std::fs::create_dir_all(home.join(".aws")).unwrap();
+        std::fs::create_dir_all(home.path().join(".aws")).unwrap();
         std::fs::write(
-            home.join(".aws").join("config"),
+            home.path().join(".aws").join("config"),
             "[profile dup]\n[profile dup]\n",
         )
         .unwrap();
-        let cands = detect_ambient_candidates(&home, &home);
+        let cands = detect_ambient_candidates(home.path(), home.path());
         let dups: Vec<_> = cands
             .iter()
             .filter(|c| c.source == "aws-config" && c.account_hint == "dup")
@@ -627,7 +668,7 @@ mod tests {
         let home = tmp_home("empty");
         // No .aws, no .ashlr, no .mcp.json; env probes depend on ambient env,
         // so only assert the call succeeds and candidates are well-formed.
-        let cands = detect_ambient_candidates(&home, &home);
+        let cands = detect_ambient_candidates(home.path(), home.path());
         for c in &cands {
             assert!(!c.source.is_empty() && !c.provider.is_empty());
         }
@@ -660,6 +701,24 @@ mod tests {
             ..base
         };
         assert!(env_ok.validate().is_ok());
+
+        // An empty required field names the field and both ways forward.
+        for field in ["alias", "provider", "account"] {
+            let mut p = ok.clone();
+            match field {
+                "alias" => p.alias = " ".into(),
+                "provider" => p.provider = String::new(),
+                _ => p.account = "\t".into(),
+            }
+            let err = p.validate().unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!("onboard binding has an empty {field}")),
+                "{err}"
+            );
+            assert!(err.contains("nothing was written"), "{err}");
+            assert!(err.contains("`locus onboard`"), "{err}");
+            assert!(err.contains("`locus onboard --reset`"), "{err}");
+        }
     }
 
     #[test]
@@ -689,30 +748,28 @@ mod tests {
     #[test]
     fn plan_save_load_round_trip_and_resume() {
         let home = tmp_home("plan");
-        let mut plan = OnboardPlan::load(&home).unwrap();
+        let mut plan = OnboardPlan::load(home.path()).unwrap();
         assert!(!plan.is_done(steps::DETECT));
         plan.mark_done(steps::DETECT);
         plan.selected.push("gh|github|octocat".into());
-        plan.save(&home).unwrap();
+        plan.save(home.path()).unwrap();
         // Refs only: the file must not contain anything secret-shaped.
-        let text = std::fs::read_to_string(OnboardPlan::plan_path(&home)).unwrap();
+        let text = std::fs::read_to_string(OnboardPlan::plan_path(home.path())).unwrap();
         assert!(!text.contains("ghp_") && !text.contains("sk-"));
-        let reloaded = OnboardPlan::load(&home).unwrap();
+        let reloaded = OnboardPlan::load(home.path()).unwrap();
         assert!(reloaded.is_done(steps::DETECT));
         assert!(!reloaded.is_done(steps::TENANTS));
         assert_eq!(reloaded.selected, vec!["gh|github|octocat"]);
-        OnboardPlan::reset(&home).unwrap();
-        assert!(!OnboardPlan::plan_path(&home).exists());
+        OnboardPlan::reset(home.path()).unwrap();
+        assert!(!OnboardPlan::plan_path(home.path()).exists());
     }
 
     #[cfg(unix)]
     #[test]
     fn hung_gh_probe_returns_before_deadline_without_auth_access() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let gh = home.path().join("gh");
-        std::fs::write(&gh, "#!/bin/sh\nsleep 10\n").unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_executable_script(&gh, "#!/bin/sh\nsleep 10\n", 0o700);
         let started = std::time::Instant::now();
         assert!(run_probe(gh.to_str().unwrap(), &["auth", "status"]).is_none());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
@@ -721,12 +778,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn gh_probe_reads_both_streams_once_and_only_emits_account_labels() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let gh = home.path().join("gh");
         let marker = home.path().join("calls");
-        std::fs::write(&gh, format!("#!/bin/sh\nprintf x >> '{}'\nprintf 'Logged in to github.com account stdout-user (keyring)\\n'\nprintf 'Logged in to github.com account stderr-user (keyring)\\n' >&2\nprintf 'TOKEN: DO_NOT_DISCLOSE_CANARY\\n' >&2\n", marker.display())).unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_executable_script(
+            &gh,
+            &format!("#!/bin/sh\nprintf x >> '{}'\nprintf 'Logged in to github.com account stdout-user (keyring)\\n'\nprintf 'Logged in to github.com account stderr-user (keyring)\\n' >&2\nprintf 'TOKEN: DO_NOT_DISCLOSE_CANARY\\n' >&2\n", marker.display()),
+            0o700,
+        );
         let mut candidates = Vec::new();
         detect_gh_cli_using(&mut candidates, gh.to_str().unwrap());
         assert_eq!(std::fs::read_to_string(marker).unwrap(), "x");
@@ -740,19 +799,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn exited_gh_leader_does_not_leave_a_pipe_holding_child_alive() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let gh = home.path().join("gh");
         let pidfile = home.path().join("child-pid");
-        std::fs::write(
+        crate::test_support::write_executable_script(
             &gh,
-            format!(
+            &format!(
                 "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > '{}'\nexit 0\n",
                 pidfile.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         assert!(run_probe(gh.to_str().unwrap(), &["auth", "status"]).is_none());
         let pid = std::fs::read_to_string(pidfile)
             .unwrap()

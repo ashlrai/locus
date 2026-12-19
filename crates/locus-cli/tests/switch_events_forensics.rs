@@ -17,7 +17,7 @@ use std::process::{Command, Output};
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::{stderr, stdout};
+use common::{ev, stderr, stdout};
 
 struct Env {
     root: tempfile::TempDir,
@@ -41,8 +41,7 @@ impl Env {
         let mut env = Self::bare();
         let qs = env.run(&["quickstart"]);
         assert!(qs.status.success(), "quickstart: {}", stderr(&qs));
-        let cap = std::fs::read_to_string(env.home().join("control_capability"))
-            .expect("quickstart persists the control capability");
+        let cap = common::read_cap(env.home());
         env.cap = Some(cap.trim().to_string());
         let enter = env.run(&["enter", "personal", "--force"]);
         assert!(enter.status.success(), "enter personal: {}", stderr(&enter));
@@ -124,10 +123,6 @@ impl Env {
             .filter_map(|v| v["op"].as_str().map(str::to_string))
             .collect()
     }
-}
-
-fn ev(ts: &str, op: &str, binding: &str, detail: Value) -> Value {
-    json!({"ts": ts, "op": op, "binding": binding, "detail": detail})
 }
 
 // ─────────────────────────────── switch ───────────────────────────────
@@ -399,7 +394,21 @@ fn forensics_json_without_out_prints_the_full_pack_and_writes_nothing() {
     let body = stdout(&out);
     assert_no_secrets(&env, &body, "stdout pack");
     let pack: Value = serde_json::from_str(&body).expect("pack JSON");
-    locus_core::forensics_pack_json_has_stable_keys(&pack).expect("stable pack keys");
+    for k in [
+        "pack_version",
+        "locus_version",
+        "exported_at",
+        "home",
+        "bindings",
+        "audit_events",
+        "audit_event_count",
+        "doctor",
+        "pending_approvals",
+        "near_miss",
+        "chain_tip",
+    ] {
+        assert!(pack.get(k).is_some(), "missing key {k}");
+    }
 
     assert_eq!(pack["pack_version"], 1);
     assert_eq!(pack["pin"]["binding_alias"], "personal");
@@ -431,7 +440,21 @@ fn forensics_default_writes_pack_json_in_the_working_directory() {
     let body = std::fs::read_to_string(env.cwd().join("pack.json")).expect("pack.json written");
     assert_no_secrets(&env, &body, "pack.json");
     let pack: Value = serde_json::from_str(&body).unwrap();
-    locus_core::forensics_pack_json_has_stable_keys(&pack).expect("stable pack keys");
+    for k in [
+        "pack_version",
+        "locus_version",
+        "exported_at",
+        "home",
+        "bindings",
+        "audit_events",
+        "audit_event_count",
+        "doctor",
+        "pending_approvals",
+        "near_miss",
+        "chain_tip",
+    ] {
+        assert!(pack.get(k).is_some(), "missing key {k}");
+    }
 }
 
 #[test]

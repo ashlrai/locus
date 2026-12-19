@@ -5,6 +5,8 @@
 //! covered by `locus-core` unit tests; here we assert the CLI contract:
 //! NDJSON detect events, index add/list/remove, search output, and the
 //! fail-closed install behavior without trust keys.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -19,7 +21,7 @@ fn locus(home: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> std::p
         .current_dir(cwd);
     // Explicit operator adoption from this synthetic test home only; no
     // production control guard or persisted-capability default is relaxed.
-    if let Ok(capability) = std::fs::read_to_string(home.join("control_capability")) {
+    if let Some(capability) = common::try_read_cap(home) {
         command.env("LOCUS_CONTROL_CAPABILITY", capability.trim());
     }
     command.output().expect("locus binary runs")
@@ -143,6 +145,11 @@ fn onboard_detect_only_human_lists_candidates() {
     let (home, cwd) = init_store();
     let out = locus(home.path(), cwd.path(), &["onboard", "--detect-only"]);
     assert!(out.status.success(), "detect-only failed: {out:?}");
+    // Candidates or the "no ambient identity detected" line: never silence.
+    assert!(
+        !String::from_utf8(out.stdout).unwrap().trim().is_empty(),
+        "detect-only printed nothing"
+    );
 }
 
 #[test]
@@ -281,15 +288,15 @@ fn onboard_yes_never_accepts_detected_candidates_without_reviewed_plan() {
     assert!(!home.path().join("sessions/active.json").exists());
 }
 
-#[test]
-fn binding_from_adapter_captures_verified_envelope_and_requires_qualified_scope() {
+fn install_linear_fixture(
+    home: &std::path::Path,
+) -> locus_core::marketplace::CommunityAdapterManifest {
     use locus_core::adapter_registry::{
         sign_entry_material, AdapterManifestEntry, RegistryTrustKey,
     };
     use locus_core::marketplace::{
         install_adapter, CommunityAdapterManifest, COMMUNITY_MANIFEST_VERSION,
     };
-    let (home, cwd) = init_store();
     let secret = "09".repeat(32); // synthetic fixture material only
     let key = RegistryTrustKey::hmac_sha256("fixture", &secret);
     let mut manifest = CommunityAdapterManifest {
@@ -316,9 +323,63 @@ fn binding_from_adapter_captures_verified_envelope_and_requires_qualified_scope(
     };
     manifest.entry.signature =
         Some(sign_entry_material(&manifest.signing_material(), &key).unwrap());
-    std::fs::create_dir_all(home.path().join("trust")).unwrap();
-    std::fs::write(home.path().join("trust/adapter-keys.toml"), format!("version = 1\n[[keys]]\nid = 'fixture'\nscheme = 'hmac-sha256'\nsecret_hex = '{secret}'\n")).unwrap();
-    install_adapter(home.path(), &manifest, &[key], true).unwrap();
+    std::fs::create_dir_all(home.join("trust")).unwrap();
+    std::fs::write(home.join("trust/adapter-keys.toml"), format!("version = 1\n[[keys]]\nid = 'fixture'\nscheme = 'hmac-sha256'\nsecret_hex = '{secret}'\n")).unwrap();
+    install_adapter(home, &manifest, &[key], true).unwrap();
+    manifest
+}
+
+#[test]
+fn binding_from_adapter_errors_keep_operator_input_out_of_diagnostics() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    locus_core::Store::open(home.path()).unwrap();
+    install_linear_fixture(home.path());
+
+    for (credential, scope, hint) in [
+        (
+            "phm:PRIVATE_FIXTURE",
+            "workspace=client",
+            "--credential-ref env:VAR_NAME",
+        ),
+        ("env:CLIENT_LINEAR_KEY", "PRIVATE_FIXTURE", "KEY=VALUE"),
+        (
+            "env:CLIENT_LINEAR_KEY",
+            "PRIVATE_FIXTURE=client",
+            "signed: workspace",
+        ),
+    ] {
+        for json in [false, true] {
+            let mut flags = vec!["binding", "add", "refused", "--from-adapter", "linear"];
+            flags.extend([
+                "--tenant",
+                "client",
+                "--account",
+                "client-ops",
+                "--non-interactive",
+            ]);
+            flags.extend(["--credential-ref", credential, "--scope", scope]);
+            if json {
+                flags.push("--json");
+            }
+            let out = locus(home.path(), cwd.path(), &flags);
+            assert!(!out.status.success());
+            let message = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(message.contains(hint), "missing {hint}");
+            assert!(!message.contains("PRIVATE_FIXTURE"));
+        }
+    }
+    assert!(!home.path().join("bindings/refused.toml").exists());
+}
+
+#[test]
+fn binding_from_adapter_captures_verified_envelope_and_requires_qualified_scope() {
+    let (home, cwd) = init_store();
+    let manifest = install_linear_fixture(home.path());
     let out = locus(
         home.path(),
         cwd.path(),

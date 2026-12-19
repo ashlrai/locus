@@ -5,8 +5,16 @@ use locus_core::peers::{Peer, PeerRegistry, Registration};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr};
 
 const MANIFEST_LIMIT: u64 = 256 * 1024;
+const MANIFEST_TOO_LARGE: &str = "peer engine manifest exceeds the 256 KiB limit — \
+     list only the engines you run (at most 256), then restart `locus-mcp --peers <engines.json>`";
+const MANIFEST_INVALID: &str = "invalid peer engine manifest: expected JSON \
+     `{\"engines\": [{\"grant_id\", \"engine_id\", \"task\", \"cwd\", \"pid\"}]}` with no other keys \
+     (parser detail withheld; the file may hold secrets) — fix it per docs/peers.md, then restart locus-mcp";
+const MANIFEST_TOO_MANY: &str = "too many peer engines: the manifest allows at most 256 entries — \
+     remove engines you do not run, then restart locus-mcp";
 static RELAY: OnceLock<Mutex<Relay>> = OnceLock::new();
 
 #[derive(Deserialize)]
@@ -37,7 +45,11 @@ pub fn enabled() -> bool {
 
 pub fn validate_bind(addr: SocketAddr) -> Result<()> {
     if addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
-        bail!("peer relay requires a 127.0.0.1 bind; remote overrides do not apply");
+        bail!(
+            "peer relay requires a 127.0.0.1 bind; remote overrides do not apply (got {addr}) — \
+             run `locus-mcp --http 127.0.0.1:{} --multi-tenant --peers <engines.json>`",
+            addr.port()
+        );
     }
     Ok(())
 }
@@ -45,26 +57,36 @@ pub fn validate_bind(addr: SocketAddr) -> Result<()> {
 pub fn configure(path: &Path) -> Result<()> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .context("open peer engine manifest")?
+        .with_context(|| {
+            format!(
+                "cannot open peer engine manifest {} — check the `--peers <engines.json>` path",
+                path.display()
+            )
+        })?
         .take(MANIFEST_LIMIT + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MANIFEST_LIMIT {
-        bail!("peer engine manifest exceeds size limit");
+        bail!("{MANIFEST_TOO_LARGE}");
     }
     // Do not echo parser errors: a misconfigured manifest may contain secrets.
-    let manifest: Manifest = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("invalid peer engine manifest"))?;
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("{MANIFEST_INVALID}"))?;
     if manifest.engines.len() > 256 {
-        bail!("too many peer engines");
+        bail!("{MANIFEST_TOO_MANY}");
     }
     let mut engines = HashMap::new();
     let mut validator = PeerRegistry::default();
-    for engine in manifest.engines {
+    // Name entries by position only: never echo manifest values.
+    for (index, engine) in manifest.engines.into_iter().enumerate() {
+        let entry = index + 1;
         if engine.grant_id.is_empty()
             || engine.grant_id.len() > 128
-            || !engine.grant_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || !locus_core::seal::is_hex(&engine.grant_id)
         {
-            bail!("invalid peer grant id");
+            bail!(
+                "invalid peer grant id in engine entry {entry}: grant_id must be 1–128 hex characters — \
+                 copy the id from `locus mcp list`, then restart locus-mcp"
+            );
         }
         let registration = Registration {
             engine_id: engine.engine_id,
@@ -74,9 +96,18 @@ pub fn configure(path: &Path) -> Result<()> {
         };
         validator
             .register(&engine.grant_id, "validation", registration.clone(), true)
-            .map_err(|_| anyhow::anyhow!("invalid peer engine registration"))?;
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid peer engine registration in engine entry {entry}: engine_id, task and cwd \
+                     must be short non-secret text and pid a live process run by this user — start the \
+                     engine first, fix the entry (limits in docs/peers.md), then restart locus-mcp"
+                )
+            })?;
         if engines.insert(engine.grant_id, registration).is_some() {
-            bail!("duplicate peer grant mapping");
+            bail!(
+                "duplicate peer grant mapping in engine entry {entry}: each grant_id maps to one engine — \
+                 remove the repeated entry, then restart locus-mcp"
+            );
         }
     }
     RELAY
@@ -355,7 +386,15 @@ mod tests {
             "[::1]:8742",
             "[::ffff:127.0.0.1]:8742",
         ] {
-            assert!(validate_bind(host.parse().unwrap()).is_err());
+            let err = validate_bind(host.parse().unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(
+                    "`locus-mcp --http 127.0.0.1:8742 --multi-tenant --peers <engines.json>`"
+                ),
+                "{host}: {err}"
+            );
         }
         assert!(validate_bind("127.0.0.1:0".parse().unwrap()).is_ok());
     }
@@ -368,5 +407,37 @@ mod tests {
         assert!(parse::<SendArgs>(&json!({"recipient":"p", "body":{"text":"hello"}})).is_err());
         assert!(parse::<PageArgs>(&json!({"after":-1})).is_err());
         assert!(parse::<EmptyArgs>(&json!({"tenant":"other"})).is_err());
+    }
+
+    /// Manifest refusals say what to fix without echoing manifest values.
+    /// Every case fails before the relay is installed, so no global state.
+    #[test]
+    fn manifest_refusals_name_the_fix_without_echoing_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engines.json");
+        let grant = "ab".repeat(16);
+        let cases = [
+            ("{\"engines\": [{\"secret\": \"sk-canary\"}]}".to_string(), "expected JSON"),
+            (
+                "{\"engines\":[{\"grant_id\":\"sk-canary\",\"engine_id\":\"e\",\"task\":\"t\",\"cwd\":\"/\",\"pid\":1}]}".to_string(),
+                "engine entry 1: grant_id must be 1–128 hex",
+            ),
+            (
+                format!("{{\"engines\":[{{\"grant_id\":\"{grant}\",\"engine_id\":\"sk-canary\",\"task\":\"t\",\"cwd\":\"/\",\"pid\":0}}]}}"),
+                "registration in engine entry 1",
+            ),
+            (" ".repeat(MANIFEST_LIMIT as usize + 1), "256 KiB limit"),
+        ];
+        for (body, needle) in cases {
+            std::fs::write(&path, body).unwrap();
+            let msg = format!("{:#}", configure(&path).unwrap_err());
+            assert!(msg.contains(needle), "{msg}");
+            assert!(msg.contains("restart"), "{msg}");
+            assert!(!msg.contains("canary"), "{msg}");
+        }
+        let missing = dir.path().join("missing.json");
+        let msg = format!("{:#}", configure(&missing).unwrap_err());
+        assert!(msg.contains("`--peers <engines.json>` path"), "{msg}");
+        assert!(!enabled());
     }
 }

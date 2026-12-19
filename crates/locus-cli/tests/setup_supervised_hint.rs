@@ -1,5 +1,7 @@
 //! E2E: `locus setup --client claude` registers plain `locus-mcp` (control
 //! tools only) and must say how to get provider tools: `locus mcp --supervised`.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use std::process::Command;
 
@@ -29,8 +31,7 @@ fn setup_claude_points_at_supervised_mcp() {
 
     let qs = locus(home.path(), cwd.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .expect("quickstart persists the control capability");
+    let cap = common::read_cap(home.path());
 
     let setup = locus(
         home.path(),

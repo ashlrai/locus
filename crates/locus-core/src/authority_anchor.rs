@@ -6,8 +6,8 @@
 //! bearer values are never placed in argv or durable state.
 
 use crate::error::{LocusError, Result};
+use crate::seal::random_hex;
 use fs2::FileExt;
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -47,8 +47,6 @@ const SUPERVISOR_POLL: Duration = Duration::from_millis(250);
 /// a blocking accept. The supervisor probe stays on [`SUPERVISOR_POLL`].
 const ACCEPT_IDLE_SLICE: Duration = Duration::from_millis(10);
 static EXECUTOR_ONLY_VALIDATION: AtomicBool = AtomicBool::new(false);
-
-type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutableIdentity {
@@ -133,7 +131,7 @@ enum ControlOperation {
     Retire,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum AnchorRequest {
     Ping,
@@ -696,18 +694,26 @@ pub fn control_capability_file(home: &Path) -> PathBuf {
     home.join("control_capability")
 }
 
+/// An I/O failure on the persisted control capability file. Names the file and
+/// the check; the bearer value is never part of the text.
+fn capability_io_error(action: &str, path: &Path, error: &std::io::Error) -> LocusError {
+    let p = path.display();
+    LocusError::msg(format!(
+        "cannot {action} control capability at {p}: {error} — the file and its directory must \
+         be owned by you and writable; check them with `ls -ld {p} {dir}`, then see \
+         `locus capability status`",
+        dir = path.parent().unwrap_or(path).display()
+    ))
+}
+
 /// Read + validate the persisted operator control capability, if present.
 pub fn read_persisted_control_capability(home: &Path) -> Result<Option<String>> {
     let path = control_capability_file(home);
     if !path.exists() {
         return Ok(None);
     }
-    let raw = fs::read_to_string(&path).map_err(|error| {
-        LocusError::msg(format!(
-            "cannot read control capability at {}: {error}",
-            path.display()
-        ))
-    })?;
+    let raw =
+        fs::read_to_string(&path).map_err(|error| capability_io_error("read", &path, &error))?;
     let value = raw.trim().to_string();
     decode_capability(&value, "persisted control").map_err(|_| {
         LocusError::msg(format!(
@@ -785,12 +791,7 @@ pub fn unpersist_control_capability(home: &Path) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
-    fs::remove_file(&path).map_err(|error| {
-        LocusError::msg(format!(
-            "cannot remove control capability at {}: {error}",
-            path.display()
-        ))
-    })?;
+    fs::remove_file(&path).map_err(|error| capability_io_error("remove", &path, &error))?;
     Ok(true)
 }
 
@@ -798,12 +799,8 @@ fn write_control_capability_file(home: &Path, value: &str) -> Result<()> {
     fs::create_dir_all(home)?;
     let path = control_capability_file(home);
     let body = format!("{value}\n");
-    crate::fs_atomic::write_private_new(&path, body.as_bytes()).map_err(|error| {
-        LocusError::msg(format!(
-            "cannot create control capability at {}: {error}",
-            path.display()
-        ))
-    })
+    crate::fs_atomic::write_private_new(&path, body.as_bytes())
+        .map_err(|error| capability_io_error("create", &path, &error))
 }
 
 /// Operator-facing control-capability readiness (never carries bearer values).
@@ -855,6 +852,7 @@ fn control_capability_status_with_env(
         .map(|v| decode_capability(v.trim(), "control").is_ok())
         .unwrap_or(false);
 
+    #[cfg_attr(not(unix), allow(clippy::needless_bool))]
     let persisted_permissions_ok = if !persisted {
         true
     } else {
@@ -916,7 +914,7 @@ fn ensure_broker(home: &Path, auth: &RequestAuth) -> Result<AuthorityAnchorEndpo
 }
 
 fn ping(home: &Path, endpoint: &AuthorityAnchorEndpoint, auth: &RequestAuth) -> Result<()> {
-    validate_endpoint_shape(home, endpoint)?;
+    endpoint_shape_checked(home, endpoint)?;
     let response = request(endpoint, &AnchorRequest::Ping, auth)?;
     if response.ok && response.epoch.as_deref() == Some(endpoint.epoch.as_str()) {
         Ok(())
@@ -970,18 +968,15 @@ fn start_broker(
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
     }
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         // Drain stderr so a chatty failure cannot block on a full pipe, and so
         // timeout errors can include a short diagnostic snip.
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            LocusError::AuthorityAnchorUnavailable(format!(
-                "cannot start authority broker: {error}"
-            ))
-        })?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_broker_command(&mut command).map_err(|error| {
+        LocusError::AuthorityAnchorUnavailable(format!("cannot start authority broker: {error}"))
+    })?;
     let mut stdin = child.stdin.take().ok_or_else(|| {
         LocusError::AuthorityAnchorUnavailable("broker startup pipe unavailable".into())
     })?;
@@ -1034,6 +1029,55 @@ fn start_broker(
         }
         Err(_) => retry_current_endpoint(home, auth, may_restart),
     }
+}
+
+#[cfg(windows)]
+fn spawn_broker_command(command: &mut Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE,
+    };
+
+    // When a caller captures our stdout/stderr via Command::output(), our std
+    // handles are inheritable pipes. Clearing HANDLE_FLAG_INHERIT around spawn
+    // prevents the detached background broker from inheriting the caller's
+    // pipes and blocking Command::output() until the broker exits.
+    static STDIO_INHERIT_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = STDIO_INHERIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let handles: [HANDLE; 3] = [
+        std::io::stdin().as_raw_handle() as HANDLE,
+        std::io::stdout().as_raw_handle() as HANDLE,
+        std::io::stderr().as_raw_handle() as HANDLE,
+    ];
+    let mut restore: Vec<HANDLE> = Vec::with_capacity(3);
+    for handle in handles {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        let mut flags: u32 = 0;
+        // SAFETY: `handle` is one of this process's standard handles.
+        if unsafe { GetHandleInformation(handle, &mut flags) } != 0
+            && (flags & HANDLE_FLAG_INHERIT) != 0
+            && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0
+        {
+            restore.push(handle);
+        }
+    }
+    let spawned = command.spawn();
+    for handle in restore {
+        // SAFETY: restores the exact inherit bit cleared above on the same handle.
+        let _ = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    }
+    spawned
+}
+
+#[cfg(not(windows))]
+fn spawn_broker_command(command: &mut Command) -> std::io::Result<std::process::Child> {
+    command.spawn()
 }
 
 /// Wait for the broker that owns this home to publish a current endpoint.
@@ -1266,8 +1310,7 @@ fn serve_connection(
         LocusError::AuthorityAnchorUnavailable("invalid authenticated broker request".into())
     })?;
     if envelope.version != AUTHORITY_ENDPOINT_VERSION
-        || envelope.nonce.len() != 64
-        || !envelope.nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !crate::seal::is_hex_of_len(&envelope.nonce, 64)
     {
         return Err(LocusError::AuthorityAnchorUnavailable(
             "invalid authenticated broker request shape".into(),
@@ -1697,7 +1740,7 @@ fn lease_generation_is_current(
 }
 
 fn valid_subject_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+    crate::seal::is_hex_of_len(value, 64)
 }
 
 fn response_ok(state: &AnchorState, generation: Option<u64>) -> AnchorResponse {
@@ -1749,7 +1792,7 @@ fn request(
         version: AUTHORITY_ENDPOINT_VERSION,
         nonce: nonce.clone(),
         credential: auth.credential.clone(),
-        request: serde_json::from_value(serde_json::to_value(request)?)?,
+        request: request.clone(),
         mac: request_mac(&auth.key, &nonce, &auth.credential, request)?,
     };
     let encoded = serde_json::to_vec(&envelope)?;
@@ -1779,18 +1822,12 @@ fn request_mac(
     request: &AnchorRequest,
 ) -> Result<String> {
     let material = serde_json::to_vec(&(AUTHORITY_ENDPOINT_VERSION, nonce, credential, request))?;
-    Ok(mac_hex(key, &material))
+    Ok(crate::seal::hmac_sha256_hex(key, &material))
 }
 
 fn response_mac(key: &[u8; 32], nonce: &str, response: &AnchorResponse) -> Result<String> {
     let material = serde_json::to_vec(&(AUTHORITY_ENDPOINT_VERSION, nonce, response))?;
-    Ok(mac_hex(key, &material))
-}
-
-fn mac_hex(key: &[u8; 32], material: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts a 32-byte key");
-    mac.update(material);
-    hex::encode(mac.finalize().into_bytes())
+    Ok(crate::seal::hmac_sha256_hex(key, &material))
 }
 
 fn verify_request_mac(key: &[u8; 32], envelope: &AuthenticatedRequest) -> Result<()> {
@@ -1823,9 +1860,7 @@ fn authenticate_server(
 ) -> Result<()> {
     let peer = connection_peer_identity(connection)?;
     let current_uid = platform::current_user_identity()?;
-    let expected_executable = fs::canonicalize(&endpoint.owner_executable).map_err(|_| {
-        LocusError::AuthorityAnchorUnavailable("broker owner executable is unavailable".into())
-    })?;
+    let expected_executable = endpoint_expected_executable(endpoint)?;
     // The peer normally reports the very path the broker recorded; resolving
     // one string twice cannot disagree, so only a differently spelled peer
     // path pays its own realpath (once per broker request).
@@ -1930,6 +1965,82 @@ mod windows_tests {
         assert!(matches!(error, LocusError::AuthorityAnchorUnavailable(_)));
         assert!(!endpoint_path(dir.path()).exists());
     }
+
+    #[test]
+    fn windows_identity_is_a_real_user_sid() {
+        let sid = platform::current_user_identity().unwrap();
+        assert!(sid.starts_with("S-1-"), "{sid}");
+        let supervisor = platform::capture_supervisor_identity().unwrap();
+        assert_eq!(supervisor.uid, sid);
+        assert!(platform::supervisor_matches_identity(&supervisor).unwrap());
+        assert!(platform::supervisor_loss_reason(&supervisor).is_none());
+        let mut forged = supervisor.clone();
+        forged.start_token = "1".into();
+        assert!(!platform::supervisor_matches_identity(&forged).unwrap());
+        assert!(platform::supervisor_loss_reason(&forged).is_some());
+        let own = platform::process_identity_for_test(std::process::id()).unwrap();
+        assert_eq!(own.uid, sid);
+    }
+
+    #[test]
+    fn windows_pipe_round_trips_and_authenticates_peer_pids() {
+        let dir = tempdir().unwrap();
+        let address = platform::endpoint_address(dir.path(), &random_hex(16));
+        platform::validate_address(dir.path(), &address).unwrap();
+        let listener = platform::bind_address(&address).unwrap();
+        // A second server for the same name is a squatter and must be refused.
+        assert!(platform::bind_address(&address).is_err());
+        let client_address = address.clone();
+        let client = thread::spawn(move || {
+            let mut connection =
+                platform::connect_address(&client_address, Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                platform::peer_pid_for_test(&connection).unwrap(),
+                std::process::id()
+            );
+            platform::write_message(&mut connection, b"ping", IO_TIMEOUT).unwrap();
+            platform::read_message(&mut connection, MAX_MESSAGE_BYTES, IO_TIMEOUT).unwrap()
+        });
+        let mut server = platform::accept_for(&listener, Duration::from_secs(5))
+            .unwrap()
+            .expect("client connects");
+        assert_eq!(
+            platform::peer_pid_for_test(&server).unwrap(),
+            std::process::id()
+        );
+        let request = platform::read_message(&mut server, MAX_MESSAGE_BYTES, IO_TIMEOUT).unwrap();
+        assert_eq!(request, b"ping");
+        platform::write_message(&mut server, b"pong", IO_TIMEOUT).unwrap();
+        assert_eq!(client.join().unwrap(), b"pong");
+    }
+
+    #[test]
+    fn windows_pipe_rejects_oversized_and_unterminated_messages() {
+        let dir = tempdir().unwrap();
+        let address = platform::endpoint_address(dir.path(), &random_hex(16));
+        let listener = platform::bind_address(&address).unwrap();
+        let client_address = address.clone();
+        let client = thread::spawn(move || {
+            let mut connection =
+                platform::connect_address(&client_address, Duration::from_secs(5)).unwrap();
+            platform::write_message(&mut connection, &[b'x'; 64], IO_TIMEOUT).unwrap();
+            connection
+        });
+        let mut server = platform::accept_for(&listener, Duration::from_secs(5))
+            .unwrap()
+            .expect("client connects");
+        let _client = client.join().unwrap();
+        assert!(platform::read_message(&mut server, 16, IO_TIMEOUT).is_err());
+        assert!(platform::read_message(&mut server, 1024, Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn windows_pipe_address_must_be_canonical() {
+        let dir = tempdir().unwrap();
+        assert!(platform::validate_address(dir.path(), r"\\.\pipe\locus-authority-x").is_err());
+        assert!(platform::validate_address(dir.path(), r"\\.\pipe\other").is_err());
+        assert!(platform::connect_address(r"\\.\pipe\evil", Duration::from_millis(10)).is_err());
+    }
 }
 
 fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
@@ -1938,9 +2049,80 @@ fn write_endpoint_atomic(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Res
     Ok(())
 }
 
+/// `read_endpoint` callers are serialized through `request` — `locus exec`
+/// reads it three times and every supervised `tools/call` reads it again.
+/// The record itself is still re-read and re-parsed per call (a re-pin or a
+/// broker retirement rewrites it), but the shape + liveness sweep
+/// (canonicalize, derived-address SHA-256, socket-parent sweep, supervisor
+/// probe) is memoized per process while the stored record is identical to
+/// the last fully validated one. A broker that dies mid-window still fails
+/// closed at `connect`, and any changed record revalidates in full.
+static LAST_VALIDATED_ENDPOINT: Mutex<Option<ValidatedEndpoint>> = Mutex::new(None);
+
+struct ValidatedEndpoint {
+    home: PathBuf,
+    endpoint: AuthorityAnchorEndpoint,
+    expected_executable: PathBuf,
+}
+
+/// [`validate_endpoint_shape`] memoized per process: the *shape* checks
+/// (canonicalize, derived-address SHA-256, socket-parent sweep) are constant
+/// for an identical endpoint record and run once per record per process;
+/// the record is still re-read and re-parsed per [`read_endpoint`]. The
+/// *liveness* half is NOT memoized: the supervisor probe is what turns a
+/// dead broker into "supervisor is no longer current" (the precise re-pin
+/// error) instead of a generic socket failure — and `connect` fails closed
+/// anyway.
+fn endpoint_shape_checked(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
+    {
+        let cache = LAST_VALIDATED_ENDPOINT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.as_ref() {
+            if cached.home == home && cached.endpoint == *endpoint {
+                return supervisor_current(endpoint);
+            }
+        }
+    }
+    validate_endpoint_shape(home, endpoint)?;
+    let expected_executable = canonical_owner_executable(endpoint)?;
+    *LAST_VALIDATED_ENDPOINT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(ValidatedEndpoint {
+        home: home.to_path_buf(),
+        endpoint: endpoint.clone(),
+        expected_executable,
+    });
+    Ok(())
+}
+
+fn canonical_owner_executable(endpoint: &AuthorityAnchorEndpoint) -> Result<PathBuf> {
+    fs::canonicalize(&endpoint.owner_executable).map_err(|_| {
+        LocusError::AuthorityAnchorUnavailable("broker owner executable is unavailable".into())
+    })
+}
+
+/// The broker owner path resolved once per validated endpoint: a request
+/// authenticates the same recorded owner several times per `locus exec`, and
+/// the inode-level check in `executable_metadata_matches` still runs on every
+/// connection, so a swapped binary cannot ride this cache.
+fn endpoint_expected_executable(endpoint: &AuthorityAnchorEndpoint) -> Result<PathBuf> {
+    {
+        let cache = LAST_VALIDATED_ENDPOINT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cache.as_ref() {
+            if cached.endpoint == *endpoint {
+                return Ok(cached.expected_executable.clone());
+            }
+        }
+    }
+    canonical_owner_executable(endpoint)
+}
+
 fn read_endpoint(home: &Path) -> Result<AuthorityAnchorEndpoint> {
     let endpoint = read_endpoint_file(home)?;
-    validate_endpoint_shape(home, &endpoint)?;
+    endpoint_shape_checked(home, &endpoint)?;
     Ok(endpoint)
 }
 
@@ -1973,19 +2155,7 @@ fn read_endpoint_file(home: &Path) -> Result<AuthorityAnchorEndpoint> {
             ));
         }
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let file = options.open(&path)?;
+    let file = crate::fs_atomic::open_read_nofollow(&path)?;
     let opened = file.metadata()?;
     #[cfg(not(unix))]
     let _ = &opened;
@@ -2030,6 +2200,14 @@ fn validate_endpoint_shape(home: &Path, endpoint: &AuthorityAnchorEndpoint) -> R
         ));
     }
     platform::validate_address(&home, &endpoint.address)?;
+    supervisor_current(endpoint)?;
+    Ok(())
+}
+
+/// The recorded supervising process still exists and matches its start
+/// identity — the live half of [`validate_endpoint_shape`], run on every
+/// endpoint read even when the shape sweep hits the per-process memo.
+fn supervisor_current(endpoint: &AuthorityAnchorEndpoint) -> Result<()> {
     if let Some(reason) = platform::supervisor_loss_reason(&endpoint.supervisor) {
         return Err(LocusError::AuthorityAnchorUnavailable(format!(
             "authority supervisor is no longer current: {reason}"
@@ -2138,19 +2316,7 @@ fn executable_identity(path: &Path) -> Result<ExecutableIdentity> {
             "authority executable is not an unlinked regular file".into(),
         ));
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x0020_0000);
-    }
-    let mut file = options.open(path)?;
+    let mut file = crate::fs_atomic::open_read_nofollow(path)?;
     let before = file.metadata()?;
     if !before.is_file() {
         return Err(LocusError::AuthorityAnchorUnavailable(
@@ -2317,13 +2483,7 @@ pub(crate) fn anchor_loss_reason(home: &Path, epoch: &str) -> Option<String> {
 }
 
 fn hash_capability(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
-}
-
-fn random_hex(bytes: usize) -> String {
-    let mut value = vec![0_u8; bytes];
-    rand::thread_rng().fill_bytes(&mut value);
-    hex::encode(value)
+    crate::seal::sha256_hex(value)
 }
 
 fn random_u64() -> u64 {
@@ -2530,6 +2690,41 @@ mod tests {
         fs::write(control_capability_file(dir.path()), "not-hex\n").unwrap();
         let err = read_persisted_control_capability(dir.path()).unwrap_err();
         assert!(err.to_string().contains("invalid"));
+    }
+
+    #[test]
+    fn capability_io_errors_name_the_file_the_check_and_never_the_value() {
+        // A directory where the file belongs fails both the read and the remove.
+        let dir = tempdir().unwrap();
+        let path = control_capability_file(dir.path());
+        fs::create_dir(&path).unwrap();
+        for (action, err) in [
+            (
+                "read",
+                read_persisted_control_capability(dir.path()).unwrap_err(),
+            ),
+            (
+                "remove",
+                unpersist_control_capability(dir.path()).unwrap_err(),
+            ),
+            (
+                "create",
+                write_control_capability_file(dir.path(), &"ab".repeat(32)).unwrap_err(),
+            ),
+        ] {
+            let err = err.to_string();
+            let p = path.display();
+            assert!(
+                err.starts_with(&format!("cannot {action} control capability at {p}: ")),
+                "{err}"
+            );
+            assert!(
+                err.contains(&format!("`ls -ld {p} {}`", dir.path().display())),
+                "{err}"
+            );
+            assert!(err.contains("`locus capability status`"), "{err}");
+            assert!(!err.contains(&"ab".repeat(32)), "{err}");
+        }
     }
 
     #[test]
@@ -2889,6 +3084,17 @@ mod tests {
     /// now starts a broker, which runs every usual check.
     #[test]
     fn start_after_exiting_lock_holder_does_not_wait_out_the_timeout() {
+        // The start timeout is pinned to its 120s ceiling in a child process
+        // (no shared env mutation), so the elapsed bound below is independent
+        // of host load: a regression that waits out the timeout takes 120s,
+        // while a loaded host only slows the real broker start.
+        if !crate::test_support::run_in_isolated_process_with_env(
+            module_path!(),
+            "start_after_exiting_lock_holder_does_not_wait_out_the_timeout",
+            &[(BROKER_START_TIMEOUT_ENV, "120000")],
+        ) {
+            return;
+        }
         let dir = tempdir().unwrap();
         fs::create_dir_all(runtime_dir(dir.path())).unwrap();
         let held = open_singleton_lock(&broker_lock_path(dir.path())).unwrap();
@@ -2904,15 +3110,8 @@ mod tests {
         release.join().unwrap();
         let endpoint = endpoint.expect("broker must start once the lock frees up");
         ping(dir.path(), &endpoint, &auth()).unwrap();
-        // The bound proves the start did not wait out the broker timeout
-        // (15s under test, 120s under coverage). Instrumented hashing of a
-        // large test binary can cost seconds by itself, so coverage gets
-        // headroom while still catching a full-timeout wait.
-        let bound = if cfg!(coverage) {
-            Duration::from_secs(30)
-        } else {
-            Duration::from_secs(5)
-        };
+        // Well under the 120s timeout, well over any loaded-host start cost.
+        let bound = Duration::from_secs(60);
         assert!(
             elapsed < bound,
             "start waited {elapsed:?} for an endpoint that could not appear"
@@ -3224,9 +3423,9 @@ mod platform {
     }
 
     pub fn endpoint_address(home: &Path, epoch: &str) -> String {
-        let digest = Sha256::digest(format!("{}:{epoch}", home.display()).as_bytes());
+        let digest = crate::seal::sha256_hex(format!("{}:{epoch}", home.display()));
         socket_parent()
-            .join(format!("{}.sock", &hex::encode(digest)[..32]))
+            .join(format!("{}.sock", &digest[..32]))
             .display()
             .to_string()
     }
@@ -3384,8 +3583,12 @@ mod platform {
         accept(listener)
     }
 
+    /// `endpoint` must come from [`read_endpoint`] (or `ping`'s own shape
+    /// validation): its address is already bound to the canonical home+epoch
+    /// and the socket parent already passed `secure_socket_parent`, so the
+    /// sweep is not repeated per connection — every caller connects right
+    /// after validating, several times per `locus exec`.
     pub fn connect(endpoint: &AuthorityAnchorEndpoint, _timeout: Duration) -> Result<Connection> {
-        validate_address(Path::new("/"), &endpoint.address)?;
         UnixStream::connect(&endpoint.address).map_err(|error| {
             LocusError::AuthorityAnchorUnavailable(format!(
                 "local authority socket unavailable: {error}"
@@ -3732,92 +3935,725 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    //! Native Windows authority transport: a per-user named pipe whose DACL
+    //! grants access only to the current user's SID, rejects remote clients,
+    //! refuses pre-existing (squatted) pipe names, and authenticates both
+    //! peers by PID + token SID + image path. Every probe failure is a hard
+    //! error (fail closed), never "unknown, keep serving".
     use super::*;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+    use windows_sys::Win32::Foundation::{
+        GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+        ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING,
+        PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+        GetNamedPipeServerProcessId, PeekNamedPipe, SetNamedPipeHandleState, WaitNamedPipeW,
+        PIPE_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
+        QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
     pub const TRANSPORT: &str = "windows_named_pipe";
-    pub struct Listener;
-    pub struct Connection;
+    const PIPE_PREFIX: &str = r"\\.\pipe\locus-authority-";
+    const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+    const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
-    pub fn endpoint_address(_home: &Path, epoch: &str) -> String {
-        format!(r"\\.\pipe\locus-authority-{epoch}")
+    /// The pending (not yet connected) server instance. Each accepted client
+    /// takes the instance and a fresh one is created for the next client.
+    pub struct Listener {
+        address: String,
+        pending: Mutex<Option<OwnedHandle>>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Role {
+        Server,
+        Client,
+    }
+
+    pub struct Connection {
+        handle: OwnedHandle,
+        role: Role,
+    }
+
+    fn unavailable<T>(message: impl Into<String>) -> Result<T> {
+        Err(LocusError::AuthorityAnchorUnavailable(message.into()))
+    }
+
+    fn os_error(code: u32) -> std::io::Error {
+        std::io::Error::from_raw_os_error(code as i32)
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn raw(handle: &OwnedHandle) -> HANDLE {
+        handle.as_raw_handle() as HANDLE
+    }
+
+    /// Takes ownership of a Win32 handle, failing closed on null/invalid.
+    fn owned(handle: HANDLE, what: &str) -> Result<OwnedHandle> {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return unavailable(format!(
+                "{what} failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: handle is a valid, uniquely owned Win32 handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) })
+    }
+
+    pub fn endpoint_address(home: &Path, epoch: &str) -> String {
+        let digest = crate::seal::sha256_hex(format!("{}:{epoch}", home.display()));
+        format!("{PIPE_PREFIX}{}", &digest[..32])
     }
 
     pub fn validate_address(_home: &Path, address: &str) -> Result<()> {
-        if address.starts_with(r"\\.\pipe\locus-authority-") {
-            Ok(())
-        } else {
-            Err(LocusError::AuthorityAnchorUnavailable(
-                "invalid Windows authority pipe name".into(),
-            ))
+        match address.strip_prefix(PIPE_PREFIX) {
+            Some(suffix)
+                if suffix.len() == 32
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+            {
+                Ok(())
+            }
+            _ => unavailable("invalid Windows authority pipe name"),
         }
     }
 
-    pub fn bind(_endpoint: &AuthorityAnchorEndpoint) -> Result<Listener> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "native Windows peer-authenticated named-pipe authority is required but unavailable"
-                .into(),
-        ))
+    /// Owner + protected DACL granting GENERIC_ALL to the current user only.
+    struct PipeSecurity {
+        descriptor: PSECURITY_DESCRIPTOR,
     }
-    pub fn accept(_listener: &Listener) -> Result<Option<Connection>> {
-        Ok(None)
-    }
-    pub fn accept_for(listener: &Listener, timeout: Duration) -> Result<Option<Connection>> {
-        if !timeout.is_zero() {
-            thread::sleep(timeout);
+
+    impl PipeSecurity {
+        fn current_user_only() -> Result<Self> {
+            let sid = current_user_identity()?;
+            if !sid.starts_with("S-1-")
+                || !sid
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b'S')
+            {
+                return unavailable("current user SID is malformed");
+            }
+            let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            // SAFETY: sddl is NUL-terminated; descriptor is a valid out pointer.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || descriptor.is_null() {
+                return unavailable("authority pipe security descriptor is unavailable");
+            }
+            Ok(Self { descriptor })
         }
-        accept(listener)
+
+        fn attributes(&self) -> SECURITY_ATTRIBUTES {
+            SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.descriptor,
+                bInheritHandle: 0,
+            }
+        }
     }
-    pub fn connect(_endpoint: &AuthorityAnchorEndpoint, _timeout: Duration) -> Result<Connection> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "native Windows peer-authenticated named-pipe authority is required but unavailable"
-                .into(),
-        ))
+
+    impl Drop for PipeSecurity {
+        fn drop(&mut self) {
+            // SAFETY: descriptor was LocalAlloc'd by the SDDL conversion.
+            unsafe { LocalFree(self.descriptor as _) };
+        }
     }
+
+    fn create_instance(address: &str, first: bool) -> Result<OwnedHandle> {
+        let security = PipeSecurity::current_user_only()?;
+        let attributes = security.attributes();
+        let name = wide(address);
+        let open_mode = PIPE_ACCESS_DUPLEX
+            | if first {
+                FILE_FLAG_FIRST_PIPE_INSTANCE
+            } else {
+                0
+            };
+        // SAFETY: name is NUL-terminated and attributes outlives the call.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                open_mode,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_UNLIMITED_INSTANCES,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                0,
+                &attributes,
+            )
+        };
+        owned(handle, "authority named pipe creation")
+    }
+
+    pub fn bind(endpoint: &AuthorityAnchorEndpoint) -> Result<Listener> {
+        bind_address(&endpoint.address)
+    }
+
+    pub(super) fn bind_address(address: &str) -> Result<Listener> {
+        validate_address(Path::new(""), address)?;
+        // FILE_FLAG_FIRST_PIPE_INSTANCE: refuse a name another process (or a
+        // stale broker) already created, so a squatter can never front us.
+        let first = create_instance(address, true).map_err(|_| {
+            LocusError::AuthorityAnchorUnavailable(
+                "authority pipe name already exists or cannot be created".into(),
+            )
+        })?;
+        Ok(Listener {
+            address: address.to_string(),
+            pending: Mutex::new(Some(first)),
+        })
+    }
+
+    pub fn accept(listener: &Listener) -> Result<Option<Connection>> {
+        let mut pending = listener.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let instance = match pending.take() {
+            Some(instance) => instance,
+            None => create_instance(&listener.address, false)?,
+        };
+        // SAFETY: instance is a live nonblocking pipe server instance.
+        let ok = unsafe { ConnectNamedPipe(raw(&instance), std::ptr::null_mut()) };
+        let error = unsafe { GetLastError() };
+        if ok != 0 || error == ERROR_PIPE_LISTENING {
+            *pending = Some(instance);
+            return Ok(None);
+        }
+        if error == ERROR_NO_DATA {
+            // A client connected and already went away; recycle the instance.
+            // SAFETY: instance is a live pipe server instance.
+            unsafe { DisconnectNamedPipe(raw(&instance)) };
+            *pending = Some(instance);
+            return Ok(None);
+        }
+        if error != ERROR_PIPE_CONNECTED {
+            return unavailable(format!("authority pipe accept failed: {}", os_error(error)));
+        }
+        // Every connection uses bounded blocking I/O; reads poll a deadline.
+        let mode = PIPE_READMODE_BYTE | PIPE_WAIT;
+        // SAFETY: mode is a valid pointer; other parameters are optional.
+        if unsafe {
+            SetNamedPipeHandleState(raw(&instance), &mode, std::ptr::null(), std::ptr::null())
+        } == 0
+        {
+            return unavailable("authority pipe mode could not be set");
+        }
+        *pending = Some(create_instance(&listener.address, false)?);
+        Ok(Some(Connection {
+            handle: instance,
+            role: Role::Server,
+        }))
+    }
+
+    pub fn accept_for(listener: &Listener, timeout: Duration) -> Result<Option<Connection>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(connection) = accept(listener)? {
+                return Ok(Some(connection));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    pub fn connect(endpoint: &AuthorityAnchorEndpoint, timeout: Duration) -> Result<Connection> {
+        connect_address(&endpoint.address, timeout)
+    }
+
+    pub(super) fn connect_address(address: &str, timeout: Duration) -> Result<Connection> {
+        validate_address(Path::new(""), address)?;
+        let name = wide(address);
+        let deadline = Instant::now() + timeout;
+        loop {
+            // SECURITY_IDENTIFICATION: the broker may identify, never
+            // impersonate, the connecting client.
+            // SAFETY: name is NUL-terminated; other pointers are null/optional.
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    std::ptr::null_mut(),
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
+                return Ok(Connection {
+                    handle: owned(handle, "authority pipe connect")?,
+                    role: Role::Client,
+                });
+            }
+            let error = unsafe { GetLastError() };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if error != ERROR_PIPE_BUSY || remaining.is_zero() {
+                return unavailable(format!(
+                    "local authority pipe unavailable: {}",
+                    os_error(error)
+                ));
+            }
+            let wait = remaining.as_millis().clamp(1, u32::MAX as u128) as u32;
+            // SAFETY: name is NUL-terminated.
+            unsafe { WaitNamedPipeW(name.as_ptr(), wait) };
+        }
+    }
+
     pub fn set_deadlines(_connection: &Connection, _timeout: Duration) -> Result<()> {
+        // Reads enforce their own deadline by polling; writes are bounded by
+        // the pipe buffer (> MAX_MESSAGE_BYTES), so they never wait on the peer.
         Ok(())
     }
-    pub fn read_message(
-        _connection: &mut Connection,
-        _limit: usize,
-        _timeout: Duration,
-    ) -> Result<Vec<u8>> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "Windows authority unavailable".into(),
-        ))
+
+    fn available(connection: &Connection) -> Result<u32> {
+        let mut available = 0_u32;
+        // SAFETY: only the total-available out pointer is supplied.
+        let ok = unsafe {
+            PeekNamedPipe(
+                raw(&connection.handle),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let error = unsafe { GetLastError() };
+            if error == ERROR_BROKEN_PIPE {
+                return unavailable("authority message was empty, incomplete, or oversized");
+            }
+            return unavailable(format!("authority pipe read failed: {}", os_error(error)));
+        }
+        Ok(available)
     }
+
+    /// Same contract as the Unix transport: one newline-terminated message
+    /// whose bytes (including the newline) fit in limit, bounded by timeout.
+    pub fn read_message(
+        connection: &mut Connection,
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + timeout;
+        let mut message = Vec::new();
+        loop {
+            let ready = available(connection)?;
+            if ready == 0 {
+                if Instant::now() >= deadline {
+                    return unavailable("authority message read timed out");
+                }
+                thread::sleep(POLL_INTERVAL);
+                continue;
+            }
+            let want = (ready as usize).min(limit + 1 - message.len());
+            let mut chunk = vec![0_u8; want];
+            let mut read = 0_u32;
+            // SAFETY: chunk is writable for want bytes; data is available, so
+            // this blocking read returns without waiting.
+            let ok = unsafe {
+                ReadFile(
+                    raw(&connection.handle),
+                    chunk.as_mut_ptr(),
+                    want as u32,
+                    &mut read,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || read == 0 {
+                return unavailable("authority message was empty, incomplete, or oversized");
+            }
+            chunk.truncate(read as usize);
+            if let Some(end) = chunk.iter().position(|byte| *byte == b'\n') {
+                message.extend_from_slice(&chunk[..end]);
+                if message.len() + 1 > limit {
+                    return unavailable("authority message was empty, incomplete, or oversized");
+                }
+                return Ok(message);
+            }
+            message.extend_from_slice(&chunk);
+            if message.len() >= limit {
+                return unavailable("authority message was empty, incomplete, or oversized");
+            }
+        }
+    }
+
     pub fn write_message(
-        _connection: &mut Connection,
-        _value: &[u8],
+        connection: &mut Connection,
+        value: &[u8],
         _timeout: Duration,
     ) -> Result<()> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "Windows authority unavailable".into(),
-        ))
+        let mut framed = Vec::with_capacity(value.len() + 1);
+        framed.extend_from_slice(value);
+        framed.push(b'\n');
+        let mut offset = 0;
+        while offset < framed.len() {
+            let mut written = 0_u32;
+            // SAFETY: framed[offset..] is readable for the given length.
+            let ok = unsafe {
+                WriteFile(
+                    raw(&connection.handle),
+                    framed[offset..].as_ptr(),
+                    (framed.len() - offset) as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || written == 0 {
+                return unavailable(format!(
+                    "authority pipe write failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            offset += written as usize;
+        }
+        Ok(())
     }
+
+    fn peer_pid(connection: &Connection) -> Result<u32> {
+        let mut pid = 0_u32;
+        let handle = raw(&connection.handle);
+        // SAFETY: pid is a valid out pointer; handle is a live pipe end.
+        let ok = unsafe {
+            match connection.role {
+                Role::Server => GetNamedPipeClientProcessId(handle, &mut pid),
+                Role::Client => GetNamedPipeServerProcessId(handle, &mut pid),
+            }
+        };
+        if ok == 0 || pid == 0 {
+            return unavailable("Windows pipe peer PID is unavailable");
+        }
+        Ok(pid)
+    }
+
+    /// Peer PID from the pipe, then the peer process's own token SID and
+    /// image path. The PID is re-read after the process is opened so a
+    /// reused PID cannot substitute a different process.
     #[cfg(not(test))]
-    pub fn peer_identity(_connection: &Connection) -> Result<PeerIdentity> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "Windows peer identity unavailable".into(),
-        ))
+    pub fn peer_identity(connection: &Connection) -> Result<PeerIdentity> {
+        let pid = peer_pid(connection)?;
+        let process = open_process(pid)?;
+        let uid = process_sid(&process)?;
+        let executable = process_image(&process)?;
+        if peer_pid(connection)? != pid {
+            return unavailable("Windows pipe peer changed during authentication");
+        }
+        Ok(PeerIdentity {
+            pid,
+            uid,
+            executable,
+        })
     }
+
+    fn open_process(pid: u32) -> Result<OwnedHandle> {
+        // SAFETY: OpenProcess has no pointer preconditions.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        owned(handle, "authority peer process query")
+    }
+
+    fn token_sid(process: HANDLE) -> Result<String> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: token is a valid out pointer.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return unavailable("process token is unavailable");
+        }
+        let token = owned(token, "process token")?;
+        let mut needed = 0_u32;
+        // SAFETY: size query with a null buffer.
+        unsafe {
+            GetTokenInformation(raw(&token), TokenUser, std::ptr::null_mut(), 0, &mut needed)
+        };
+        if needed == 0 || needed > 64 * 1024 {
+            return unavailable("process token user is unavailable");
+        }
+        // u64 storage keeps TOKEN_USER suitably aligned.
+        let mut buffer = vec![0_u64; (needed as usize).div_ceil(8)];
+        // SAFETY: buffer is writable for at least needed bytes.
+        if unsafe {
+            GetTokenInformation(
+                raw(&token),
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            )
+        } == 0
+        {
+            return unavailable("process token user is unavailable");
+        }
+        // SAFETY: GetTokenInformation(TokenUser) filled a TOKEN_USER.
+        let sid = unsafe { (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: sid points into buffer; text is a valid out pointer.
+        if sid.is_null() || unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null()
+        {
+            return unavailable("process user SID is unavailable");
+        }
+        // SAFETY: text is a NUL-terminated LocalAlloc'd UTF-16 string.
+        let value = unsafe {
+            let mut length = 0;
+            while *text.add(length) != 0 {
+                length += 1;
+            }
+            let value = String::from_utf16(std::slice::from_raw_parts(text, length));
+            LocalFree(text as _);
+            value
+        };
+        value.map_err(|_| {
+            LocusError::AuthorityAnchorUnavailable("process user SID is not valid UTF-16".into())
+        })
+    }
+
+    fn process_sid(process: &OwnedHandle) -> Result<String> {
+        token_sid(raw(process))
+    }
+
+    fn process_image(process: &OwnedHandle) -> Result<PathBuf> {
+        let mut buffer = vec![0_u16; 32 * 1024];
+        let mut length = buffer.len() as u32;
+        // SAFETY: buffer is writable for length UTF-16 units.
+        if unsafe {
+            QueryFullProcessImageNameW(
+                raw(process),
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        } == 0
+            || length == 0
+        {
+            return unavailable("peer executable lineage is unavailable");
+        }
+        buffer.truncate(length as usize);
+        String::from_utf16(&buffer).map(PathBuf::from).map_err(|_| {
+            LocusError::AuthorityAnchorUnavailable(
+                "peer executable path is not valid UTF-16".into(),
+            )
+        })
+    }
+
+    fn process_start(process: &OwnedHandle) -> Result<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: all four FILETIME out pointers are valid.
+        if unsafe {
+            GetProcessTimes(
+                raw(process),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        } == 0
+        {
+            return unavailable("supervisor start time is unavailable");
+        }
+        let start = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        if start == 0 {
+            return unavailable("supervisor start time is unavailable");
+        }
+        Ok(start)
+    }
+
     pub fn current_user_identity() -> Result<String> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "Windows SID identity unavailable".into(),
-        ))
+        // SAFETY: the current-process pseudo handle needs no cleanup.
+        token_sid(unsafe { GetCurrentProcess() })
     }
+
+    fn parent_pid_of(target: u32) -> Result<u32> {
+        // SAFETY: snapshot flags are valid; the handle is owned below.
+        let snapshot = owned(
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) },
+            "process snapshot",
+        )?;
+        // SAFETY: PROCESSENTRY32W is plain data; all-zero is valid.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        // SAFETY: entry is a properly sized PROCESSENTRY32W.
+        let mut ok = unsafe { Process32FirstW(raw(&snapshot), &mut entry) };
+        while ok != 0 {
+            if entry.th32ProcessID == target {
+                return match entry.th32ParentProcessID {
+                    0 => unavailable("authority supervisor PID is unavailable"),
+                    pid => Ok(pid),
+                };
+            }
+            // SAFETY: as above.
+            ok = unsafe { Process32NextW(raw(&snapshot), &mut entry) };
+        }
+        unavailable("authority supervisor PID is unavailable")
+    }
+
+    fn is_cygwin_msys_runtime_executable(executable: &Path) -> bool {
+        executable.parent().is_some_and(|dir| {
+            dir.join("msys-2.0.dll").is_file() || dir.join("cygwin1.dll").is_file()
+        })
+    }
+
+    /// MSYS2 / Cygwin shells (e.g. Git Bash) cannot replace a forked child in
+    /// place when exec-ing a native Windows binary: the forked shell stays
+    /// alive solely as a wait stub and exits as soon as `locus.exe` returns.
+    /// Step up one hop to the calling shell when the parent is a Cygwin/MSYS2
+    /// binary whose own parent is the same executable, same user SID, and
+    /// started no later than the stub.
+    fn cygwin_msys_caller_shell(
+        stub: &SupervisorIdentity,
+        stub_start: u64,
+    ) -> Option<SupervisorIdentity> {
+        if !is_cygwin_msys_runtime_executable(Path::new(&stub.executable)) {
+            return None;
+        }
+        let gp_pid = parent_pid_of(stub.pid).ok()?;
+        if gp_pid == stub.pid {
+            return None;
+        }
+        let gp = process_identity(gp_pid).ok()?;
+        let gp_start = gp.start_token.parse::<u64>().ok()?;
+        if gp.executable == stub.executable && gp.uid == stub.uid && gp_start <= stub_start {
+            Some(gp)
+        } else {
+            None
+        }
+    }
+
     pub fn capture_supervisor_identity() -> Result<SupervisorIdentity> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "Windows supervisor identity unavailable".into(),
-        ))
+        // SAFETY: GetCurrentProcessId has no preconditions.
+        let me = unsafe { GetCurrentProcessId() };
+        let pid = parent_pid_of(me)?;
+        let identity = process_identity(pid)?;
+        // Windows does not reparent: a recorded parent PID can be reused by
+        // an unrelated later process. A genuine parent started before us.
+        let own = open_process(me)?;
+        let own_start = process_start(&own)?;
+        let parent_start: u64 = identity.start_token.parse().map_err(|_| {
+            LocusError::AuthorityAnchorUnavailable("supervisor start time is invalid".into())
+        })?;
+        if parent_start > own_start {
+            return unavailable("authority supervisor PID was reused by a newer process");
+        }
+        if let Some(caller) = cygwin_msys_caller_shell(&identity, parent_start) {
+            return Ok(caller);
+        }
+        Ok(identity)
     }
-    pub fn supervisor_matches_identity(_expected: &SupervisorIdentity) -> Result<bool> {
-        Err(LocusError::AuthorityAnchorUnavailable(
-            "Windows supervisor identity unavailable".into(),
-        ))
+
+    pub fn supervisor_matches_identity(expected: &SupervisorIdentity) -> Result<bool> {
+        Ok(process_identity(expected.pid)? == *expected)
     }
-    pub fn supervisor_loss_reason(_expected: &SupervisorIdentity) -> Option<String> {
-        Some("Windows supervisor identity unavailable".into())
+
+    /// None while the supervising process is exactly the one captured at
+    /// broker start; otherwise why the authority ended. Any probe failure is
+    /// a loss (fail closed).
+    pub fn supervisor_loss_reason(expected: &SupervisorIdentity) -> Option<String> {
+        let pid = expected.pid;
+        let exited = || {
+            format!(
+                "supervising process (pid {pid}, {}) exited",
+                expected.executable
+            )
+        };
+        let Ok(process) = open_process(pid) else {
+            return Some(exited());
+        };
+        match process_start(&process) {
+            Ok(start) if start.to_string() == expected.start_token => {}
+            _ => return Some(exited()),
+        }
+        let Ok(executable) = process_image(&process).and_then(|path| Ok(fs::canonicalize(path)?))
+        else {
+            return Some(exited());
+        };
+        let executable = executable.display().to_string();
+        if executable != expected.executable {
+            return Some(format!(
+                "supervising process (pid {pid}) now runs {executable} instead of {}",
+                expected.executable
+            ));
+        }
+        let unchanged = fs::metadata(&executable).ok().is_some_and(|metadata| {
+            metadata.len() == expected.executable_identity.length
+                && metadata_modified_token(&metadata).ok().as_deref()
+                    == Some(expected.executable_identity.modified_token.as_str())
+        });
+        if !unchanged {
+            return Some(format!(
+                "supervising executable {executable} changed on disk since the pin"
+            ));
+        }
+        if process_sid(&process).ok().as_deref() != Some(expected.uid.as_str())
+            || current_user_identity().ok().as_deref() != Some(expected.uid.as_str())
+        {
+            return Some("supervising process user identity changed".into());
+        }
+        None
     }
+
+    /// The supervisor must run as the current user: its token SID is
+    /// compared, not assumed (fail closed on mismatch).
+    fn process_identity(pid: u32) -> Result<SupervisorIdentity> {
+        let process = open_process(pid)?;
+        let uid = process_sid(&process)?;
+        if uid != current_user_identity()? {
+            return unavailable("authority supervisor runs as a different user");
+        }
+        let start_token = process_start(&process)?.to_string();
+        let executable = fs::canonicalize(process_image(&process)?)?;
+        Ok(SupervisorIdentity {
+            pid,
+            uid,
+            start_token,
+            executable: executable.display().to_string(),
+            executable_identity: executable_identity(&executable)?,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn process_identity_for_test(pid: u32) -> Result<SupervisorIdentity> {
+        process_identity(pid)
+    }
+
+    #[cfg(test)]
+    pub(super) fn peer_pid_for_test(connection: &Connection) -> Result<u32> {
+        peer_pid(connection)
+    }
+
+    /// Named pipes vanish with their last handle; nothing persists to remove.
     pub fn retire(_endpoint: &AuthorityAnchorEndpoint) {}
 }
 

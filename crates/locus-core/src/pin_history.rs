@@ -32,10 +32,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 
 use crate::autopin::{git_remote_urls, normalize_remote_url};
 use crate::config::load_config;
@@ -123,9 +121,7 @@ fn read_key(p: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 pub fn keyed_hash(key: &[u8], s: &str) -> String {
-    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("hmac accepts any key length");
-    m.update(s.as_bytes());
-    hex::encode(m.finalize().into_bytes())
+    crate::seal::hmac_sha256_hex(key, s)
 }
 
 pub fn path(home: &Path) -> PathBuf {
@@ -168,7 +164,7 @@ pub fn entry_for(
         None => (None, Vec::new()),
     };
     HistoryEntry {
-        ts: chrono::Utc::now().to_rfc3339(),
+        ts: crate::time::now_rfc3339(),
         event: event.to_string(),
         alias: alias.map(str::to_string),
         expected: expected.map(str::to_string),
@@ -267,12 +263,14 @@ fn append_locked(p: &Path, entry: &HistoryEntry, max_entries: usize) -> std::io:
 }
 
 /// Atomic log replacement under the writer lock (see [`crate::fs_atomic`]).
+/// Not fsynced: the log only feeds `autopin suggest`, `parse` skips damaged
+/// lines, and a crash costs at most the newest entries.
 fn rewrite_locked(p: &Path, lines: &[String]) -> std::io::Result<()> {
     let mut buf = lines.join("\n");
     if !lines.is_empty() {
         buf.push('\n');
     }
-    crate::fs_atomic::write_private(p, buf.as_bytes())
+    crate::fs_atomic::write_private_unsynced(p, buf.as_bytes())
 }
 
 /// Remove every entry naming `alias` (as the pinned or the expected alias).

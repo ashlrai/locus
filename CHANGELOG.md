@@ -3,7 +3,7 @@
 <!-- fresh:begin release -->
 Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
-read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
+Highlights: read-only `locus fleet-outcomes`, a GitHub-hosted Windows x64 archive, per-OS install commands, Unicode-aware policy globs and clearer pin recovery guidance.
 <!-- fresh:end -->
 
 All notable changes to this project will be documented in this file.
@@ -15,6 +15,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Back-to-back provider tool calls through `locus mcp --supervised` are about
+  4 to 7 times faster on macOS (about 3.5 ms to 0.5 ms per call). Each call's
+  audit line was already synced to disk on a background thread, but the next
+  call's append had to wait for that sync to finish. The background thread now
+  paces its syncs and one sync covers every line appended before it starts.
+  Each line is still written before the call returns; during a burst its sync
+  to disk follows within about 30 ms instead of about 8 ms. A single call
+  after an idle period is synced at once, as before.
+- A pin forced past a workspace `allowed_bindings` list (`--force`) is now
+  marked in the audit log: its `session.pin` event carries
+  `workspace_override: true`. The docs already called the override audited,
+  but the event was indistinguishable from an ordinary pin.
+
+### Fixed
+
+- `locus onboard --yes` checks every saved draft in full before it writes
+  the first binding. A draft with an empty `tenant` passed the check and was
+  refused only when saved, after the drafts ahead of it had been written.
+- `locus onboard` skips detected names that contain control characters or
+  are longer than 64 bytes. AWS profile names and the server names in a
+  repository's `.mcp.json` were printed to the terminal as found, escape
+  sequences included.
+- `locus verify session` prints the doctor verdict as `SAFE`, `WARN` or
+  `UNSAFE` in its human report, matching `locus doctor`, `locus watch` and
+  the docs. It printed `Safe`, `Warn` or `Unsafe`.
+- Docs matched to the current binary: the `locus_safe_next` result for a
+  directly launched `locus-mcp` (docs/mcp.md), the allowlist refusals in the
+  onboarding daily rhythm, which pin states `doctor` reports as UNSAFE
+  (docs/agency-starter.md), what `approve list` and `approve status` print,
+  the `renew` plan action, the `doctor --fix` text output without a home,
+  which npm wrapper links at postinstall (AGENTS.md) and which CI jobs run
+  tests (CONTRIBUTING.md).
+
+### Removed
+
+- Four repository files that nothing linked to or displayed:
+  `DESIGN-onboarding-wizard.md` and `DESIGN-adapter-marketplace.md` (the
+  pre-0.5.1 proposals; `docs/onboarding.md` and `docs/adapters.md` describe
+  what shipped), and `docs/assets/locus-demo.gif` with the `demo.tape` that
+  rendered it (the README shows the SVG figures instead). No binary, package
+  or published page changes.
+
+## [0.8.0] - 2026-12-17
+
+Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.
+
+### Changed
+
+- OS CI streams Cargo stdout and stderr as commands run, retains a bounded
+  failure log, and resolves on Cargo exit even when a Windows descendant
+  keeps a pipe open ([#1346](https://github.com/ashlrai/locus/pull/1346)).
+- Git checkouts use LF line endings so the shell and documentation checks
+  behave consistently on Windows ([#1348](https://github.com/ashlrai/locus/pull/1348)).
+- `locus-mcp` serves each request about a third faster. Every request used
+  to re-open the store — re-canonicalizing `LOCUS_HOME`, re-checking its
+  permissions, probing nine subdirectories and re-reading `daemon.key` —
+  often more than once per request. The store and its seal key are now
+  resolved once per process; pins, sessions, grants and the authority
+  broker check still hit disk (or the broker) on every request. `locus
+  whoami`/`status`/`exec` also read `daemon.key` once instead of three
+  times. `--dry-run` keeps its strict per-call seal-key check.
+- `locus --ashlr-handshake` now lists every fixed path a command can write in
+  `edits`. It left out the project `.cursor/mcp.json`, `.gemini/settings.json`
+  and `.locus/AGENT.md` that `locus agent setup --apply` writes, and the
+  `~/.claude.json` that `locus pin --rewrite-configs` can rewrite. A unit test
+  now holds the list to the paths those commands use.
+- `locus onboard --detect-only` prints `no ambient identity detected` and what
+  it checked when it finds nothing. It used to print nothing and exit 0.
+  `--json` output is unchanged.
+- README "Get started" and "For agents" match the output: step 4 also prints an
+  `exec as personal` line, and a failing `--json` command prints its
+  `locus.error.v1` object on stderr and, unless it already printed a report,
+  on stdout.
+- `locus doctor` does less work per run and no longer writes to
+  `$LOCUS_HOME/approvals`. It ran the drift check twice (two broker round
+  trips), created and removed a `.locus_write_probe` file to test the
+  approvals directory, and re-read every binding file for the `phm:` scan it
+  had just parsed. It now checks drift once, asks the kernel whether the
+  directory is writable (Unix), and reads each binding once for that scan.
+  Findings and exit codes are unchanged. The `locus serve` doctor endpoint
+  drops the same duplicate drift check.
 - `config.toml` no longer models the `[daemon]`, `[credential]` and `[audit]`
   tables. Nothing ever read them. Old files still load, and a rewrite such as
   `locus notify on` drops them.
@@ -28,6 +109,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delegated sessions explain the cause and show the re-pin. `capability persist`
   names the file and gives the hook and `unpersist` commands. I/O, TOML and
   JSON errors no longer print their cause twice (`io: X: X`).
+- Fifteen more errors say what happened, why, and the command that fixes it.
+  A seal key (`daemon.key`) that is missing, unreadable, a symlink, not a
+  regular file, owned by someone else or readable by group or others names the
+  file and the fix, such as `chmod 600 <path>`. A corrupt one names the file
+  and the recovery (`mv`, `locus init`, `locus enter <alias>`) instead of
+  `Invalid character 'Q' at position 0`, which quoted a character of the key.
+  A truncated or edited graph file is reported as damaged instead of
+  `graph base64 decode: …` or `graph ciphertext too short`; an empty or
+  unavailable graph passphrase names `LOCUS_GRAPH_PASSPHRASE`; a binding that
+  cannot be exported names its file. A saved onboard plan with a blank alias,
+  provider or account names the field and `locus onboard --reset`. Failures
+  reading, creating or removing the persisted control capability, and writing
+  a `.locus.toml` into an unwritable directory, give the `ls -ld` check. An
+  approval record already marked approved explains that it is not a usable
+  grant and points to `locus approve status <id>`. `--dry-run` no longer
+  reports a refused seal key as an uninitialized home with `locus init` as the
+  fix; it prints the key's own error.
+- Sixteen more errors name the file, the cause and the fix. A corrupt,
+  cut-off or unreadable pin file, approval record or engagement record names its
+  path, says whether it is cut off or not valid JSON (line and column only,
+  never its content) and gives the recovery, instead of `json: key must be a
+  string`. A malformed binding names the TOML line, or says the TOML is valid but
+  not a binding; an unreadable one gives the `chmod`. A bad `adapter trust add`
+  key says what a good key looks like. A stale `LOCUS_SESSION_ID` says to
+  `unset` it instead of only "no active pin". The `locus workspace` warning for
+  a missing binding gives a `binding add` command that works (`--tenant`,
+  `env:VAR`), and an unknown `mcp revoke` id points to `locus mcp list`.
 - `locus --help` now lists the `agent-contract` topic that other help text
   already points to, and `locus topic agent` names `integrations/phantom/`
   instead of the legacy `integrations/ashlr-hub/` copy. Every command and flag
@@ -76,9 +184,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scripts/install.sh` a proposal, and the 18 installer design-note pages are
   replaced by one page, `docs/installer.md`, checked against the script by
   `scripts/tests/test_installer_doc.py`.
+- Docs: the contributor link check now covers every tracked markdown file
+  (`git ls-files '*.md'` instead of `README.md docs/*.md`), and the same
+  offline pass runs in CI Gate's wrappers job. It caught two template URLs
+  that are not real links — `CHANGELOG.md`'s `127.0.0.1:<port>` token example
+  and `DESIGN.md`'s `{locus_port}` proxy-path sketch — both now written as
+  address templates.
+- Examples: the agency-starter `personal.toml` no longer says "use phm: or
+  env: refs". `phm:` refs fail closed, so it now says to use `env:` refs, like
+  the other samples. `client-a`, `client-a-ro` and `client-b` gain the same
+  header, because each file is copied on its own. A new test,
+  `crates/locus-core/tests/example_bindings.rs`, checks that every example
+  binding parses and validates, and that each one carrying a `phm:` ref says
+  so in its header.
+- `locus fleet-denials` and `locus fleet-outcomes` scan audit operation names
+  without deserializing full event details for every record. The outcomes feed
+  still reads the details needed for exec and run results
+  ([#1279](https://github.com/ashlrai/locus/pull/1279)).
+- MCP control tools reuse the session and bindings already verified during a
+  request. Broker endpoint shape checks are cached for an identical endpoint
+  record, with supervisor liveness and peer authentication checked on each
+  connection ([#1306](https://github.com/ashlrai/locus/pull/1306),
+  [#1333](https://github.com/ashlrai/locus/pull/1333)).
+- MCP audit events are appended under the audit lock before the response, with
+  disk synchronization deferred to a background thread. A crash before that
+  synchronization can lose recently appended records. Short-lived CLI audit
+  writes still synchronize inline. Advisory pin history is replaced atomically
+  without waiting for a disk flush
+  ([#1306](https://github.com/ashlrai/locus/pull/1306),
+  [#1338](https://github.com/ashlrai/locus/pull/1338)).
+- Upstream worker and credential failures now include recovery guidance for
+  missing supervised executor authority, unsupported credential references,
+  signed community worker mismatches and failed MCP initialization
+  ([#1300](https://github.com/ashlrai/locus/pull/1300)).
+
+### Fixed
+
+- Binding-target inspection refuses a path traversing a regular file on all
+  platforms, including Windows where the OS may otherwise report it as missing
+  ([#1345](https://github.com/ashlrai/locus/pull/1345)).
+- `locus approve wait` refuses oversized `--timeout` values consistently
+  across platforms, including durations beyond a signed 64-bit nanosecond
+  clock. Windows documentation and recovery tests use Git Bash, isolated
+  home directories, native path handling and lock-aware reads
+  ([#1349](https://github.com/ashlrai/locus/pull/1349)).
+- Windows: verify credential-migration binding lock handles are regular files
+  with a single link and no reparse point, prevent the authority broker from
+  retaining its parent's stdio pipes, fix `locus --help` stack overflow, and
+  honor `USERPROFILE` and `HOME` overrides in home-path resolution
+  ([#1344](https://github.com/ashlrai/locus/pull/1344),
+  [#1345](https://github.com/ashlrai/locus/pull/1345),
+  [#1347](https://github.com/ashlrai/locus/pull/1347),
+  [#1348](https://github.com/ashlrai/locus/pull/1348)).
+- `curl -fsSL …/scripts/install.sh | bash`, the README's macOS and Linux
+  install line, did nothing and exited 0: bash leaves `BASH_SOURCE` empty for a
+  script read from stdin, so the run-unless-sourced guard never called `main`.
+  The guard now falls back to `$0`, `scripts/test-install.sh` covers the piped
+  and sourced forms, and CI runs that offline suite.
 
 ### Added
 
+- Native Windows authority anchors use a local named pipe restricted to the
+  current user's security identifier (SID), reject remote clients, and
+  authenticate peers by process and token identity. Failed identity or
+  supervisor checks deny authority, preserving sealed, supervised pins on
+  Windows ([#1343](https://github.com/ashlrai/locus/pull/1343)).
 - `scripts/check-readme-links.mjs` fails on a dangling `#anchor` written after a
   Markdown link destination, outside the link
   ([#1206](https://github.com/ashlrai/locus/pull/1206)).
@@ -89,12 +259,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#1201](https://github.com/ashlrai/locus/pull/1201)). A support-links test
   covers the SUPPORT.md wording
   ([#1200](https://github.com/ashlrai/locus/pull/1200)).
+- Tests: three new `locus-core` contract suites. `config_contract.rs` holds the
+  `config.toml` behavior (zero budget caps mean unset, a corrupt file degrades
+  to defaults, autopin misconfiguration is reported with a note, env booleans
+  parse the documented tokens). `http_sessions_contract.rs` holds
+  `locus mcp list|revoke` to the session directories the MCP server writes, and
+  `recovery_contract.rs` holds the pin-recovery hint lines per `$SHELL`
+  ([#1327](https://github.com/ashlrai/locus/pull/1327)).
 
 ### Removed
 
 - Stray generated files at the repo root (`results.json`, `RESULT.md`,
   `eco-prune-20261124.md`). `/results.json`, the output of
   `eval/env-reachability/redteam.py`, is now git-ignored.
+- The `integrations/ashlr-hub/` compatibility copy, kept since the 0.5.1
+  ashlr-hub to Phantom rename. Its five files differed from
+  `integrations/phantom/` only in the hub's name and their own paths, and no
+  doc linked to them. Copy the drop-in from `integrations/phantom/` instead.
+- Unused Rust library exports and helpers were removed or made internal across
+  the registry, approvals, doctor, session, reporting and worker modules.
+  Consumers that import these low-level `locus-core` APIs should review their
+  imports before upgrading
+  ([#1317](https://github.com/ashlrai/locus/pull/1317),
+  [#1309](https://github.com/ashlrai/locus/pull/1309),
+  [#1325](https://github.com/ashlrai/locus/pull/1325)).
 
 ## [0.7.2] - 2026-12-14
 
@@ -951,7 +1139,7 @@ Highlights: `locus renew` and expired-pin recovery (#193), the global `--dry-run
 
 - **Audit webhook errors no longer carry the webhook URL.** A failed `locus events export --sink webhook` post (URL from `--url` or `LOCUS_AUDIT_WEBHOOK_URL`) (a non-2xx status or a connection error) put ureq's error text in the message, and that text starts with the full URL: user name, password, path token and query token included. The error now names only `scheme://host` and the status or transport kind. A new test posts to a 401, a 500 and a closed port with canary tokens in the path, query and password and fails on any 8-character run of them.
 
-- **`locus dashboard` / `locus serve --open` no longer put `LOCUS_DASHBOARD_TOKEN` in the opened URL.** The browser opener (`open`, `xdg-open`, `gio`, `cmd /C start`) received http://127.0.0.1:<port>/?token=<token> as an argument, visible to other local users in `ps`, and the browser kept it in history. The plain URL is opened; with a token set the page's token gate asks for it once. `?token=` is still accepted by the API.
+- **`locus dashboard` / `locus serve --open` no longer put `LOCUS_DASHBOARD_TOKEN` in the opened URL.** The browser opener (`open`, `xdg-open`, `gio`, `cmd /C start`) received `127.0.0.1:<port>/?token=<token>` as an argument, visible to other local users in `ps`, and the browser kept it in history. The plain URL is opened; with a token set the page's token gate asks for it once. `?token=` is still accepted by the API.
 
 ### Added
 
@@ -1551,7 +1739,7 @@ now also anchored per MCP session (`pin_changed`).
   legacy bindings.
 - **Hub drop-in watch/verify session heartbeat** — port pure + shell helpers from hub
   [PR #273](https://github.com/ashlrai/ashlr-hub/pull/273) into
-  [`integrations/ashlr-hub/locus.ts`](./integrations/ashlr-hub/locus.ts):
+  [`integrations/ashlr-hub/locus.ts`](./integrations/phantom/locus.ts):
   `parseWatchHeartbeat`, `parseSessionVerificationPack`, `locusVerifySession`,
   `locusWatchOnce`, `locusSoftWatchHeartbeat` (soft annotation under `LOCUS_ENFORCE=warn`
   only — never a hard blocker alone). Firm onboard soft-offer remains hub CLI-only (#274).
@@ -1638,14 +1826,14 @@ now also anchored per MCP session (`pin_changed`).
   (doctor/readiness only: enrolled&gt;0 + locus available + `locus.firm` false →
   non-blocking `locus-firm` warn; **never hard-blocks mutate**; monorepo firm
   default stays off). Hub-only `checkLocusFirm` contract sketch; do **not** port
-  into [`integrations/ashlr-hub/locus.ts`](./integrations/ashlr-hub/locus.ts).
+  into [`integrations/ashlr-hub/locus.ts`](./integrations/phantom/locus.ts).
   GOALS M4 marks #277 landed; always-on firm default remains open. GOALS M5 notes
   cross-process HTTP session resume landed ([#31](https://github.com/ashlrai/locus/pull/31));
   still open only multi-tenant remote multiplexor. Docs:
   [GOALS.md](./GOALS.md), [docs/hub-integration.md](./docs/hub-integration.md),
-  [integrations/ashlr-hub/doctor-check.md](./integrations/ashlr-hub/doctor-check.md),
-  [integrations/ashlr-hub/README.md](./integrations/ashlr-hub/README.md),
-  [integrations/ashlr-hub/fleet-preflight.md](./integrations/ashlr-hub/fleet-preflight.md).
+  [integrations/ashlr-hub/doctor-check.md](./integrations/phantom/doctor-check.md),
+  [integrations/ashlr-hub/README.md](./integrations/phantom/README.md),
+  [integrations/ashlr-hub/fleet-preflight.md](./integrations/phantom/fleet-preflight.md).
 
 ### Fixed
 
@@ -1787,7 +1975,7 @@ upstream recipes, and faster doctor probes. **Wrong account, still impossible.**
 
 - **`locus goal status [--json]`** — northstar progress from [`GOALS.md`](./GOALS.md) or embedded milestones
 - **[GOALS.md](./GOALS.md)** — vision, goal tree, milestone checklist, success metrics
-- Hub drop-in [`integrations/ashlr-hub/`](./integrations/ashlr-hub/) — `locus.ts` (attested parent-broker gate, env-free `withLocusSession`, `registerLocusInMcpConfig`, pure parse helpers), gateway snippet, doctor-check, [`fleet-preflight.md`](./integrations/ashlr-hub/fleet-preflight.md)
+- Hub drop-in [`integrations/ashlr-hub/`](./integrations/phantom/) — `locus.ts` (attested parent-broker gate, env-free `withLocusSession`, `registerLocusInMcpConfig`, pure parse helpers), gateway snippet, doctor-check, [`fleet-preflight.md`](./integrations/phantom/fleet-preflight.md)
 - Schemas: [`schema/agent-report.schema.json`](./schema/agent-report.schema.json), [`schema/doctor.schema.json`](./schema/doctor.schema.json), [`schema/hub-gate.schema.json`](./schema/hub-gate.schema.json)
 - [`scripts/hub-smoke.sh`](./scripts/hub-smoke.sh) + [`scripts/hub-integration-test.sh`](./scripts/hub-integration-test.sh) composition smoke
 
@@ -1980,7 +2168,9 @@ Synthetic identity/scope tools with hard freeze on account selectors:
 - Team binding graph / multi-namespace sessions — later (see [PLAN.md](./PLAN.md)); experimental `--ns` is local-only
 - Homebrew source `sha256` must be refreshed after each tag (see [docs/RELEASE.md](./docs/RELEASE.md))
 
-[Unreleased]: https://github.com/ashlrai/locus/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/ashlrai/locus/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/ashlrai/locus/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/ashlrai/locus/compare/v0.7.0...v0.7.2
 [0.7.0]: https://github.com/ashlrai/locus/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/ashlrai/locus/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/ashlrai/locus/compare/v0.6.0...v0.6.1

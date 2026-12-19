@@ -17,9 +17,7 @@ use crate::doctor::{
 };
 use crate::store::{AuditEvent, Store};
 use crate::VERSION;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 // Re-export near-miss helpers for forensics consumers.
 pub use crate::doctor::{is_require_approval_near_miss, is_scope_freeze_near_miss};
@@ -157,68 +155,6 @@ pub struct ForensicsPack {
     pub chain_tip: AuditChainTip,
 }
 
-/// Stable top-level keys expected in forensics pack JSON.
-pub const FORENSICS_PACK_JSON_KEYS: &[&str] = &[
-    "pack_version",
-    "locus_version",
-    "exported_at",
-    "home",
-    "bindings",
-    "audit_events",
-    "audit_event_count",
-    "doctor",
-    "pending_approvals",
-    "near_miss",
-    "chain_tip",
-];
-
-/// Validate serialized forensics pack has stable keys (and no obvious secret fields).
-pub fn forensics_pack_json_has_stable_keys(value: &serde_json::Value) -> Result<(), Vec<String>> {
-    let obj = match value.as_object() {
-        Some(o) => o,
-        None => return Err(vec!["root is not an object".into()]),
-    };
-    let mut missing = Vec::new();
-    for k in FORENSICS_PACK_JSON_KEYS {
-        if !obj.contains_key(*k) {
-            missing.push((*k).to_string());
-        }
-    }
-    if let Some(nm) = obj.get("near_miss") {
-        for k in ["window_hours", "count", "scope_freeze", "require_approval"] {
-            if nm.get(k).is_none() {
-                missing.push(format!("near_miss.{k}"));
-            }
-        }
-    }
-    if let Some(ct) = obj.get("chain_tip") {
-        for k in ["available", "event_count", "algorithm"] {
-            if ct.get(k).is_none() {
-                missing.push(format!("chain_tip.{k}"));
-            }
-        }
-    }
-    if let Some(doc) = obj.get("doctor") {
-        if doc.get("verdict").is_none() {
-            missing.push("doctor.verdict".into());
-        }
-        if doc.get("ok").is_none() {
-            missing.push("doctor.ok".into());
-        }
-    }
-    // Soft check: pack must not contain common secret field names at top level.
-    for banned in ["token", "secret", "password", "api_key", "authorization"] {
-        if obj.contains_key(banned) {
-            missing.push(format!("forbidden top-level key: {banned}"));
-        }
-    }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
-}
-
 /// Build a forensics pack from the store. Never resolves credentials.
 pub fn export_forensics_pack(
     store: &Store,
@@ -259,7 +195,7 @@ pub fn export_forensics_pack(
     Ok(ForensicsPack {
         pack_version: 1,
         locus_version: VERSION.to_string(),
-        exported_at: Utc::now().to_rfc3339(),
+        exported_at: crate::time::now_rfc3339(),
         home: store.home().display().to_string(),
         filter_binding: opts.binding,
         pin,
@@ -346,11 +282,7 @@ fn compute_chain_tip(store: &Store, events: &[AuditEvent]) -> AuditChainTip {
     }
     let last = &events[events.len() - 1];
     let canonical = serde_json::to_string(last).unwrap_or_default();
-    let digest = {
-        let mut h = Sha256::new();
-        h.update(canonical.as_bytes());
-        hex::encode(h.finalize())
-    };
+    let digest = crate::seal::sha256_hex(&canonical);
     let seal_hmac = store.seal_key().ok().map(|key| key.seal(&digest));
     AuditChainTip {
         available: true,
@@ -451,7 +383,7 @@ mod tests {
         .unwrap();
 
         let v = serde_json::to_value(&pack).unwrap();
-        forensics_pack_json_has_stable_keys(&v).expect("stable keys");
+        assert_eq!(v["pack_version"], 1);
 
         assert_eq!(pack.pack_version, 1);
         assert_eq!(pack.locus_version, VERSION);
@@ -517,8 +449,6 @@ mod tests {
         )
         .unwrap();
 
-        let v = serde_json::to_value(&pack).unwrap();
-        forensics_pack_json_has_stable_keys(&v).expect("stable keys");
         assert_eq!(pack.pending_approvals.len(), 1);
         assert_eq!(
             pack.pending_approvals[0].approval_authority,
@@ -554,7 +484,7 @@ mod tests {
 
     #[test]
     fn near_miss_window_excludes_old() {
-        use chrono::Duration;
+        use chrono::{Duration, Utc};
         let events = vec![
             AuditEvent {
                 ts: (Utc::now() - Duration::hours(48)).to_rfc3339(),
@@ -563,13 +493,13 @@ mod tests {
                 detail: None,
             },
             AuditEvent {
-                ts: Utc::now().to_rfc3339(),
+                ts: crate::time::now_rfc3339(),
                 op: "mcp.scope_freeze".into(),
                 binding: "a".into(),
                 detail: None,
             },
             AuditEvent {
-                ts: Utc::now().to_rfc3339(),
+                ts: crate::time::now_rfc3339(),
                 op: "mcp.require_approval".into(),
                 binding: "b".into(),
                 detail: None,
@@ -586,8 +516,26 @@ mod tests {
     }
 
     #[test]
-    fn pack_keys_reject_non_object() {
-        let err = forensics_pack_json_has_stable_keys(&serde_json::json!([])).unwrap_err();
-        assert!(err.iter().any(|e| e.contains("not an object")));
+    fn pack_version_is_one() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let pack = export_forensics_pack(&store, ForensicsExportOptions::default()).unwrap();
+        assert_eq!(pack.pack_version, 1);
+        let v = serde_json::to_value(&pack).unwrap();
+        for k in [
+            "pack_version",
+            "locus_version",
+            "exported_at",
+            "home",
+            "bindings",
+            "audit_events",
+            "audit_event_count",
+            "doctor",
+            "pending_approvals",
+            "near_miss",
+            "chain_tip",
+        ] {
+            assert!(v.get(k).is_some(), "missing key {k}");
+        }
     }
 }

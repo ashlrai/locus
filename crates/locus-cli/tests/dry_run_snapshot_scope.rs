@@ -52,7 +52,14 @@ list(state.iterdir())
 (root / 'plan.json').write_text('{}')
 assert snapshot() == before, 'reads or external output changed snapshot'
 
-changed(lambda: directory.chmod(0o700))
+# Windows only stores a read-only flag, and 0o700 keeps the owner-write bit, so
+# that chmod is a no-op there; dropping owner write changes the stored mode on
+# every platform. Restore it so the directory can be removed on Windows.
+def chmod_directory():
+    directory.chmod(0o500 if os.name == 'nt' else 0o700)
+changed(chmod_directory)
+if os.name == 'nt':
+    directory.chmod(0o700)
 changed(lambda: directory.rmdir())
 # A write must be caught even when its timestamp is preserved.
 def rewrite():
@@ -60,7 +67,11 @@ def rewrite():
     fixture.write_text('X' * s.st_size)
     os.utime(fixture, ns=(s.st_atime_ns, s.st_mtime_ns))
 changed(rewrite)
-changed(lambda: fixture.chmod(0o600))
+def chmod_fixture():
+    fixture.chmod(0o400 if os.name == 'nt' else 0o600)
+changed(chmod_fixture)
+if os.name == 'nt':
+    fixture.chmod(0o600)
 s = fixture.stat()
 changed(lambda: os.utime(fixture, ns=(s.st_atime_ns, s.st_mtime_ns + 1000000000)))
 changed(lambda: (state / 'unexpected.profraw').write_bytes(b'not exempt in state'))

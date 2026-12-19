@@ -384,8 +384,7 @@ pub fn build_ci_env_map(
     binding: &Binding,
     resolve_secrets: bool,
 ) -> BTreeMap<String, String> {
-    let allow_secrets =
-        resolve_secrets && std::env::var("LOCUS_CI_ALLOW_SECRETS").ok().as_deref() == Some("1");
+    let allow_secrets = resolve_secrets && ci_secrets_allowed();
 
     // Start empty — no parent env.
     let mut vars = BTreeMap::new();
@@ -546,6 +545,12 @@ mod tests {
 
     #[test]
     fn env_only_contains_pinned_binding_identity_without_locator_names() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "env_only_contains_pinned_binding_identity_without_locator_names",
+        ) {
+            return;
+        }
         let (acme, personal) = binding_pair();
         let key = SealKey::generate();
         let session = Session::new(
@@ -583,13 +588,16 @@ mod tests {
         assert!(iso.scrubbed.iter().any(|k| k == "UNLISTED_SECRET_CANARY"));
         // personal binding not used
         let _ = personal;
-        std::env::remove_var("SUPABASE_PROJECT_REF");
-        std::env::remove_var("AWS_PROFILE");
-        std::env::remove_var("UNLISTED_SECRET_CANARY");
     }
 
     #[test]
     fn resolve_test_creds_into_env() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "resolve_test_creds_into_env",
+        ) {
+            return;
+        }
         // Use env: to exercise the production resolver path.
         std::env::set_var("LOCUS_ISOLATION_TEST_TOKEN", "super-secret-token");
         let acme = Binding::from_body(BindingBody {
@@ -633,11 +641,16 @@ mod tests {
             .iter()
             .any(|key| key == "LOCUS_ISOLATION_TEST_TOKEN"));
         assert!(iso.secrets_resolved >= 1);
-        std::env::remove_var("LOCUS_ISOLATION_TEST_TOKEN");
     }
 
     #[test]
     fn ci_env_map_never_includes_secrets_by_default() {
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "ci_env_map_never_includes_secrets_by_default",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_CI_SECRET_TOKEN", "super-secret-ci");
         std::env::remove_var("LOCUS_CI_ALLOW_SECRETS");
         let acme = Binding::from_body(BindingBody {
@@ -693,8 +706,6 @@ mod tests {
             map2.get("SUPABASE_ACCESS_TOKEN").map(String::as_str),
             Some("super-secret-ci")
         );
-        std::env::remove_var("LOCUS_CI_ALLOW_SECRETS");
-        std::env::remove_var("LOCUS_CI_SECRET_TOKEN");
     }
 
     fn multi_provider_binding() -> Binding {

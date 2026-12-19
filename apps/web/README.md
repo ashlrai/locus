@@ -2,10 +2,11 @@
 
 Static landing page for [Locus](https://github.com/ashlrai/locus).
 
-- **Tagline:** Wrong account, impossible.
-- **First screen:** one-command install, JSON commands, MCP snippets for Claude, Cursor, and Codex, plus an illustrated pin switch.
-- **Stack:** pure HTML + CSS in `public/index.html` (no build step)
-- **Aesthetic:** dark monochrome terminal, sibling positioning vs [Phantom](https://phm.dev)
+The binding inspector illustrates which tools a supervised MCP client sees for
+each tenant. The pin, install and client selectors work with native HTML radio
+controls. JavaScript supports shared `?pin=acme` links and copying snippets.
+The site serves its CSS, SVGs and Latin subsets of Inter Tight and JetBrains
+Mono from `public/`. Font licenses are in `public/fonts/`.
 
 ## Local
 
@@ -22,6 +23,21 @@ npx serve public -l 3000
 # or
 python3 -m http.server 3000 --directory public
 ```
+
+## Verify and build
+
+From `apps/web/`:
+
+```sh
+npm ci
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+
+The build checks generated discovery data and copies the full static site,
+including `.well-known/`, to `dist/`. Hosts can also serve `public/` directly.
 
 ## Deploy
 
@@ -90,7 +106,7 @@ sources of truth:
 - the version: `Cargo.toml` `[workspace.package]`, which must match the newest
   dated `CHANGELOG.md` release and `apps/web/package.json`
 - the published version in `scripts/freshness/published.json`, used for the
-  pinned install commands, `server.json`, JSON-LD, the eyebrow label and
+  pinned install commands, `server.json`, JSON-LD, the footer version label and
   `og.png`
 - `README.md`: its H1, the `**Your coding agent...**` tagline, the `##`
   headings and the commands in the "Install options" fenced blocks
@@ -114,7 +130,7 @@ sources of truth:
 | `public/og.png` | 1200x630 Open Graph card (pure-node PNG, no deps) |
 
 `index.html` also carries `<!-- disc:KEY -->` regions: the JSON-LD
-`SoftwareApplication` block and the eyebrow version label.
+`SoftwareApplication` block and the footer version label.
 
 CI Gate runs `node apps/web/discoverability.mjs --check` and
 `node --test apps/web` on every PR, so after changing any source above,
@@ -129,9 +145,3 @@ npm test                  # node --test (discoverability assertions)
 
 The canonical URL is `https://locus.dev/`; the sitemap, robots, OpenGraph and
 JSON-LD all point there. The site itself stays a no-build static deploy.
-
-## Notes
-
-- No secrets, no analytics, no framework lock-in.
-- Links point at `https://github.com/ashlrai/locus` and `https://phm.dev`.
-- Keep the page intentional: monochrome, tight type, terminal snippets. Not generic AI purple.

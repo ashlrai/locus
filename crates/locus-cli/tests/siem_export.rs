@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
-use common::{stderr, stdout};
+use common::{ev, stderr, stdout};
 
 /// Minimal env: a temporary `LOCUS_HOME` holding a hand-written audit log.
 /// `events export` only reads `audit/events.jsonl` — no init, pin or
@@ -55,10 +55,6 @@ impl Env {
             .output()
             .expect("locus binary runs")
     }
-}
-
-fn ev(ts: &str, op: &str, binding: &str, detail: Value) -> Value {
-    json!({"ts": ts, "op": op, "binding": binding, "detail": detail})
 }
 
 fn sample() -> Vec<Value> {

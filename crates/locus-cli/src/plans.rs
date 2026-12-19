@@ -6,6 +6,7 @@
 //! the authority broker, mints anything, or prints a secret.
 
 use super::*;
+use locus_core::sessions_dir;
 
 /// The control-capability step of init/quickstart, planned without minting.
 /// Mirrors [`bootstrap_control_capability`]; never reads or prints a value.
@@ -42,7 +43,7 @@ pub(super) fn plan_init(
     persist: bool,
 ) -> dry_run::Plan {
     let mut plan = dry_run::Plan::new(command);
-    if !home.join("daemon.key").exists() {
+    if !seal_key_path(home).exists() {
         plan.change(
             "create",
             home.display().to_string(),
@@ -50,7 +51,7 @@ pub(super) fn plan_init(
         );
     }
     plan_capability_bootstrap(&mut plan, home, persist);
-    let config = home.join("config.toml");
+    let config = locus_core::config::config_path(home);
     if !config.exists() {
         plan.change(
             "create",
@@ -61,7 +62,7 @@ pub(super) fn plan_init(
     if with_samples {
         for alias in ["personal", "acme"] {
             plan.write_file(
-                &home.join("bindings").join(format!("{alias}.toml")),
+                &bindings_dir(home).join(format!("{alias}.toml")),
                 Some(format!("sample binding {alias}")),
             );
         }
@@ -76,7 +77,7 @@ pub(super) fn plan_init(
 /// bindings), then the pin quickstart would make, resolved read-only.
 pub(super) fn plan_quickstart(persist_capability: bool, json: bool) -> Result<()> {
     let home = locus_core::locus_home()?;
-    let initialized = home.join("daemon.key").exists();
+    let initialized = seal_key_path(&home).exists();
     let s = if initialized {
         Some(dry_run::existing_store()?)
     } else {
@@ -121,7 +122,7 @@ pub(super) fn plan_quickstart(persist_capability: bool, json: bool) -> Result<()
                 plan.change("pin", alias.clone(), None);
                 plan.change(
                     "create",
-                    home.join("sessions")
+                    sessions_dir(&home)
                         .join("active.json")
                         .display()
                         .to_string(),
@@ -268,7 +269,7 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
     let mut plan = dry_run::Plan::new("locus renew");
     // Mirror the real command's local refusals (no broker, no capability).
     if std::env::var("LOCUS_SESSION_ID").is_ok_and(|v| !v.trim().is_empty()) {
-        bail!("{}", locus_core::store::RENEW_EXPLICIT_SESSION_MSG);
+        bail!("locus renew only renews the shell pin (active.json), but LOCUS_SESSION_ID points at a delegated session; run `unset LOCUS_SESSION_ID` and retry `locus renew`");
     }
     match s.active_pin_session() {
         Ok(Some(cur)) => {
@@ -281,7 +282,7 @@ pub(super) fn plan_renew(json: bool) -> Result<()> {
                 );
             }
             if cur.frozen {
-                let safe = super::safe_alias_hint(&cur.binding_alias);
+                let safe = locus_core::recovery::alias_or_placeholder(&cur.binding_alias);
                 bail!(
                     "pin is frozen: the binding drifted under the active pin so renew is refused — \
                      review with `locus binding show {safe}`, then re-pin with `locus enter {safe}` (human re-pin required)"
@@ -350,7 +351,7 @@ pub(super) fn plan_graph(sub: GraphCmd, json: bool) -> Result<()> {
         }
         GraphCmd::Import { path, force } => {
             // Decrypts (read-only) so a wrong passphrase fails like the real run.
-            let passphrase = graph_passphrase(json)?;
+            let passphrase = graph_passphrase(json, "graph import <file>")?;
             let preview = s
                 .graph_import_preview(&path, passphrase.as_str(), force)
                 .context("graph import")?;
@@ -363,7 +364,7 @@ pub(super) fn plan_graph(sub: GraphCmd, json: bool) -> Result<()> {
             }
             for name in &preview.workspaces_imported {
                 plan.write_file(
-                    &s.home().join("workspaces").join(format!("{name}.toml")),
+                    &s.workspaces_dir().join(format!("{name}.toml")),
                     Some(format!("workspace template {name}")),
                 );
             }
@@ -413,7 +414,7 @@ pub(super) fn plan_engagement(sub: EngagementCmd, json: bool) -> Result<()> {
         EngagementCmd::Close { alias, archive } => {
             validate_name_component("alias", &alias)?;
             let binding = s.load_binding(&alias).ok();
-            let meta_path = s.home().join("engagements").join(format!("{alias}.json"));
+            let meta_path = s.engagements_dir().join(format!("{alias}.json"));
             if binding.is_none() && !meta_path.exists() {
                 return Err(LocusError::BindingNotFound(alias).into());
             }
@@ -431,9 +432,7 @@ pub(super) fn plan_engagement(sub: EngagementCmd, json: bool) -> Result<()> {
             if archive {
                 let date = chrono::Utc::now().format("%Y%m%d");
                 plan.write_file(
-                    &s.home()
-                        .join("archives")
-                        .join(format!("{alias}-{date}.jsonl")),
+                    &s.archives_dir().join(format!("{alias}-{date}.jsonl")),
                     Some("audit events for this binding".into()),
                 );
             }
@@ -464,11 +463,7 @@ pub(super) fn plan_ci_mint(
     let mut plan = dry_run::Plan::new(format!("{command} -b {}", r.binding.alias));
     plan.change(
         "mint",
-        s.home()
-            .join("sessions")
-            .join("ci-<id>.json")
-            .display()
-            .to_string(),
+        s.sessions_dir().join("ci-<id>.json").display().to_string(),
         Some(format!(
             "sealed CI session, tenant={} ttl={}; active pin unchanged",
             r.binding.tenant,
@@ -572,7 +567,10 @@ pub(super) fn plan_onboard(detect_only: bool, reset: bool, json: bool) -> Result
                 Some(format!("binding {}", binding.alias)),
             );
         } else if s.load_binding(&binding.alias)? != binding {
-            bail!("{}", binding_differs_msg(&binding.alias));
+            bail!(
+                "binding `{0}` already exists and differs from the saved plan; refusing to overwrite. Compare with `locus binding show {0}`, then remove it with `locus binding rm {0} --yes` or discard the plan with `locus onboard --reset`",
+                binding.alias
+            );
         }
     }
     if !saved.bindings.is_empty() {
@@ -638,7 +636,9 @@ pub(super) fn plan_adapter(sub: AdapterCmd, json: bool) -> Result<()> {
         }
         AdapterCmd::Trust(AdapterTrustCmd::Add { id, ed25519_pub }) => {
             let id = id.trim().to_string();
-            locus_core::validate_trust_key_id(&id)?;
+            if id.is_empty() || id.contains([':', ',', ';']) {
+                bail!("invalid trust key id {id:?}: it must be non-empty and must not contain ':', ',', or ';'; pick a plain name, e.g. `locus adapter trust add --id acme-publisher --ed25519-pub <base64-public-key>`");
+            }
             locus_core::RegistryTrustKey::ed25519_public(&id, ed25519_pub.trim())
                 .ed25519_verifying_key()
                 .with_context(|| format!("add trust key `{id}`"))?;
@@ -675,7 +675,7 @@ pub(super) fn plan_adapter(sub: AdapterCmd, json: bool) -> Result<()> {
                         .iter()
                         .any(|src| src.url == url || name.as_deref() == Some(src.name.as_str()))
                     {
-                        bail!("{}", INDEX_DUPLICATE_MSG);
+                        bail!("that index name or URL is already registered; list sources with `locus adapter registry index list`, or drop the old one first with `locus adapter registry index remove <name>`");
                     }
                     let detail = match name.as_deref() {
                         Some(n) => format!("add index source {n}"),

@@ -6,9 +6,7 @@ use crate::binding::Binding;
 use crate::error::{LocusError, Result};
 use crate::seal::{seal_material, SealKey};
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
 
 /// How the pin was established.
@@ -208,17 +206,6 @@ impl Session {
         session
     }
 
-    pub fn with_mode(mut self, mode: SessionMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    pub fn with_namespaces(mut self, namespaces: Vec<String>, fps: Vec<String>) -> Self {
-        self.namespaces = namespaces;
-        self.namespace_fps = fps;
-        self
-    }
-
     /// All binding aliases in this session (primary first).
     pub fn all_aliases(&self) -> Vec<String> {
         let mut out = vec![self.binding_alias.clone()];
@@ -296,7 +283,7 @@ impl Session {
             "worker_home": self.worker_home,
         }))
         .expect("session authority subject is serializable");
-        hex::encode(Sha256::digest(subject))
+        crate::seal::sha256_hex(subject)
     }
 
     /// Refresh the HMAC after store-owned session state changes.
@@ -351,6 +338,11 @@ impl Session {
 
     pub fn is_expired(&self) -> bool {
         Utc::now() > self.expires_at
+    }
+
+    /// Whole seconds until expiry, floored at 0 once expired.
+    pub fn expires_in_secs(&self) -> i64 {
+        (self.expires_at - Utc::now()).num_seconds().max(0)
     }
 
     /// True when the seal is current-version, not legacy, and its HMAC
@@ -459,14 +451,11 @@ pub fn binding_fingerprint(binding: &Binding) -> String {
         ));
     }
     let material = parts.join("\n");
-    let digest = Sha256::digest(material.as_bytes());
-    hex::encode(digest)
+    crate::seal::sha256_hex(material)
 }
 
 fn mint_session_id() -> String {
-    let mut buf = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut buf);
-    format!("ses_{}", hex::encode(buf))
+    format!("ses_{}", crate::seal::random_hex(12))
 }
 
 /// Parse human TTL like "8h", "90m", "1d", "3600s".
@@ -490,7 +479,8 @@ pub fn parse_ttl(s: &str) -> Result<Duration> {
     // `--ttl 9999999999999999d` must be an error, not a crash.
     let out_of_range = || {
         LocusError::msg(format!(
-            "invalid ttl '{s}': out of range (use e.g. 8h or 1d)"
+            "invalid ttl '{s}': out of range — the duration is too large to represent; \
+             pass a shorter one, for example `--ttl 8h` or `--ttl 1d`"
         ))
     };
     match unit {
@@ -624,7 +614,11 @@ mod tests {
             "9999999999999999",
         ] {
             let err = parse_ttl(raw).unwrap_err().to_string();
-            assert!(err.contains("out of range"), "{raw}: {err}");
+            assert!(
+                err.starts_with(&format!("invalid ttl '{raw}': out of range")),
+                "{err}"
+            );
+            assert!(err.contains("`--ttl 8h`"), "{raw}: {err}");
         }
         assert_eq!(parse_ttl("1d").unwrap(), Duration::days(1));
     }
@@ -715,7 +709,7 @@ mod tests {
     #[test]
     fn all_aliases_primary_first() {
         let key = SealKey::generate();
-        let s = Session::new(
+        let mut s = Session::new(
             "bnd_a",
             "acme",
             "acme-corp",
@@ -725,9 +719,10 @@ mod tests {
             Duration::hours(1),
             "/tmp/w".into(),
             &key,
-        )
-        .with_mode(SessionMode::Namespaced)
-        .with_namespaces(vec!["personal".into()], vec!["fp".into()]);
+        );
+        s.mode = SessionMode::Namespaced;
+        s.namespaces = vec!["personal".into()];
+        s.namespace_fps = vec!["fp".into()];
         assert_eq!(s.all_aliases(), vec!["acme", "personal"]);
         assert!(s.is_namespaced());
     }
@@ -865,6 +860,9 @@ mod tests {
 
         let wrong = SealKey::generate();
         assert!(!s.seal_authentic(&wrong));
+        assert_eq!(s.expires_in_secs(), 0, "expired pins floor at zero");
+        s.expires_at = Utc::now() + Duration::hours(1);
+        assert!((3590..=3600).contains(&s.expires_in_secs()));
     }
 
     #[test]

@@ -2,6 +2,9 @@
 //! the history off switch, the control-capability gate on `--apply`, the
 //! atomic `.locus.toml` write, and that the raw remote URL never leaks.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{json, text};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -66,10 +69,7 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         &["init", "--with-samples"],
     );
     assert!(init.status.success(), "init failed: {init:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     seed_history(home.path(), pins);
     (home, repo, cap)
 }
@@ -94,22 +94,10 @@ fn seed_history(home: &Path, pins: &[(&str, usize)]) {
     }
 }
 
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
-}
-
 fn assert_no_raw_url(s: &str) {
     for bit in RAW_BITS {
         assert!(!s.contains(bit), "raw remote leaked ({bit}): {s}");
     }
-}
-
-fn json(o: &Output) -> serde_json::Value {
-    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("bad json {e}: {o:?}"))
 }
 
 #[test]
@@ -424,9 +412,16 @@ fn apply_and_dry_run_choose_git_root_from_a_subdirectory() {
         &["autopin", "suggest", "--apply", "--dry-run", "--json"],
     );
     assert!(preview.status.success(), "{preview:?}");
+    let preview_target =
+        std::path::PathBuf::from(json(&preview)["changes"][0]["target"].as_str().unwrap());
     assert_eq!(
-        json(&preview)["changes"][0]["target"],
-        file.display().to_string()
+        preview_target
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(preview_target.file_name().unwrap()),
+        file
     );
     assert!(!file.exists(), "dry-run wrote its target");
     let applied = locus(
@@ -437,7 +432,18 @@ fn apply_and_dry_run_choose_git_root_from_a_subdirectory() {
         &["autopin", "suggest", "--apply", "--json"],
     );
     assert!(applied.status.success(), "{applied:?}");
-    assert_eq!(json(&applied)["written"], file.display().to_string());
+    // Compare resolved paths: Windows reports the canonical `\\\\?\` spelling of
+    // the temp dir while the CLI prints the path it resolved itself.
+    let written = std::path::PathBuf::from(json(&applied)["written"].as_str().unwrap());
+    assert_eq!(
+        written
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join(written.file_name().unwrap()),
+        file
+    );
     assert!(file.is_file());
     assert!(!subdir.join(".locus.toml").exists());
 }

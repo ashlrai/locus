@@ -45,9 +45,7 @@ impl Env {
     }
 
     fn cap(&self) -> Option<String> {
-        std::fs::read_to_string(self.home().join("control_capability"))
-            .ok()
-            .map(|c| c.trim().to_string())
+        common::try_read_cap(self.home()).map(|c| c.trim().to_string())
     }
 
     fn run_with(&self, args: &[&str], cap: Option<&str>, extra: &[(&str, &str)]) -> Output {
@@ -168,7 +166,9 @@ fn error_doc(o: &Output, code: i32, name: &str) -> Value {
 
 fn read_repo(rel: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::read_to_string(root.join(rel)).unwrap()
+    std::fs::read_to_string(root.join(rel))
+        .unwrap()
+        .replace("\r\n", "\n")
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn docs_agent_contract_one_line_and_pretty_json_claims_match_binary() {
     let env = Env::new();
     let docs = read_repo("docs/agent-contract.md");
     assert!(
-        docs.contains("`locus status`, `locus watch`, `locus version`, `locus capability status`,\n  `locus notify status` and the four `fleet-*` commands print one line"),
+        docs.contains("`locus status`, `locus watch`, `locus version`, `locus capability status`,\n  `locus notify status`, `locus --ashlr-handshake` and the four `fleet-*` commands print one line"),
         "docs/agent-contract.md one-line JSON list changed unexpectedly"
     );
 
@@ -258,6 +258,7 @@ fn docs_agent_contract_one_line_and_pretty_json_claims_match_binary() {
             &["notify", "status", "--json"][..],
             "locus.notify.status.v1",
         ),
+        (&["--ashlr-handshake"][..], "locus.ashlr.handshake.v1"),
         (&["fleet-feed"][..], "locus.fleet_feed.v1"),
         (&["fleet-denials"][..], "locus.fleet_denials.v1"),
         (&["fleet-preflight"][..], "locus.fleet_preflight.v1"),

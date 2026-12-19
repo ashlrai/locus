@@ -15,6 +15,9 @@
 //! - the README CLI inventory must name `locus autopin suggest
 //!   [--json] [--apply]` exactly once.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::{json, text};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -72,10 +75,7 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         &["init", "--with-samples"],
     );
     assert!(init.status.success(), "init failed: {init:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     let key = pin_history::history_key(home.path()).unwrap();
     let hash = pin_history::keyed_hash(&key, &normalize_remote_url(URL));
     let mut n = 0;
@@ -98,18 +98,6 @@ fn setup(pins: &[(&str, usize)]) -> (tempfile::TempDir, tempfile::TempDir, Strin
         }
     }
     (home, repo, cap)
-}
-
-fn text(o: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    )
-}
-
-fn json(o: &Output) -> serde_json::Value {
-    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("bad json {e}: {o:?}"))
 }
 
 fn binding_id(home: &Path, alias: &str) -> String {
@@ -222,8 +210,8 @@ fn apply_commits_the_replacement_with_no_staging_debris() {
     let v = json(&o);
     assert_eq!(v["applied"], true);
     assert_eq!(
-        v["written"],
-        file.canonicalize().unwrap().display().to_string()
+        std::fs::canonicalize(v["written"].as_str().unwrap()).unwrap(),
+        file.canonicalize().unwrap()
     );
     let written: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(written["default_binding"].as_str(), Some("acme"));

@@ -125,7 +125,7 @@ fn doctor_still_exits_one_for_a_broken_state() {
     // Break the state: remove the persisted control capability. Doctor must
     // surface `control_capability_missing`, which is not a fresh-state
     // advisory, so WARN goes back to failing.
-    std::fs::remove_file(operator.locus_home().join("control_capability"))
+    std::fs::remove_file(locus_core::control_capability_file(&operator.locus_home()))
         .expect("quickstart persisted a control capability");
 
     for args in [&["doctor"][..], &["doctor", "--json"][..]] {

@@ -171,6 +171,7 @@ listed verbatim so an agent can jump straight to the right document.
 - [Copy-paste examples](https://github.com/ashlrai/locus/blob/main/docs/copy-paste.md)
   - Install
   - Pin a sample and read JSON
+  - Pin a sample on Windows
   - Poll fleet observations
   - Preview without writing
   - MCP config, print only
@@ -288,10 +289,6 @@ listed verbatim so an agent can jump straight to the right document.
 ## docs/e2e-security-directories.md
 
 - [E2E security directories](https://github.com/ashlrai/locus/blob/main/docs/e2e-security-directories.md)
-
-## docs/e2e-security-isolation.md
-
-- [E2E security isolation fixtures](https://github.com/ashlrai/locus/blob/main/docs/e2e-security-isolation.md)
 
 ## docs/e2e-temp-resource-types.md
 
@@ -429,14 +426,6 @@ listed verbatim so an agent can jump straight to the right document.
 ## docs/hub-smoke-resource-map.md
 
 - [Hub smoke resource map](https://github.com/ashlrai/locus/blob/main/docs/hub-smoke-resource-map.md)
-
-## docs/hub-smoke-resource-roles.md
-
-- [Hub smoke temporary resource roles](https://github.com/ashlrai/locus/blob/main/docs/hub-smoke-resource-roles.md)
-
-## docs/hub-smoke-resources.md
-
-- [Hub smoke temporary resources](https://github.com/ashlrai/locus/blob/main/docs/hub-smoke-resources.md)
 
 ## docs/hub-smoke-temp-failures.md
 

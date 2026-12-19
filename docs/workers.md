@@ -7,7 +7,7 @@ Locus routes provider tools through a **worker** scoped to the active Binding ×
 | Backend | Behavior |
 |---------|----------|
 | **Synthetic** (default) | In-process adapter tools (`supabase.scope`, freeze, policy). No child process. |
-| **MCP stdio** | Spawns an upstream MCP server with isolated env, handshakes (`initialize` → `tools/list`), fans out `tools/call` over NDJSON JSON-RPC. |
+| **MCP stdio** | Spawns an upstream MCP server with isolated env, handshakes (`initialize` → `tools/list`, bounded at 10s so a silent child fails instead of hanging), fans out `tools/call` over NDJSON JSON-RPC (replies may be NDJSON or Content-Length framed, max 64 MiB per message). Server pings are answered; other server requests get `-32601`. |
 | **Composite** | Per-provider routing from binding TOML: `upstream` ⇒ MCP stdio (`spawn=true`); else synthetic. |
 
 ## Isolation for MCP children
@@ -196,13 +196,8 @@ parent environment crosses the worker boundary.
 
 ```rust
 use locus_core::{
-    CompositeWorkerManager, InMemoryWorkerManager, McpStdioBackend, McpStdioConfig,
-    SyntheticBackend, UpstreamSpec,
+    CompositeWorkerManager, McpStdioBackend, McpStdioConfig, SyntheticBackend, UpstreamSpec,
 };
-
-// Default: all synthetic
-let mut mgr = InMemoryWorkerManager::synthetic();
-mgr.ensure_all(&session, &binding)?;
 
 // Binding-driven composite (used by locus-mcp)
 let mut mgr = CompositeWorkerManager::new();
@@ -221,8 +216,7 @@ let backend = McpStdioBackend::new(McpStdioConfig {
     sandbox_no_network: false, // or true / LOCUS_WORKER_SANDBOX_NO_NETWORK=1
     sandbox_incompatibility: None, // recipe readiness detail, set by mcp_config_from_upstream
 });
-let mut mgr = InMemoryWorkerManager::new(Box::new(backend));
-let slot = mgr.ensure(&session, &binding, "github")?;
+let slot = backend.ensure(&session, &binding, provider_binding, &work_dir)?;
 ```
 
 ## Worker pool reuse
@@ -230,7 +224,7 @@ let slot = mgr.ensure(&session, &binding, "github")?;
 `CompositeWorkerManager` is process-wide inside `locus-mcp`. For a given pin:
 
 1. An authorized `tools/call` calls `ensure_provider`; explicit batch callers may use transactional `ensure_binding`.
-2. Existing slots in `Ready` / `Running` / `Pending` are **reused** — upstream MCP children are **not** respawned per list/call.
+2. Existing slots in `Ready` / `Running` are **reused** — upstream MCP children are **not** respawned per list/call.
 3. Pin switch (`focus_session`) tears down slots for other `session_id`s. In multi-tenant mode (`locus-mcp --http --multi-tenant`) this teardown is skipped, because one manager serves every tenant's sessions at once.
 4. Process exit / `Drop` tears down all remaining children.
 

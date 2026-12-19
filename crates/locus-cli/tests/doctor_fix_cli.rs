@@ -1,6 +1,8 @@
 //! E2E: `locus doctor --fix` previews repairs and writes nothing;
 //! `--fix --apply` makes them with a backup. Output never carries a
 //! credential reference string or locator name.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
 use std::fs;
@@ -61,10 +63,7 @@ fn setup(workspace: &str) -> Env {
     let proj = tempdir().unwrap();
     let qs = locus_with_cap(home.path(), proj.path(), None, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = fs::read_to_string(home.path().join("control_capability"))
-        .expect("quickstart persists the control capability")
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     // Written directly: an in-process store write would need its own broker.
     let store = Store::open(home.path()).unwrap();
     fs::write(

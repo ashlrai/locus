@@ -1,5 +1,8 @@
 //! Exercise the copyable procedure with deterministic LLVM-style runtime writes.
-use std::process::Command;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::bash_command;
 
 #[test]
 fn procedure_routes_profiles_outside_state_and_still_rejects_mutations() {
@@ -17,11 +20,9 @@ fn procedure_routes_profiles_outside_state_and_still_rejects_mutations() {
     // depend on CI instrumentation. A missing override writes into the cwd.
     // Exec preserves the shell supervisor, exercising Bash subshell lifetime
     // and the documented retirement barrier with the real authority broker.
-    std::fs::write(
-        &wrapper,
-        format!(
-            r#"#!/usr/bin/env python3
-import os, sys
+    let wrapper_source = format!(
+        r#"#!/usr/bin/env python3
+import os, subprocess, sys
 from pathlib import Path
 profile = os.environ.get('LLVM_PROFILE_FILE', 'default.profraw')
 profile = profile.replace('%p', str(os.getpid())).replace('%m', 'fixture')
@@ -32,23 +33,25 @@ if '--dry-run' in sys.argv and (Path(os.environ['LOCUS_HOME']) / 'runtime/author
     sys.exit('fixture broker must retire before preview')
 if False and '--dry-run' in sys.argv:
     Path('unexpected-state').write_text('preview mutation')
+if os.name == 'nt':
+    # Windows has no in-place exec: os.execv spawns asynchronously and exits
+    # Python immediately, leaving locus with an already-dead parent PID.
+    sys.exit(subprocess.call([{binary:?}] + sys.argv[1:]))
 os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
 "#,
-            binary = env!("CARGO_BIN_EXE_locus"),
-        ),
-    )
-    .unwrap();
+        binary = env!("CARGO_BIN_EXE_locus"),
+    );
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    common::write_executable_script(&wrapper, &wrapper_source, 0o700);
+    #[cfg(not(unix))]
+    std::fs::write(&wrapper, &wrapper_source).unwrap();
     for kind in ["absent", "absolute", "relative", "empty", "mutation"] {
-        let mut command = Command::new("bash");
+        let mut command = bash_command();
         command
             .args(["-c", script])
             .current_dir(root.path())
             .env("HOME", root.path())
+            .env("USERPROFILE", root.path())
             .env("LOCUS_BIN", &wrapper)
             .env_remove("LLVM_PROFILE_FILE");
         let profiles = root.path().join(kind);
@@ -64,8 +67,11 @@ os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
                 command.env("LLVM_PROFILE_FILE", "");
             }
             "mutation" => {
-                let source = std::fs::read_to_string(&wrapper).unwrap();
-                std::fs::write(&wrapper, source.replace("if False", "if True")).unwrap();
+                let mutated = wrapper_source.replace("if False", "if True");
+                #[cfg(unix)]
+                common::write_executable_script(&wrapper, &mutated, 0o700);
+                #[cfg(not(unix))]
+                std::fs::write(&wrapper, mutated).unwrap();
             }
             _ => {}
         }
@@ -77,8 +83,9 @@ os.execv({binary:?}, [{binary:?}] + sys.argv[1:])
         } else {
             assert!(
                 output.status.success(),
-                "{kind} ({}): {}",
+                "{kind} ({}): {}{}",
                 output.status,
+                String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(String::from_utf8_lossy(&output.stdout).contains("PASS: help, planned actions"));
@@ -112,7 +119,7 @@ fn procedure_requires_fixture_broker_retirement_before_baselining() {
         }
         // Exercise the copyable barrier without real sockets or wall-clock
         // delays, including a retirement record with an endpoint still live.
-        let output = Command::new("bash")
+        let output = bash_command()
             .args([
                 "-c",
                 &format!("set -eu\nlocus_test() {{ :; }}\nsleep() {{ :; }}\n# {setup}"),
@@ -121,7 +128,13 @@ fn procedure_requires_fixture_broker_retirement_before_baselining() {
             .env("HOME", root.path())
             .output()
             .unwrap();
-        assert_eq!(output.status.success(), state == "retired", "{state}");
+        assert_eq!(
+            output.status.success(),
+            state == "retired",
+            "{state}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         if state != "retired" {
             assert!(String::from_utf8_lossy(&output.stderr)
                 .contains("FAIL: fixture authority broker did not retire"));

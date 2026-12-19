@@ -466,13 +466,17 @@ for (const [section, nextSection, tempRoot, failure] of [
   test(`the full script cleans both homes when workspace allocation fails in section ${section}`, (t) => {
     const dir = fixture(t);
     const scratch = join(dir, 'scratch with spaces');
+    const bin = join(dir, 'bin');
+    const inheritedHome = join(scratch, 'locus-e2e.inherited');
     const homeRecord = join(dir, 'home-record');
     const failureRecord = join(dir, 'failure-record');
     const cleanupRecord = join(dir, 'cleanup-record');
     const hook = join(dir, 'hook');
     const binary = join(dir, 'locus-stub');
-    mkdirSync(scratch);
+    mkdirSync(bin);
+    mkdirSync(inheritedHome, { recursive: true });
     writeFileSync(join(scratch, 'keep'), 'unrelated');
+    writeFileSync(join(inheritedHome, 'keep'), 'inherited home');
     writeFileSync(binary, `#!/bin/bash
 case "$*" in
   init) touch "$LOCUS_HOME/initialized" ;;
@@ -480,23 +484,31 @@ case "$*" in
   *) exit 74 ;;
 esac
 `, { mode: 0o755 });
+    // Inject the error at the external command boundary, leaving all other
+    // allocations to the real mktemp. Record the populated suite home before
+    // failure so an earlier exit cannot accidentally satisfy the cleanup check.
+    writeFileSync(join(bin, 'mktemp'), `#!/bin/bash
+set -eu
+if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-ws.XXXXXX" &&
+      "\${TMPDIR##*/}" == "$FAIL_TEMP_ROOT" ]]; then
+  outer_home="$(cat "$HOME_RECORD")"
+  [[ -d "$outer_home" && "\${outer_home%/*}" == "$OUTER_TMP" &&
+     "\${outer_home##*/}" == locus-e2e.* && -f "$outer_home/cleanup-sentinel" ]]
+  [[ -d "$LOCUS_HOME" && "$LOCUS_HOME" == "$TMPDIR/subshell-home" ]]
+  printf '%s' "$2" > "$FAILURE_RECORD"
+  printf 'injected locus-ws allocation failure\\n' >&2
+  exit 73
+fi
+created="$(/usr/bin/mktemp "$@")"
+if [[ "$2" == "$OUTER_TMP/locus-e2e.XXXXXX" ]]; then
+  printf '%s' "$created" > "$HOME_RECORD"
+  touch "$created/cleanup-sentinel"
+fi
+printf '%s\\n' "$created"
+`, { mode: 0o755 });
     // Observe the rehearsal's cleanup while the outer home still exists.
     // The suite's final recursive cleanup could otherwise hide a missed trap.
     writeFileSync(hook, `cargo() { :; }
-mktemp() {
-  if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-ws.XXXXXX" &&
-        "\${TMPDIR##*/}" == "$FAIL_TEMP_ROOT" ]]; then
-    [[ -d "$LOCUS_HOME" && "$LOCUS_HOME" == "$TMPDIR/subshell-home" ]] || return 74
-    printf '%s' "$2" > "$FAILURE_RECORD" || return 74
-    return 73
-  fi
-  local created
-  created="$(command mktemp "$@")" || return
-  if [[ "$2" == "$OUTER_TMP/locus-e2e.XXXXXX" ]]; then
-    printf '%s' "$created" > "$HOME_RECORD"
-  fi
-  printf '%s\\n' "$created"
-}
 rm() {
   command rm "$@" || return
   if [[ -s "$FAILURE_RECORD" && "\${2:-}" == "$TMPDIR/subshell-home" &&
@@ -508,7 +520,8 @@ rm() {
 `);
     const result = spawnSync('/bin/bash', [script], {
       env: {
-        HOME: dir, PATH: '/usr/bin:/bin', TMPDIR: scratch, OUTER_TMP: scratch,
+        HOME: dir, PATH: `${bin}:/usr/bin:/bin`, TMPDIR: scratch, OUTER_TMP: scratch,
+        LOCUS_HOME: inheritedHome,
         HOME_RECORD: homeRecord, FAILURE_RECORD: failureRecord, CLEANUP_RECORD: cleanupRecord,
         FAIL_TEMP_ROOT: tempRoot, BASH_ENV: hook, LOCUS_BIN: binary, MCP_BIN: binary,
       },
@@ -518,15 +531,18 @@ rm() {
     assert.ifError(result.error);
     assert.equal(result.signal, null);
     assert.equal(result.status, 1, 'the rehearsal must stop the full script on allocation failure');
+    assert.match(result.stderr, /injected locus-ws allocation failure/);
     assert.ok(result.stderr.includes(`FAIL ${failure}`), result.stderr);
     assert.ok(!result.stdout.includes(`==> ${nextSection}.`), 'the next rehearsal must not run');
     const home = readFileSync(homeRecord, 'utf8');
     assert.equal(dirname(home), scratch);
+    assert.match(home, /\/locus-e2e\.[A-Za-z0-9]{6}$/);
     const rehearsalRoot = join(home, tempRoot);
     assert.equal(readFileSync(failureRecord, 'utf8'), join(rehearsalRoot, 'locus-ws.XXXXXX'));
     assert.equal(readFileSync(cleanupRecord, 'utf8'), join(rehearsalRoot, 'subshell-home'));
     assert.throws(() => lstatSync(home), { code: 'ENOENT' }, 'the outer home must be cleaned on exit');
-    assert.deepEqual(readdirSync(scratch), ['keep']);
+    assert.deepEqual(readdirSync(scratch).sort(), ['keep', 'locus-e2e.inherited']);
     assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+    assert.equal(readFileSync(join(inheritedHome, 'keep'), 'utf8'), 'inherited home');
   });
 }

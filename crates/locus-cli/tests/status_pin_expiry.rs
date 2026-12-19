@@ -35,10 +35,7 @@ fn pinned(ttl: &str) -> (tempfile::TempDir, tempfile::TempDir, String) {
     let cwd = tempfile::tempdir().unwrap();
     let qs = locus(home.path(), cwd.path(), None, false, &["quickstart"]);
     assert!(qs.status.success(), "quickstart failed: {qs:?}");
-    let cap = std::fs::read_to_string(home.path().join("control_capability"))
-        .unwrap()
-        .trim()
-        .to_string();
+    let cap = common::read_cap(home.path()).trim().to_string();
     let enter = locus(
         home.path(),
         cwd.path(),

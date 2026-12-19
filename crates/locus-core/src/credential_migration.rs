@@ -11,10 +11,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
-use std::ffi::CString;
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
-#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 use rand::{rngs::OsRng, RngCore};
@@ -306,7 +302,7 @@ pub(crate) fn migrate_with_hooks(
     write_journal(&paths.journal, &journal, paths.journal.exists())?;
     hooks
         .hit(MigrationStage::AfterIntent, &paths.binding)
-        .map_err(|_| safe_error(alias, "migration interrupted; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration interrupted"))?;
 
     reconcile(store, journal, &paths, hooks, false)
 }
@@ -373,15 +369,15 @@ fn reconcile(
             (true, true, false, false) => {
                 hooks
                     .hit(MigrationStage::BeforeBackupRename, &paths.binding)
-                    .map_err(|_| safe_error(alias, "migration rename failed; retry safely"))?;
+                    .map_err(|_| safe_error(alias, "migration rename failed"))?;
                 authenticate_exact(
                     &paths.binding,
                     &journal.original_hash,
                     journal.original_identity,
                     alias,
                 )?;
-                atomic_rename_noreplace(&paths.binding, &paths.backup)
-                    .map_err(|_| safe_error(alias, "migration rename failed; retry safely"))?;
+                crate::fs_atomic::rename_noreplace(&paths.binding, &paths.backup)
+                    .map_err(|_| safe_error(alias, "migration rename failed"))?;
                 authenticate_exact(
                     &paths.backup,
                     &journal.original_hash,
@@ -390,7 +386,7 @@ fn reconcile(
                 )?;
                 hooks
                     .hit(MigrationStage::AfterBackupRename, &paths.binding)
-                    .map_err(|_| safe_error(alias, "migration interrupted; retry safely"))?;
+                    .map_err(|_| safe_error(alias, "migration interrupted"))?;
             }
             (false, false, true, true) => {}
             _ => return Err(concurrent_error(alias)),
@@ -402,17 +398,17 @@ fn reconcile(
             journal.installed_identity,
             alias,
         )
-        .map_err(|_| safe_error(alias, "migration staging is incomplete; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration staging is incomplete"))?;
         hooks
             .hit(MigrationStage::BeforeInstall, &paths.binding)
-            .map_err(|_| safe_error(alias, "migration install failed; retry safely"))?;
+            .map_err(|_| safe_error(alias, "migration install failed"))?;
         authenticate_exact(
             &paths.staged,
             &journal.target_hash,
             journal.installed_identity,
             alias,
         )?;
-        atomic_rename_noreplace(&paths.staged, &paths.binding)
+        crate::fs_atomic::rename_noreplace(&paths.staged, &paths.binding)
             .map_err(|_| concurrent_error(alias))?;
         authenticate_exact(
             &paths.binding,
@@ -422,22 +418,22 @@ fn reconcile(
         )?;
         hooks
             .hit(MigrationStage::AfterInstall, &paths.binding)
-            .map_err(|_| safe_error(alias, "migration interrupted; retry safely"))?;
+            .map_err(|_| safe_error(alias, "migration interrupted"))?;
     }
 
     authenticate_transaction(&journal, paths)?;
     hooks
         .hit(MigrationStage::BeforeParentSync, &paths.binding)
-        .map_err(|_| safe_error(alias, "migration durability pending; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration durability pending"))?;
     let installed = authenticate_transaction(&journal, paths)?;
     installed.file.sync_all()?;
     crate::fs_atomic::sync_dir(&paths.parent)
-        .map_err(|_| safe_error(alias, "migration durability pending; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration durability pending"))?;
 
     if journal.phase == JournalPhase::Intent {
         hooks
             .hit(MigrationStage::BeforeCommitted, &paths.binding)
-            .map_err(|_| safe_error(alias, "migration commit pending; retry safely"))?;
+            .map_err(|_| safe_error(alias, "migration commit pending"))?;
         authenticate_transaction(&journal, paths)?;
         journal.phase = JournalPhase::Committed;
         write_journal(&paths.journal, &journal, true)?;
@@ -459,7 +455,7 @@ fn reconcile(
 
     hooks
         .hit(MigrationStage::BeforeCompleted, &paths.binding)
-        .map_err(|_| safe_error(alias, "migration completion pending; retry safely"))?;
+        .map_err(|_| safe_error(alias, "migration completion pending"))?;
     authenticate_transaction(&journal, paths)?;
     journal.phase = JournalPhase::Completed;
     if write_journal(&paths.journal, &journal, true).is_err() {
@@ -620,8 +616,11 @@ fn open_lock(path: &Path, create: bool) -> std::io::Result<File> {
 }
 
 fn acquire_lock(file: File) -> Result<File> {
-    require_regular_single_link(&file)
-        .map_err(|_| LocusError::msg("credential migration lock is unsafe"))?;
+    require_regular_single_link(&file).map_err(|_| {
+        LocusError::msg(format!(
+            "credential migration lock is unsafe; {MIGRATION_FILE_FIX}"
+        ))
+    })?;
     file.lock()?;
     Ok(file)
 }
@@ -664,7 +663,7 @@ fn write_journal(path: &Path, journal: &MigrationJournal, replace: bool) -> Resu
     if replace {
         fs::rename(&temp, path)?;
     } else {
-        atomic_rename_noreplace(&temp, path)?;
+        crate::fs_atomic::rename_noreplace(&temp, path)?;
     }
     authenticate_exact(path, &expected_hash, staged.identity, &journal.alias)?;
     crate::fs_atomic::sync_dir(parent)?;
@@ -713,7 +712,7 @@ fn append_audit_once(store: &Store, journal: &MigrationJournal) -> std::io::Resu
             file.sync_all()?;
         }
         let event = serde_json::json!({
-            "ts": chrono::Utc::now().to_rfc3339(),
+            "ts": crate::time::now_rfc3339(),
             "op": "binding.credential_refs_migrated",
             "binding": journal.alias,
             "detail": {
@@ -770,7 +769,9 @@ fn read_file_text(file: &File, alias: &str, message: &str) -> Result<String> {
 fn open_authenticated(path: &Path) -> Result<AuthenticatedFile> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_file() {
-        return Err(LocusError::msg("credential migration file is unsafe"));
+        return Err(LocusError::msg(format!(
+            "credential migration file is unsafe; {MIGRATION_FILE_FIX}"
+        )));
     }
     authenticate_handle(crate::fs_atomic::open_read_nofollow(path)?)
 }
@@ -804,7 +805,9 @@ fn authenticate_exact(
 fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() || metadata.nlink() != 1 {
-        return Err(LocusError::msg("credential migration file is unsafe"));
+        return Err(LocusError::msg(format!(
+            "credential migration file is unsafe; {MIGRATION_FILE_FIX}"
+        )));
     }
     Ok(FileIdentity {
         device: metadata.dev(),
@@ -812,7 +815,44 @@ fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
     })
 }
 
-#[cfg(not(unix))]
+/// Windows equivalent of the Unix regular-file, single-link check. The opened
+/// handle must name a regular file that is not a reparse point and has exactly
+/// one hard link; volume serial and file index identify it for the later
+/// re-authentication. Any query failure refuses (fail closed).
+#[cfg(windows)]
+fn require_regular_single_link(file: &File) -> Result<FileIdentity> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let unsafe_file = || {
+        LocusError::msg(format!(
+            "credential migration file is unsafe; {MIGRATION_FILE_FIX}"
+        ))
+    };
+    let metadata = file.metadata().map_err(|_| unsafe_file())?;
+    if !metadata.file_type().is_file()
+        || metadata.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            != 0
+    {
+        return Err(unsafe_file());
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is owned by the open file and stays open for the call;
+    // info is a valid, writable out-parameter.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    if ok == 0 || info.nNumberOfLinks != 1 {
+        return Err(unsafe_file());
+    }
+    Ok(FileIdentity {
+        device: u64::from(info.dwVolumeSerialNumber),
+        inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn require_regular_single_link(_file: &File) -> Result<FileIdentity> {
     Err(LocusError::msg(
         "secure credential migration is unsupported on this platform",
@@ -828,7 +868,7 @@ fn path_missing(path: &Path) -> Result<bool> {
 }
 
 fn content_hash(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    crate::seal::sha256_hex(bytes)
 }
 
 fn transaction_id(alias: &str, original_hash: &str, target_hash: &str) -> String {
@@ -841,64 +881,34 @@ fn transaction_id(alias: &str, original_hash: &str, target_hash: &str) -> String
     hex::encode(hasher.finalize())[..24].to_string()
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn atomic_rename_noreplace(source: &Path, target: &Path) -> std::io::Result<()> {
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let target = CString::new(target.as_os_str().as_bytes())?;
-    // SAFETY: both C strings are owned for the duration of the syscall.
-    let result = unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn atomic_rename_noreplace(source: &Path, target: &Path) -> std::io::Result<()> {
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let target = CString::new(target.as_os_str().as_bytes())?;
-    // SAFETY: both C strings are owned for the duration of the syscall.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            target.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "linux",
-    target_os = "android"
-)))]
-fn atomic_rename_noreplace(_source: &Path, _target: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "atomic no-replace rename is unavailable",
-    ))
-}
-
 fn ensure_direct_child(parent: &Path, path: &Path) -> Result<()> {
     if path.parent() != Some(parent) {
-        return Err(LocusError::msg("migration path escaped bindings directory"));
+        return Err(LocusError::msg(format!(
+            "migration path escaped the bindings directory; {MIGRATION_FILE_FIX}"
+        )));
     }
     Ok(())
 }
 
+/// `binding '<alias>' <what happened>` plus the exact next command. Never
+/// echoes credential locators or paths of secrets.
 fn safe_error(alias: &str, message: &str) -> LocusError {
-    LocusError::msg(format!("binding '{alias}' {message}"))
+    let fix = if message.contains("concurrent") {
+        format!("review it with `locus binding show {alias}`, then re-run `locus binding migrate-credential-refs {alias} --write` if it still needs migrating")
+    } else if ["malformed", "invalid", "unreadable"]
+        .iter()
+        .any(|w| message.contains(w))
+    {
+        format!("inspect it with `locus binding show {alias}` and fix or recreate it (`locus binding add {alias} --force`), then run `locus doctor`")
+    } else {
+        format!("nothing was lost: re-run `locus binding migrate-credential-refs {alias} --write` (repeating is safe); if it keeps failing, run `locus doctor`")
+    };
+    // `binding 'acme' binding is malformed` would stutter.
+    let what = message.strip_prefix("binding ").unwrap_or(message);
+    LocusError::msg(format!("binding '{alias}' {what}; {fix}"))
 }
+
+const MIGRATION_FILE_FIX: &str = "check that $LOCUS_HOME (default ~/.locus) is owned by you and holds no symlinks or hard links under bindings/, then run `locus doctor`";
 
 fn concurrent_error(alias: &str) -> LocusError {
     safe_error(
@@ -1285,5 +1295,39 @@ credential_ref = "env:{CONCURRENT_LOCATOR}"
             .to_string();
         assert!(error.contains("concurrent replacement was not overwritten"));
         assert!(!error.contains("exact target"));
+    }
+}
+
+#[cfg(test)]
+mod error_text_tests {
+    use super::*;
+
+    #[test]
+    fn migration_errors_name_the_exact_fix_command() {
+        let retry = safe_error("acme", "migration interrupted").to_string();
+        assert!(
+            retry.starts_with("binding 'acme' migration interrupted; "),
+            "{retry}"
+        );
+        assert!(
+            retry.contains("`locus binding migrate-credential-refs acme --write`"),
+            "{retry}"
+        );
+        assert!(!retry.contains("retry safely"), "{retry}");
+
+        let bad = safe_error("acme", "binding is malformed").to_string();
+        assert!(bad.starts_with("binding 'acme' is malformed; "), "{bad}");
+        assert!(
+            bad.contains("`locus binding show acme`")
+                && bad.contains("`locus binding add acme --force`"),
+            "{bad}"
+        );
+
+        let race = concurrent_error("acme").to_string();
+        assert!(
+            race.contains("concurrent replacement was not overwritten"),
+            "{race}"
+        );
+        assert!(race.contains("`locus binding show acme`"), "{race}");
     }
 }

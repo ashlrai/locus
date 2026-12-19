@@ -19,17 +19,15 @@ path = "src/mcp.rs"
 
 [dependencies]
 locus-core = { workspace = true }
-locus-mcp = { path = "../locus-mcp", version = "0.7.2" }
+locus-mcp = { path = "../locus-mcp", version = "0.8.0" }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 colored = { workspace = true }
-dirs = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
-tower = { workspace = true }
 tower-http = { workspace = true }
 chrono = { workspace = true }
 tempfile = { workspace = true }

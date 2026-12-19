@@ -36,15 +36,15 @@ pub(crate) fn run() -> anyhow::Result<()> {
 }
 
 fn observe(store: &Store) -> State {
-    match store.resolve_active_session() {
-        Ok(None) if super::exact_session_selected() => State::Unhealthy,
-        Ok(None) => State::Unpinned,
-        Ok(Some(_)) => {
-            // require_active rejects expiry/freeze; whoami also requires the
-            // binding to exist. Both verify the seal and authority anchor.
+    match store.require_active_resolved() {
+        // require_active rejects expiry/freeze and verifies the seal +
+        // authority anchor; whoami_from_parts then proves the binding still
+        // exists — the same verdict whoami_for gives, without a second pin
+        // read, seal check and broker round trip per poll.
+        Ok(resolved) => {
             if store
-                .require_active_resolved()
-                .and_then(|resolved| store.whoami_for(&resolved))
+                .load_binding(&resolved.session.binding_alias)
+                .and_then(|binding| Store::whoami_from_parts(resolved.session.clone(), &binding))
                 .is_ok()
             {
                 State::Pinned
@@ -52,6 +52,10 @@ fn observe(store: &Store) -> State {
                 State::Unhealthy
             }
         }
+        Err(locus_core::LocusError::NotPinned) if super::exact_session_selected() => {
+            State::Unhealthy
+        }
+        Err(locus_core::LocusError::NotPinned) => State::Unpinned,
         Err(_) => State::Unhealthy,
     }
 }

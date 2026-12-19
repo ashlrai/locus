@@ -10,7 +10,7 @@
 //! old record) is `"unknown"`; `pending_approvals` is `null` when the
 //! approvals directory cannot be read.
 use locus_core::{
-    audit_events_path, list_approvals_in, locus_home, scan_audit_events, ApprovalStatus, AuditEvent,
+    audit_events_path, list_approvals_in, locus_home, scan_audit_ops, ApprovalStatus, AuditEvent,
 };
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -19,6 +19,11 @@ use std::path::Path;
 
 /// Parsed audit records inspected per call (the most recent ones).
 const WINDOW: usize = 100;
+
+/// Fixed text (never a path or parser detail: this surface is value-free).
+const UNAVAILABLE: &str =
+    "outcome feed unavailable: the audit log under $LOCUS_HOME could not be read — \
+     run `locus doctor` to check the store, then retry `locus fleet-outcomes`";
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -80,18 +85,20 @@ fn result_of(event: &AuditEvent) -> (Result, Option<i64>) {
 /// Pending approval records, or `None` when the directory cannot be listed.
 /// A missing directory is a real zero, not unknown data.
 fn pending_approvals(home: &Path) -> Option<usize> {
-    list_approvals_in(&home.join("approvals")).ok().map(|recs| {
-        recs.into_iter()
-            .filter(|r| r.status == ApprovalStatus::Pending)
-            .count()
-    })
+    list_approvals_in(&locus_core::approvals_dir(home))
+        .ok()
+        .map(|recs| {
+            recs.into_iter()
+                .filter(|r| r.status == ApprovalStatus::Pending)
+                .count()
+        })
 }
 
 /// One pass: keep outcomes among the last `WINDOW` parsed records.
 fn scan(path: &Path) -> anyhow::Result<Option<Vec<Outcome>>> {
-    let unavailable = || anyhow::anyhow!("outcome feed unavailable");
+    let unavailable = || anyhow::anyhow!("{UNAVAILABLE}");
     let mut recent = VecDeque::with_capacity(WINDOW);
-    let present = scan_audit_events(path, |parsed, event| {
+    let present = scan_audit_ops(path, |parsed, op, line| {
         let floor = parsed.saturating_sub(WINDOW);
         while recent
             .front()
@@ -99,8 +106,13 @@ fn scan(path: &Path) -> anyhow::Result<Option<Vec<Outcome>>> {
         {
             recent.pop_front();
         }
-        if let Some(kind) = kind(&event.op) {
-            let (result, exit) = result_of(&event);
+        // Only the few exec/run lines need their `detail`; everything else
+        // was validated and classified without building a JSON tree.
+        if let Some(kind) = kind(op) {
+            let (result, exit) = match serde_json::from_str::<AuditEvent>(line) {
+                Ok(event) => result_of(&event),
+                Err(_) => (Result::Unknown, None),
+            };
             recent.push_back(Outcome {
                 position: parsed,
                 kind,
@@ -116,7 +128,7 @@ fn scan(path: &Path) -> anyhow::Result<Option<Vec<Outcome>>> {
 }
 
 pub(crate) fn run() -> anyhow::Result<()> {
-    let home = locus_home().map_err(|_| anyhow::anyhow!("outcome feed unavailable"))?;
+    let home = locus_home().map_err(|_| anyhow::anyhow!("{UNAVAILABLE}"))?;
     let scanned = scan(&audit_events_path(&home))?;
     let log = if scanned.is_some() {
         "present"

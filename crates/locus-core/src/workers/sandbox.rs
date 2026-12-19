@@ -51,10 +51,7 @@ pub fn sandbox_no_network_from_env() -> bool {
 }
 
 fn sandbox_env_value(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim();
-        value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
-    })
+    value.and_then(crate::config::parse_env_bool) == Some(true)
 }
 
 /// Effective sandbox: config/spec flag OR env.
@@ -137,6 +134,12 @@ fn select_sandbox_backend() -> Result<BackendSelection> {
     )
 }
 
+/// Fail-closed refusal when sandboxing is requested without an OS backend.
+const NO_SANDBOX_BACKEND_MSG: &str =
+    "sandbox requested but no supported OS isolation backend is available; refusing to spawn — \
+     macOS requires `sandbox-exec` and Linux requires `bwrap` (install `bubblewrap`), or check `locus doctor`; \
+     if OS sandboxing is not required, unset `LOCUS_WORKER_SANDBOX` or set `sandbox = false` in `[binding.providers.upstream]`";
+
 /// Pure selection logic (unit-testable without the host OS).
 ///
 /// - macOS: require `sandbox-exec` (fail closed).
@@ -149,11 +152,7 @@ fn select_sandbox_backend_with_probe(
     is_linux: bool,
 ) -> Result<BackendSelection> {
     if is_macos {
-        let wrapper = sandbox_exec.ok_or_else(|| {
-            LocusError::msg(
-                "sandbox requested but no supported OS isolation backend is available; refusing to spawn",
-            )
-        })?;
+        let wrapper = sandbox_exec.ok_or_else(|| LocusError::msg(NO_SANDBOX_BACKEND_MSG))?;
         return Ok(BackendSelection {
             backend: SandboxBackend::SandboxExec,
             wrapper: Some(wrapper),
@@ -172,9 +171,7 @@ fn select_sandbox_backend_with_probe(
             wrapper: None,
         });
     }
-    Err(LocusError::msg(
-        "sandbox requested but no supported OS isolation backend is available; refusing to spawn",
-    ))
+    Err(LocusError::msg(NO_SANDBOX_BACKEND_MSG))
 }
 
 fn canonical_existing_dir(path: &Path, label: &str) -> Result<PathBuf> {
@@ -733,9 +730,7 @@ fn resolve_sandbox_spawn_with_backend_opts(
             wrapper: Some(path.to_path_buf()),
         },
         None => {
-            return Err(LocusError::msg(
-                "sandbox requested but no supported OS isolation backend is available; refusing to spawn",
-            ));
+            return Err(LocusError::msg(NO_SANDBOX_BACKEND_MSG));
         }
     };
     resolve_sandbox_spawn_for(
@@ -843,20 +838,18 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
         let dir = tempdir().unwrap();
         let locus_home = dir.path().join("custom-locus-home");
-        let worker_home = locus_home.join("workers").join("sess_test");
+        let worker_home = crate::store::workers_dir(&locus_home).join("sess_test");
         let work_dir = dir.path().join("repo");
         let bin_dir = dir.path().join("toolchain").join("bin");
         fs::create_dir_all(&worker_home).unwrap();
         fs::create_dir_all(&work_dir).unwrap();
         fs::create_dir_all(&bin_dir).unwrap();
-        fs::write(locus_home.join("daemon.key"), "authority-canary").unwrap();
+        fs::write(crate::store::seal_key_path(&locus_home), "authority-canary").unwrap();
         let executable = bin_dir.join("custom-mcp");
-        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_support::write_executable_script(&executable, "#!/bin/sh\nexit 0\n", 0o755);
+        #[cfg(not(unix))]
+        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
         let backend = dir.path().join("sandbox-exec");
         fs::write(&backend, "backend").unwrap();
         (dir, worker_home, work_dir, executable, backend)
@@ -864,9 +857,7 @@ mod tests {
 
     #[cfg(unix)]
     fn make_executable(path: &Path, contents: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(path, contents).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_support::write_executable_script(path, contents, 0o755);
     }
 
     #[test]
@@ -1066,7 +1057,7 @@ mod tests {
     fn bwrap_args_bind_worker_not_bindings_and_keep_network() {
         let (dir, worker_home, work_dir, executable, _backend) = fixture();
         let locus_home = dir.path().join("custom-locus-home");
-        let bindings = locus_home.join("bindings");
+        let bindings = crate::store::bindings_dir(&locus_home);
         fs::create_dir_all(&bindings).unwrap();
         fs::write(bindings.join("acme.toml"), "alias = \"acme\"").unwrap();
 
@@ -1353,7 +1344,7 @@ mod tests {
             return;
         }
         let (dir, worker_home, work_dir, _executable, _backend) = fixture();
-        let daemon_key = dir.path().join("custom-locus-home").join("daemon.key");
+        let daemon_key = crate::store::seal_key_path(&dir.path().join("custom-locus-home"));
         let spawn = resolve_sandbox_spawn(
             "/bin/cat",
             &[daemon_key.display().to_string()],
@@ -1643,5 +1634,20 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(spawn.args[2].starts_with('/'));
+    }
+
+    #[test]
+    fn missing_sandbox_backend_error_names_requirements_and_fix() {
+        let err = select_sandbox_backend_with_probe(None, None, true, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("sandbox-exec"), "{err}");
+        assert!(err.contains("`locus doctor`"), "{err}");
+        assert!(err.contains("`LOCUS_WORKER_SANDBOX`"), "{err}");
+
+        let err_other = select_sandbox_backend_with_probe(None, None, false, false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, err_other);
     }
 }

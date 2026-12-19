@@ -12,6 +12,9 @@
 //! doctor verdict may be SAFE or WARN, but the exit status must agree with
 //! the `session_ok` the same tick reported.
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::stderr;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -31,10 +34,7 @@ impl Env {
         };
         let out = env.run(&["init", "--with-samples"]);
         assert!(out.status.success(), "{}", stderr(&out));
-        env.cap = std::fs::read_to_string(env.home().join("control_capability"))
-            .unwrap()
-            .trim()
-            .to_owned();
+        env.cap = common::read_cap(env.home()).trim().to_owned();
         env
     }
 
@@ -87,10 +87,6 @@ impl Env {
             .filter(|e| e["op"] == "watch.tick")
             .count()
     }
-}
-
-fn stderr(o: &Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
 #[test]

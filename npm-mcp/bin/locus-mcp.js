@@ -32,7 +32,7 @@ const { join } = path;
 const https = require("https");
 const crypto = require("crypto");
 
-const VERSION = "0.7.2";
+const VERSION = "0.8.0";
 const REPO = "ashlrai/locus";
 const BINARY_NAME = "locus-mcp";
 const CARGO_PACKAGE = "locus-mcp";

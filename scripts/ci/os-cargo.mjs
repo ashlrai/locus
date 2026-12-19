@@ -1,7 +1,7 @@
 // Affected-only cargo check, build, and test for one OS leg.
 // Stops at the first failure and prints that failure instead of the whole log.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,14 +60,63 @@ export function cargoArgs(verb, packages, metadata) {
   return [verb, ...selection, "--locked", ...targets];
 }
 
-function runCargo(args) {
-  const result = spawnSync("cargo", args, {
-    encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, CARGO_TERM_COLOR: "never" },
+const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+const EXIT_DRAIN_MS = 250;
+
+export function runCargo(args, options = {}) {
+  const cmd = options.command ?? "cargo";
+  const env = options.env ?? { ...process.env, CARGO_TERM_COLOR: "never" };
+  const stdoutStream = options.stdout ?? process.stdout;
+  const stderrStream = options.stderr ?? process.stderr;
+  const drainMs = options.drainMs ?? EXIT_DRAIN_MS;
+
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
+    });
+    const chunks = [];
+    let capturedBytes = 0;
+    let settled = false;
+    let drainTimer = null;
+
+    const record = (chunk) => {
+      const text = chunk.toString("utf8");
+      chunks.push(text);
+      capturedBytes += Buffer.byteLength(text, "utf8");
+      while (capturedBytes > MAX_CAPTURE_BYTES && chunks.length > 1) {
+        const dropped = chunks.shift();
+        capturedBytes -= Buffer.byteLength(dropped, "utf8");
+      }
+    };
+
+    const finish = (status, error) => {
+      if (settled) return;
+      settled = true;
+      if (drainTimer) clearTimeout(drainTimer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({ status, output: stripAnsi(chunks.join("")), error });
+    };
+
+    child.stdout?.on("data", (chunk) => {
+      stdoutStream.write(chunk);
+      record(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderrStream.write(chunk);
+      record(chunk);
+    });
+    child.on("error", (error) => finish(null, error));
+    child.on("close", (code) => finish(code, undefined));
+    // On Windows, a descendant process that inherits stdout/stderr handles can
+    // keep the pipe open after cargo exits. Resolve once buffered chunks drain.
+    child.on("exit", (code) => {
+      if (settled || drainTimer) return;
+      drainTimer = setTimeout(() => finish(code, undefined), drainMs);
+      drainTimer.unref?.();
+    });
   });
-  const output = stripAnsi(`${result.stdout ?? ""}${result.stderr ?? ""}`);
-  return { status: result.status, output, error: result.error };
 }
 
 function fail(output, status) {
@@ -119,7 +168,7 @@ export function cargoVerbs(value = process.env.CARGO_VERBS) {
   return verbs;
 }
 
-function main() {
+async function main() {
   const event = process.env.EVENT ?? "";
   const verbs = cargoVerbs();
   const files = changedFiles(event, process.env.BASE_SHA ?? "", process.env.HEAD_SHA ?? "");
@@ -134,11 +183,11 @@ function main() {
   }
   console.log(`affected crates: ${packages.join(" ")}`);
   for (const verb of verbs) {
-    const result = runCargo(cargoArgs(verb, packages, meta));
+    const result = await runCargo(cargoArgs(verb, packages, meta));
     if (result.error || result.status !== 0) fail(result.output, result.status);
     console.log(`cargo ${verb} ok (${packages.length} crate${packages.length === 1 ? "" : "s"})`);
   }
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
-if (isMain) main();
+if (isMain) await main();

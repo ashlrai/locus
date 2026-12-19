@@ -44,7 +44,7 @@ fn non_interactive_env() -> bool {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct Change {
     /// `create` | `overwrite` | `update` | `delete` | `pin` | `unpin` |
-    /// `mint` | `revoke` | `grant` | `deny` | `register` | `send` | `print`
+    /// `renew` | `mint` | `revoke` | `grant` | `deny` | `register` | `send` | `print`
     pub action: &'static str,
     /// Path, alias, session or record id the change touches.
     pub target: String,
@@ -222,7 +222,12 @@ impl Plan {
 /// home, its subdirectories and the seal key, which a dry run must not do.
 pub(crate) fn existing_store() -> Result<Store> {
     let home = locus_core::locus_home()?;
-    Store::open_existing(&home).map_err(|_| {
+    Store::open_existing(&home).map_err(|e| {
+        // A seal key that is there but refused (loose mode, symlink, corrupt)
+        // carries its own fix; `locus init` would not repair it.
+        if std::fs::symlink_metadata(locus_core::seal_key_path(&home)).is_ok() {
+            return e.into();
+        }
         anyhow!(
             "{} is not initialized: there is no Locus home to plan against — \
              run `locus init` first (preview it with `locus init --dry-run`)",

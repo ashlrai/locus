@@ -155,9 +155,12 @@ fn config_symlink_to_auth_is_rejected_without_changes() {
             .status
             .success()
     );
-    assert!(!run(home, &["pin", "personal", "--rewrite-configs"])
-        .status
-        .success());
+    let out = run(home, &["pin", "personal", "--rewrite-configs"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("it is a symlink"), "{stderr}");
+    assert!(stderr.contains("`locus pin <alias>`"), "{stderr}");
+    assert!(!stderr.contains("os error"), "{stderr}");
     assert_eq!(
         fs::read(home.join(".codex/auth.json")).unwrap(),
         canary.as_bytes()
@@ -181,9 +184,12 @@ fn config_hardlink_to_auth_is_rejected_without_changes() {
             .status
             .success()
     );
-    assert!(!run(home, &["pin", "personal", "--rewrite-configs"])
-        .status
-        .success());
+    let out = run(home, &["pin", "personal", "--rewrite-configs"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("it has multiple hard links"), "{stderr}");
+    assert!(stderr.contains("`locus pin <alias>`"), "{stderr}");
+    assert!(!stderr.contains("os error"), "{stderr}");
     assert_eq!(
         fs::read(home.join(".codex/auth.json")).unwrap(),
         canary.as_bytes()

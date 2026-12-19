@@ -123,3 +123,26 @@ fn unrelated_parsed_events_also_advance_the_window() {
     assert_eq!(got["outcomes"], json!([]));
     assert_eq!(got["counts"]["unknown"], 0);
 }
+
+#[test]
+fn unreadable_log_names_the_fix_without_the_path() {
+    let home = tempfile::Builder::new()
+        .prefix("secret-home-")
+        .tempdir()
+        .unwrap();
+    // A directory where the log file belongs cannot be read as a log.
+    fs::create_dir_all(home.path().join("audit/events.jsonl")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_locus"))
+        .arg("fleet-outcomes")
+        .env("HOME", home.path())
+        .env("LOCUS_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains("outcome feed unavailable"), "{stderr}");
+    assert!(stderr.contains("`locus doctor`"), "{stderr}");
+    assert!(stderr.contains("`locus fleet-outcomes`"), "{stderr}");
+    assert!(!stderr.contains("secret"), "{stderr}");
+}

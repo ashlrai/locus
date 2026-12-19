@@ -318,26 +318,48 @@ fn plans_and_outcomes_never_carry_refs_or_locator_names() {
 #[cfg(unix)]
 #[test]
 fn phantom_is_never_started() {
-    use std::os::unix::fs::PermissionsExt;
+    struct PathGuard(Option<std::ffi::OsString>);
+    impl Drop for PathGuard {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(old) => std::env::set_var("PATH", old),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+
     let bin = tempdir().unwrap();
     let marker = bin.path().join("invoked");
     let fake = bin.path().join("phantom");
-    fs::write(
-        &fake,
-        format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", marker.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let old = std::env::var_os("PATH").unwrap_or_default();
+    let status = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "umask 077 && rm -f -- \"$1\" && printf '%s' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+            "sh",
+        ])
+        .arg(&fake)
+        .arg(format!(
+            "#!/bin/sh\necho \"$@\" >> {}\nexit 1\n",
+            marker.display()
+        ))
+        .stdin(std::process::Stdio::null())
+        .status()
+        .expect("spawn /bin/sh to write fake phantom");
+    assert!(status.success(), "write fake phantom failed: {status}");
+
+    let old = std::env::var_os("PATH");
+    let _restore_path = PathGuard(old.clone());
     let mut paths = vec![bin.path().to_path_buf()];
-    paths.extend(std::env::split_paths(&old));
+    if let Some(ref existing) = old {
+        paths.extend(std::env::split_paths(existing));
+    }
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
 
     let f = fixture("allowed_bindings = [\"acme\", \"gone\"]\n");
     write_raw_binding(&f.store, "legacy", "LEGACY_NAME");
     let plan = plan_fixes(&f.store, &f.project, None).unwrap();
     apply_fixes(&f.store, &plan).unwrap();
-    std::env::set_var("PATH", old);
+    drop(_restore_path);
     assert!(
         !marker.exists(),
         "phantom was invoked: {:?}",

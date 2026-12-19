@@ -42,9 +42,10 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
                 let o2 = parts.next().unwrap_or(o);
                 let r2 = parts.next().unwrap_or("");
                 if r2.is_empty() {
-                    return Err(LocusError::msg(
-                        "github.check_repo: repo must be a name or owner/name",
-                    ));
+                    return Err(LocusError::msg(format!(
+                        "github.check_repo: repo `{r}` ends with `/` and names no repository — \
+                         pass `repo: \"<name>\"` with `org`, or `full_name: \"<owner>/<repo>\"`"
+                    )));
                 }
                 Ok((o2.into(), r2.into(), format!("{o2}/{r2}")))
             } else {
@@ -63,7 +64,8 @@ fn parse_repo_ref(args: &Value) -> Result<(String, String, String)> {
             Ok((o.into(), name.into(), format!("{o}/{name}")))
         }
         _ => Err(LocusError::msg(
-            "github.check_repo: provide full_name, or org+repo (or owner+repo)",
+            "github.check_repo: no repository was named — pass `full_name: \"<owner>/<repo>\"`, \
+             or `org` (alias `owner`) together with `repo`",
         )),
     }
 }
@@ -83,8 +85,8 @@ fn check_repo_allowed(
             .iter()
             .any(|o| o.eq_ignore_ascii_case(owner) || o.eq_ignore_ascii_case("*"))
     {
-        return Err(LocusError::msg(format!(
-            "scope freeze: refusing org/owner={owner:?}; binding allows orgs={orgs:?}"
+        return Err(super::scope_freeze_error(format_args!(
+            "refusing org/owner={owner:?}; binding allows orgs={orgs:?}"
         )));
     }
 
@@ -98,8 +100,8 @@ fn check_repo_allowed(
                 || (r.ends_with("/*") && r[..r.len() - 2].eq_ignore_ascii_case(owner))
         });
         if !allowed {
-            return Err(LocusError::msg(format!(
-                "scope freeze: refusing repo={full:?}; binding allows repos={repos:?}"
+            return Err(super::scope_freeze_error(format_args!(
+                "refusing repo={full:?}; binding allows repos={repos:?}"
             )));
         }
     }
@@ -242,7 +244,6 @@ mod tests {
     use crate::session::{PinSource, Session};
     use chrono::Duration;
     use std::path::Path;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
 
     const WORKER_HOME: &str = "/tmp/locus-gh-adapter-test";
     const GH_TOKEN_KEYS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"];
@@ -288,36 +289,6 @@ mod tests {
         )
     }
 
-    /// Serializes env-mutating tests in this module. Other suites never touch
-    /// the `GH_*` names, so a module-local lock is sufficient.
-    fn env_lock() -> MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Save/restore guard for process env mutated by a test — real `GH_*`
-    /// variables may exist on a developer machine and must survive the run.
-    struct EnvGuard(Vec<(&'static str, Option<String>)>);
-
-    impl EnvGuard {
-        fn capture(keys: &[&'static str]) -> Self {
-            Self(keys.iter().map(|k| (*k, std::env::var(k).ok())).collect())
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.0 {
-                match v {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
-
     // ── parse_repo_ref ────────────────────────────────────────────────
 
     #[test]
@@ -350,6 +321,28 @@ mod tests {
                 .to_string();
             assert!(err.contains("full_name"), "input {input:?} → {err}");
         }
+    }
+
+    #[test]
+    fn parse_repo_ref_missing_or_dangling_repo_names_the_arguments() {
+        for args in [
+            json!({}),
+            json!({ "org": "acme-corp" }),
+            json!({ "repo": "web" }),
+        ] {
+            let err = parse_repo_ref(&args).unwrap_err().to_string();
+            assert!(
+                err.starts_with("github.check_repo: no repository was named"),
+                "{args} → {err}"
+            );
+            assert!(err.contains("`full_name: \"<owner>/<repo>\"`"), "{err}");
+            assert!(err.contains("`org`") && err.contains("`repo`"), "{err}");
+        }
+        let err = parse_repo_ref(&json!({ "org": "acme-corp", "repo": "acme-corp/" }))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("repo `acme-corp/` ends with `/`"), "{err}");
+        assert!(err.contains("`full_name: \"<owner>/<repo>\"`"), "{err}");
     }
 
     #[test]
@@ -629,13 +622,12 @@ mod tests {
 
     #[test]
     fn isolated_env_scrubs_ambient_github_identity() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&[
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GITHUB_PERSONAL_ACCESS_TOKEN",
-            "GH_CONFIG_DIR",
-        ]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "isolated_env_scrubs_ambient_github_identity",
+        ) {
+            return;
+        }
         std::env::set_var("GH_TOKEN", "gho_ambient_canary");
         std::env::set_var("GITHUB_TOKEN", "ghp_ambient_canary");
         std::env::set_var("GITHUB_PERSONAL_ACCESS_TOKEN", "pat_ambient_canary");
@@ -683,13 +675,12 @@ mod tests {
 
     #[test]
     fn isolated_env_injects_resolved_secret_under_gh_env_names() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&[
-            "LOCUS_GH_ADAPTER_CRED",
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GITHUB_PERSONAL_ACCESS_TOKEN",
-        ]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "isolated_env_injects_resolved_secret_under_gh_env_names",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_GH_ADAPTER_CRED", "gho_locus_adapter_test_secret");
 
         let p = github_provider("env:LOCUS_GH_ADAPTER_CRED", &["acme-corp"], &[]);
@@ -720,8 +711,12 @@ mod tests {
 
     #[test]
     fn isolated_env_unset_env_ref_reports_unavailable() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&["LOCUS_GH_ADAPTER_MISSING"]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "isolated_env_unset_env_ref_reports_unavailable",
+        ) {
+            return;
+        }
         std::env::remove_var("LOCUS_GH_ADAPTER_MISSING");
 
         let p = github_provider("env:LOCUS_GH_ADAPTER_MISSING", &[], &[]);
@@ -777,8 +772,12 @@ mod tests {
 
     #[test]
     fn provider_scoped_env_carries_only_github_credentials() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&["LOCUS_GH_ADAPTER_CRED", "LOCUS_GH_ADAPTER_SB_CRED"]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "provider_scoped_env_carries_only_github_credentials",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_GH_ADAPTER_CRED", "gho_locus_adapter_test_secret");
         std::env::set_var("LOCUS_GH_ADAPTER_SB_CRED", "sbp_locus_adapter_test_secret");
 
@@ -821,8 +820,12 @@ mod tests {
 
     #[test]
     fn ci_env_map_exports_scope_and_private_config_without_secrets() {
-        let _lock = env_lock();
-        let _guard = EnvGuard::capture(&["LOCUS_GH_ADAPTER_CRED", "LOCUS_CI_ALLOW_SECRETS"]);
+        if !crate::test_support::run_in_isolated_process(
+            module_path!(),
+            "ci_env_map_exports_scope_and_private_config_without_secrets",
+        ) {
+            return;
+        }
         std::env::set_var("LOCUS_GH_ADAPTER_CRED", "gho_locus_adapter_test_secret");
         std::env::remove_var("LOCUS_CI_ALLOW_SECRETS");
 

@@ -44,7 +44,7 @@ fn write_approval(home: &Path, id: &str, binding: &str) -> PathBuf {
         "status": "pending",
         "session_id": "ses_fixture",
     });
-    let dir = home.join("approvals");
+    let dir = locus_core::approvals_dir(home);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{id}.json"));
     fs::write(&path, serde_json::to_string_pretty(&rec).unwrap()).unwrap();
@@ -52,7 +52,7 @@ fn write_approval(home: &Path, id: &str, binding: &str) -> PathBuf {
 }
 
 fn write_session(store: &locus_core::Store, alias: &str, file: &str) -> PathBuf {
-    let worker = store.home().join("workers").join(format!("w-{file}"));
+    let worker = store.workers_dir().join(format!("w-{file}"));
     fs::create_dir_all(&worker).unwrap();
     let session = locus_core::session::Session::new(
         &format!("bnd_{alias}"),
@@ -65,7 +65,7 @@ fn write_session(store: &locus_core::Store, alias: &str, file: &str) -> PathBuf 
         worker.display().to_string(),
         &store.seal_key().unwrap(),
     );
-    let path = store.home().join("sessions").join(file);
+    let path = store.sessions_dir().join(file);
     fs::write(&path, serde_json::to_string(&session).unwrap()).unwrap();
     path
 }
@@ -240,7 +240,13 @@ fn plan_is_the_default_and_leaves_every_byte() {
             let changes = plan["changes"].as_array().unwrap();
             let targets: Vec<String> = changes
                 .iter()
-                .map(|c| format!("{} {}", c["action"], c["target"]))
+                .map(|c| {
+                    format!(
+                        "{} {}",
+                        c["action"],
+                        c["target"].as_str().unwrap_or_default().replace('\\', "/")
+                    )
+                })
                 .collect();
             for needle in [
                 "delete",

@@ -5,6 +5,7 @@ Agents start here. Locus is the identity plane for coding agents: a person pins 
 | Read this | For |
 | --- | --- |
 | [copy-paste.md](copy-paste.md) | Install, JSON, MCP, the first pin |
+| [PowerShell walkthrough](copy-paste.md#pin-a-sample-on-windows) | Native Windows pin, capability and sample exec |
 | [agent-contract.md](agent-contract.md) | `--json` schemas, exit codes, dry-run |
 | [mcp.md](mcp.md) | Claude Code, Cursor, Codex, supervised launch |
 | [../llms.txt](../llms.txt) | Short index for agents |
@@ -108,9 +109,9 @@ The overview is [below](#previewing-changes-with---dry-run). Details: [dry-run m
 For people changing the dogfood, E2E, and Hub smoke scripts.
 
 - Dogfood: [temporary resources](dogfood-temporary-resources.md), [temp prefixes](dogfood-temp-prefix-reference.md), [temp failures](dogfood-temp-failures.md), [probe cleanup](dogfood-probe-cleanup.md), [probe isolation](dogfood-probe-isolation.md), [probe roles](dogfood-probe-roles.md)
-- E2E: [test map](e2e-test-map.md), [temp resource types](e2e-temp-resource-types.md), [graph isolation](e2e-graph-isolation.md), [graph lifecycle](e2e-graph-lifecycle.md), [security directories](e2e-security-directories.md), [security isolation](e2e-security-isolation.md)
+- E2E: [test map](e2e-test-map.md), [temp resource types](e2e-temp-resource-types.md), [graph isolation](e2e-graph-isolation.md), [graph lifecycle](e2e-graph-lifecycle.md), [security directories](e2e-security-directories.md)
 - Hub integration test: [isolation](hub-integration-isolation.md), [temp lifecycle](hub-integration-temp-lifecycle.md), [temp paths](hub-integration-tmpdir.md), [temp parent and prefixes](temp-parent-reference.md), [Hub test comparison](hub-test-temp-comparison.md)
-- Hub smoke: [prerequisites](hub-smoke-prerequisites.md), [output](hub-smoke-output.md), [interruption](hub-smoke-interruption.md), [cleanup review](hub-smoke-cleanup-review.md), [resources](hub-smoke-resources.md), [temp resources](hub-smoke-temp-resources.md), [resource map](hub-smoke-resource-map.md), [resource roles](hub-smoke-resource-roles.md), [temp lifecycle](hub-smoke-temp-lifecycle.md), [temp failures](hub-smoke-temp-failures.md)
+- Hub smoke: [prerequisites](hub-smoke-prerequisites.md), [output](hub-smoke-output.md), [interruption](hub-smoke-interruption.md), [cleanup review](hub-smoke-cleanup-review.md), [temp resources](hub-smoke-temp-resources.md), [resource map](hub-smoke-resource-map.md), [temp lifecycle](hub-smoke-temp-lifecycle.md), [temp failures](hub-smoke-temp-failures.md)
 
 ## Previewing changes with `--dry-run`
 
@@ -163,10 +164,16 @@ configuration instead of a plan.
   --rewrite-configs --dry-run` is also rejected.
 - `exec`, `run`, `ci run`, the `mcp` server (without a subcommand), `serve`,
   and `dashboard` cannot be previewed: they run a child or server rather than
-  produce a plan. `locus exec --dry-run -- <command>` fails its argument check
-  (exit 1); other placements and the other listed commands reject the flag as
-  a usage error (exit 2). An argument after `--` belongs to the child, so it
-  does not preview the Locus command.
+  produce a plan. On `exec`, `run` and `ci run` a `--dry-run` that lands
+  where the child command begins — `locus exec --dry-run -- <command>`,
+  `locus run -b <alias> --dry-run -- <command>` — is captured into the
+  trailing command and fails the shared "a command cannot start with `-`"
+  check (exit 1). Other placements and the other listed commands are usage
+  errors (exit 2): before the subcommand name, and on `serve`, `dashboard`
+  and the `mcp` server, the message is `unexpected argument '--dry-run'
+  found`; on `run` / `ci run` a `--dry-run` placed before the required
+  `--binding` instead reports the missing `--binding`. An argument after
+  `--` belongs to the child, so it does not preview the Locus command.
 - Read-only commands accept and ignore `--dry-run`; it does not suppress their
   normal behavior. Opening a store can create the Locus home, and session
   inspection can freeze a drifted pin as a fail-closed security measure. See the

@@ -140,8 +140,8 @@ execution with an executor capability (`LOCUS_EXECUTOR_CAPABILITY`), and only
 the children of `locus exec`, `locus run` and `locus ci run` receive one.
 Launched directly by a client, as the configs below do, the server lists the
 control tools plus `locus_providers` (10 tools for the sample `personal`
-binding), and `locus_safe_next` reports `Runtime unhealthy
-(executor_authority_unavailable)`. The same server started as
+binding), and `locus_safe_next` returns action `launch_supervised` with issue
+`executor_authority_unavailable`. The same server started as
 `locus exec -- locus-mcp` lists the binding's provider tools too (18).
 
 Those supervised children also get an isolated `HOME` under
@@ -413,10 +413,11 @@ locus agent setup --dry-run --client generic
 With the global `--json`, `locus setup` prints one JSON object instead,
 starting with `"schema": "locus.setup.v1"`:
 `{"ok", "client", "written": [paths], "serves": "control_tools", "supervised_command"}`
-after a write, or `"entry"` (mcpServers JSON) / `"entry_toml"` (Codex-style
-TOML) with `"written": []` for `--print` and `generic`. With `--dry-run` it
-prints a `locus.plan.v1` plan naming the files it would merge and writes
-nothing.
+after a write, or `"written": []` with `"entry"` (mcpServers JSON, for
+`claude`/`cursor`/`gemini`), `"entry_toml"` (Codex-style TOML, for
+`codex`/`grok`), or both (`generic`) for `--print` and `generic`. With
+`--dry-run` it prints a `locus.plan.v1` plan naming the files it would merge
+and writes nothing.
 
 Point the client at `locus-mcp` (absolute path for GUI launchers with a
 minimal PATH). `LOCUS_GROK_MCP_CONFIG` doubles as the probe override for such
@@ -435,14 +436,14 @@ the probe never guesses.
 
 ## Process lifecycle
 
-`locus-mcp` is session-scoped: it must not outlive the process that launched
-it. Whichever shutdown path fires first ends the server:
+Local pinned provider execution is tied to a live authority broker. On Unix,
+whichever of these process shutdown paths fires first ends the server:
 
 - **stdin EOF** (stdio transport) — the read loop ends when the pipe's last
   write end closes. This is the normal client-disconnect path.
 - **Parent death** — a watchdog records the parent pid at startup and exits
   the server when that process exits: kqueue `EVFILT_PROC`/`NOTE_EXIT` on
-  macOS (event-driven), a `getppid()` poll elsewhere (reparenting always
+  macOS (event-driven), a `getppid()` poll on other Unix hosts (reparenting always
   changes the observed ppid; unlike `PR_SET_PDEATHSIG` a poll cannot fire on
   a parent's *thread* exit while the process lives). Applies to both the
   stdio and HTTP transports.
@@ -457,6 +458,12 @@ upstream workers.
 A server that is already reparented at startup (launchd, systemd, or a
 double-forked daemon — `ppid == 1`) has no supervising process to watch, so
 the watchdog stays disarmed and daemon lifetime is unchanged.
+
+On Windows, stdio still exits on stdin EOF. The Unix parent-death watchdog
+is not available there; launchers manage process lifetime (for example with
+Windows Job Objects). The native Windows authority broker separately checks
+its supervisor's identity and refuses provider authority when the supervisor
+dies. A surviving MCP process does not preserve a dead pin's authority.
 
 ## HTTP transport (CI / remote agents)
 
@@ -561,7 +568,7 @@ Each tick is a JSON-RPC `notifications/message` with values-free `data`:
   "safe_next": "ready",
   "pinned": true,
   "frozen": false,
-  "version": "0.7.2"
+  "version": "0.8.0"
 }
 ```
 

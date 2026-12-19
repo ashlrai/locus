@@ -64,8 +64,8 @@ has_cmd_path() {
 
 # True if help text for a command mentions a flag substring.
 help_mentions() {
-  local cmd="$1" needle="$2"
-  "$LOCUS_BIN" "$cmd" --help 2>&1 | grep -q -- "$needle"
+  local cmd="$1" needle="$2" out
+  out="$("$LOCUS_BIN" "$cmd" --help 2>&1)" && grep -q -- "$needle" <<<"$out"
 }
 
 # ── 1. Build release binaries ────────────────────────────────────────────────
@@ -853,7 +853,7 @@ fi
   fi
   # error message check
   err="$(locus pin personal 2>&1 || true)"
-  echo "$err" | grep -qi "not allowed" || die "expected allowlist error, got: $err"
+  grep -qi "not allowed" <<< "$err" || die "expected allowlist error, got: $err"
   ok "personal blocked without --force"
 
   locus pin personal --force >/dev/null
@@ -904,17 +904,17 @@ locus pin envtest >/dev/null
 # locus exec prints a progress line on stderr; capture only child env
 exec_env="$(locus exec -- env 2>/dev/null)"
 
-echo "$exec_env" | grep -q "LOCUS_BINDING=envtest" || die "missing LOCUS_BINDING"
-echo "$exec_env" | grep -q "LOCUS_TENANT=env-tenant" || die "missing LOCUS_TENANT"
-echo "$exec_env" | grep -q "SUPABASE_ACCESS_TOKEN=${LOCUS_E2E_SUPABASE_TOKEN}" \
+grep -q "LOCUS_BINDING=envtest" <<< "$exec_env" || die "missing LOCUS_BINDING"
+grep -q "LOCUS_TENANT=env-tenant" <<< "$exec_env" || die "missing LOCUS_TENANT"
+grep -q "SUPABASE_ACCESS_TOKEN=${LOCUS_E2E_SUPABASE_TOKEN}" <<< "$exec_env" \
   || die "env: secret not injected into SUPABASE_ACCESS_TOKEN"
-echo "$exec_env" | grep -q "GH_TOKEN=${LOCUS_E2E_GH_TOKEN}" \
+grep -q "GH_TOKEN=${LOCUS_E2E_GH_TOKEN}" <<< "$exec_env" \
   || die "env: secret not injected into GH_TOKEN"
-echo "$exec_env" | grep -q "ambient-gh-must-not-leak" \
+grep -q "ambient-gh-must-not-leak" <<< "$exec_env" \
   && die "ambient GH_TOKEN leaked into isolated env" || true
-echo "$exec_env" | grep -q "ambient-sb-must-not-leak" \
+grep -q "ambient-sb-must-not-leak" <<< "$exec_env" \
   && die "ambient SUPABASE_ACCESS_TOKEN leaked" || true
-echo "$exec_env" | grep -q "AWS_PROFILE=" \
+grep -q "AWS_PROFILE=" <<< "$exec_env" \
   && die "AWS_PROFILE should be scrubbed" || true
 
 # Every command-child surface must reject resolving upstreams before any child,
@@ -972,9 +972,9 @@ assert_no_resolve_blocked() {
   ec=$?
   set -e
   [[ $ec -ne 0 ]] || die "$label allowed credential-resolving upstream"
-  echo "$output" | grep -Fq -- "--no-resolve refused $expected_surface" \
+  grep -Fq -- "--no-resolve refused $expected_surface" <<< "$output" \
     || die "$label did not report centralized fail-closed boundary: $output"
-  echo "$output" | grep -Fq "no session or credential effect occurred" \
+  grep -Fq "no session or credential effect occurred" <<< "$output" \
     || die "$label omitted no-effect contract: $output"
   [[ ! -e "$child_marker" ]] || die "$label started secret-bearing child"
 }
@@ -1046,7 +1046,7 @@ for surface in exec run ci-run; do
     exec) locus exec --no-resolve -- /bin/sh -c 'printf "%s" "${GH_TOKEN:-missing}" > "$1"' _ "$free_child_marker" >/dev/null ;;
     run)
       free_run_output="$(locus run -b noresolve-free --no-resolve --force -- /bin/sh -c 'printf "%s" "${GH_TOKEN:-missing}" > "$1"' _ "$free_child_marker" 2>&1)"
-      echo "$free_run_output" | grep -Fq "worker ensure (upstream) soft-failed" \
+      grep -Fq "worker ensure (upstream) soft-failed" <<< "$free_run_output" \
         && die "credential-free upstream failed MCP handshake: $free_run_output"
       ;;
     ci-run) locus ci run -b noresolve-free --no-resolve --force -- /bin/sh -c 'printf "%s" "${GH_TOKEN:-missing}" > "$1"' _ "$free_child_marker" >/dev/null ;;
@@ -1057,11 +1057,11 @@ done
 [[ "$(cat "$no_resolve_free_worker_marker")" == "missing" ]] \
   || die "credential-free upstream worker received GH_TOKEN"
 ok "credential-free upstream and exec/run/ci-run children remain usable without credentials"
-echo "$exec_env" | grep -q "UNLISTED_SECRET_CANARY=" \
+grep -q "UNLISTED_SECRET_CANARY=" <<< "$exec_env" \
   && die "arbitrary parent secret leaked into locus exec" || true
-echo "$exec_env" | grep -q "arbitrary-parent-secret-must-not-leak" \
+grep -q "arbitrary-parent-secret-must-not-leak" <<< "$exec_env" \
   && die "arbitrary parent secret value leaked into locus exec" || true
-echo "$exec_env" | grep -q "SUPABASE_PROJECT_REF=proj_env_e2e" \
+grep -q "SUPABASE_PROJECT_REF=proj_env_e2e" <<< "$exec_env" \
   || die "frozen project_ref missing"
 ok "exec scrubs ambient + injects env: secrets"
 
@@ -1126,7 +1126,7 @@ assert_exact_blocked() {
   ec=$?
   set -e
   [[ $ec -ne 0 ]] || die "exact session allowed $label"
-  echo "$output" | grep -Fq -- "$expected" || die "$label wrong refusal: $output"
+  grep -Fq -- "$expected" <<< "$output" || die "$label wrong refusal: $output"
   [[ ! -e "$marker" ]] || die "$label started token-bearing child: $(cat "$marker")"
 }
 
@@ -1140,8 +1140,8 @@ exact_pin_error="$(run_exact pin personal --force 2>&1)"
 exact_pin_ec=$?
 set -e
 [[ $exact_pin_ec -ne 0 ]] || die "exact session mutated global pin"
-echo "$exact_pin_error" | grep -Fq "local control operation" \
-  || echo "$exact_pin_error" | grep -Fq "LOCUS_CONTROL_CAPABILITY" \
+grep -Fq "local control operation" <<< "$exact_pin_error" \
+  || grep -Fq "LOCUS_CONTROL_CAPABILITY" <<< "$exact_pin_error" \
   || die "exact pin refusal did not name control boundary: $exact_pin_error"
 
 stripped_mutation() {
@@ -1209,9 +1209,9 @@ unpinned_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 )"
 unpinned_names="$(echo "$unpinned_out" | tool_names_from_list)"
-echo "$unpinned_names" | grep -qx 'locus_whoami' || die "unpinned missing locus_whoami"
-echo "$unpinned_names" | grep -qx 'locus_request_pin' || die "unpinned missing locus_request_pin"
-if echo "$unpinned_names" | grep -qE '^(supabase|github|vercel)\.'; then
+grep -qx 'locus_whoami' <<< "$unpinned_names" || die "unpinned missing locus_whoami"
+grep -qx 'locus_request_pin' <<< "$unpinned_names" || die "unpinned missing locus_request_pin"
+if grep -qE '^(supabase|github|vercel)\.' <<< "$unpinned_names"; then
   die "unpinned must not expose provider tools: $unpinned_names"
 fi
 while IFS= read -r n; do
@@ -1228,11 +1228,11 @@ pinned_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 )"
 pinned_names="$(echo "$pinned_out" | tool_names_from_list)"
-echo "$pinned_names" | grep -qx 'locus_whoami' || die "pinned missing locus_whoami"
-echo "$pinned_names" | grep -q 'supabase.scope' \
+grep -qx 'locus_whoami' <<< "$pinned_names" || die "pinned missing locus_whoami"
+grep -q 'supabase.scope' <<< "$pinned_names" \
   || die "pinned missing supabase.scope: names=$pinned_names response=$pinned_out"
-echo "$pinned_names" | grep -q 'github.scope' || die "pinned missing github.scope"
-echo "$pinned_names" | grep -q 'vercel.scope' || die "pinned missing vercel.scope"
+grep -q 'github.scope' <<< "$pinned_names" || die "pinned missing github.scope"
+grep -q 'vercel.scope' <<< "$pinned_names" || die "pinned missing vercel.scope"
 ok "pinned tools/list includes provider tools"
 
 # ── 7. Freeze deny project_ref ───────────────────────────────────────────────
@@ -1244,8 +1244,8 @@ freeze_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.scope","arguments":{"project_ref":"proj_evil"}}}'
 )"
 freeze_line="$(echo "$freeze_out" | tool_call_text)"
-echo "$freeze_line" | grep -q '^ERR|' || die "expected isError for freeze deny: $freeze_line"
-echo "$freeze_line" | grep -qiE 'scope freeze|proj_evil' \
+grep -q '^ERR|' <<< "$freeze_line" || die "expected isError for freeze deny: $freeze_line"
+grep -qiE 'scope freeze|proj_evil' <<< "$freeze_line" \
   || die "unexpected freeze message: $freeze_line"
 ok "scope freeze denies wrong project_ref"
 
@@ -1258,9 +1258,9 @@ ro_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.table.delete","arguments":{"table":"users"}}}'
 )"
 ro_line="$(echo "$ro_out" | tool_call_text)"
-echo "$ro_line" | grep -q '^ERR|' || die "expected read_only deny error: $ro_line"
-echo "$ro_line" | grep -q 'denied_read_only_scope' || die "missing denied_read_only_scope: $ro_line"
-if echo "$ro_line" | grep -qE 'appr_[a-f0-9]+'; then
+grep -q '^ERR|' <<< "$ro_line" || die "expected read_only deny error: $ro_line"
+grep -q 'denied_read_only_scope' <<< "$ro_line" || die "missing denied_read_only_scope: $ro_line"
+if grep -qE 'appr_[a-f0-9]+' <<< "$ro_line"; then
   die "read_only deny must not mint an approval record: $ro_line"
 fi
 ok "read_only scope hard-denies supabase.table.delete before approval gating"
@@ -1279,10 +1279,10 @@ appr_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.table.delete","arguments":{"table":"users"}}}'
 )"
 appr_line="$(echo "$appr_out" | tool_call_text)"
-echo "$appr_line" | grep -q '^ERR|' || die "expected requires_approval error: $appr_line"
-echo "$appr_line" | grep -qiE 'requires_approval|approval' \
+grep -q '^ERR|' <<< "$appr_line" || die "expected requires_approval error: $appr_line"
+grep -qiE 'requires_approval|approval' <<< "$appr_line" \
   || die "missing requires_approval: $appr_line"
-appr_id="$(echo "$appr_line" | grep -oE 'appr_[a-f0-9]+' | head -1)"
+appr_id=""; [[ "$appr_line" =~ appr_[a-f0-9]+ ]] && appr_id="${BASH_REMATCH[0]}"
 [[ -n "$appr_id" ]] || die "no approval_id in response: $appr_line"
 ok "require_approval blocked with $appr_id"
 
@@ -1296,8 +1296,8 @@ retry_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.table.delete","arguments":{"table":"users"}}}'
 )"
 retry_line="$(echo "$retry_out" | tool_call_text)"
-echo "$retry_line" | grep -q '^ERR|' || die "local advisory must not authorize: $retry_line"
-echo "$retry_line" | grep -q 'local_advisory' || die "missing advisory authority label: $retry_line"
+grep -q '^ERR|' <<< "$retry_line" || die "local advisory must not authorize: $retry_line"
+grep -q 'local_advisory' <<< "$retry_line" || die "missing advisory authority label: $retry_line"
 ok "re-call remains blocked after local advisory"
 
 # ── 9. doctor (structure + exit codes) ───────────────────────────────────────
@@ -1389,8 +1389,8 @@ else
       '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.table.delete","arguments":{"table":"users"}}}'
   )"
   dual_line="$(echo "$dual_out" | tool_call_text)"
-  echo "$dual_line" | grep -q '^ERR|' || die "expected dual require_approval: $dual_line"
-  dual_id="$(echo "$dual_line" | grep -oE 'appr_[a-f0-9]+' | head -1)"
+  grep -q '^ERR|' <<< "$dual_line" || die "expected dual require_approval: $dual_line"
+  dual_id=""; [[ "$dual_line" =~ appr_[a-f0-9]+ ]] && dual_id="${BASH_REMATCH[0]}"
   [[ -n "$dual_id" ]] || die "no approval_id for dual: $dual_line"
   ok "dual_control blocked with $dual_id"
 
@@ -1442,8 +1442,8 @@ assert r.get("authoritative_grants") == 0, r
       '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.table.delete","arguments":{"table":"users"}}}'
   )"
   retry_dual_line="$(echo "$retry_dual" | tool_call_text)"
-  echo "$retry_dual_line" | grep -q '^ERR|' || die "local labels must not satisfy dual control: $retry_dual_line"
-  echo "$retry_dual_line" | grep -q 'local_advisory' || die "missing advisory authority label: $retry_dual_line"
+  grep -q '^ERR|' <<< "$retry_dual_line" || die "local labels must not satisfy dual control: $retry_dual_line"
+  grep -q 'local_advisory' <<< "$retry_dual_line" || die "missing advisory authority label: $retry_dual_line"
   ok "dual-control call remains blocked after two local labels"
 
   # Forge the strongest same-user JSON record after a caller-controlled
@@ -1473,9 +1473,9 @@ PY
       '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"supabase.table.delete","arguments":{"table":"users"}}}'
   )"
   forged_retry_line="$(echo "$forged_retry" | tool_call_text)"
-  echo "$forged_retry_line" | grep -q '^ERR|' \
+  grep -q '^ERR|' <<< "$forged_retry_line" \
     || die "forged same-user approval JSON authorized provider execution: $forged_retry_line"
-  echo "$forged_retry_line" | grep -q '"authoritative_grants":0' \
+  grep -q '"authoritative_grants":0' <<< "$forged_retry_line" \
     || die "forged record did not surface zero authority: $forged_retry_line"
   ok "forged future-dated external labels remain non-authoritative"
 fi
@@ -1523,7 +1523,7 @@ if has_cmd enter; then
   locus leave >/dev/null 2>&1 || true
   if locus enter personal >/dev/null 2>&1 || locus enter -- personal >/dev/null 2>&1; then
     st="$(locus status --oneline 2>/dev/null || true)"
-    echo "$st" | grep -qi personal || die "enter personal → expected personal pin, got: $st"
+    grep -qi personal <<< "$st" || die "enter personal → expected personal pin, got: $st"
     ok "enter personal"
   else
     skip "enter present but invocation failed (API may differ)"
@@ -1589,7 +1589,7 @@ final_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 )"
 final_names="$(echo "$final_out" | tool_names_from_list)"
-if echo "$final_names" | grep -qE '^(supabase|github|vercel)\.'; then
+if grep -qE '^(supabase|github|vercel)\.' <<< "$final_names"; then
   die "after leave, provider tools still listed"
 fi
 ok "after leave, MCP control-only again"
@@ -1605,7 +1605,7 @@ else
   if [[ -z "$notify_json" ]]; then
     # Text fallback: must mention off/disabled
     notify_txt="$(locus notify status 2>/dev/null || true)"
-    echo "$notify_txt" | grep -qiE 'off|disabled' \
+    grep -qiE 'off|disabled' <<< "$notify_txt" \
       || die "notify status should report disabled by default: $notify_txt"
     ok "notify status text shows disabled (default)"
   else
@@ -1643,7 +1643,7 @@ else
     skip "graph present but export invocation failed (API may differ)"
   else
     # Magic / size sanity
-    head -c 12 "$graph_path" | grep -q 'LOCUSGRAPH' \
+    grep -q 'LOCUSGRAPH' <<<"$(head -c 12 "$graph_path")" \
       || die "graph export missing LOCUSGRAPH magic"
     ok "graph export wrote $(wc -c <"$graph_path" | tr -d ' ') bytes (LOCUSGRAPH)"
     # Import into same home: existing bindings skip without --force (still exit 0)
@@ -1751,7 +1751,7 @@ hb_list_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 )"
 hb_names="$(echo "$hb_list_out" | tool_names_from_list)"
-if ! echo "$hb_names" | grep -qx 'locus_heartbeat'; then
+if ! grep -qx 'locus_heartbeat' <<< "$hb_names"; then
   skip "locus_heartbeat MCP tool not available"
 else
   hb_out="$(
@@ -1761,7 +1761,7 @@ else
       '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"locus_heartbeat","arguments":{}}}'
   )"
   hb_line="$(echo "$hb_out" | tool_call_text)"
-  echo "$hb_line" | grep -q '^OK|' || die "locus_heartbeat expected success: $hb_line"
+  grep -q '^OK|' <<< "$hb_line" || die "locus_heartbeat expected success: $hb_line"
   # Body should be JSON-ish drift/runtime summary without secret values
   echo "$hb_line" | python3 -c '
 import json, sys, re
@@ -2281,7 +2281,7 @@ sn_list_out="$(
     '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 )"
 sn_names="$(echo "$sn_list_out" | tool_names_from_list)"
-if ! echo "$sn_names" | grep -qx 'locus_safe_next'; then
+if ! grep -qx 'locus_safe_next' <<< "$sn_names"; then
   skip "locus_safe_next MCP tool not available"
 else
   # Unpinned: safe_next should recommend enter / re_pin style action (isError ok)
@@ -2450,7 +2450,7 @@ print("notify still effective=%s config_enabled=%s" % (eff, d.get("config_enable
     ok "notify still disabled by default after full e2e suite"
   else
     notify_txt="$(locus notify status 2>/dev/null || true)"
-    echo "$notify_txt" | grep -qiE 'off|disabled' \
+    grep -qiE 'off|disabled' <<< "$notify_txt" \
       || die "notify should remain disabled after suite: $notify_txt"
     ok "notify still disabled (text) after full e2e suite"
   fi
@@ -2461,7 +2461,8 @@ fi
 # LOCUS_MCP_HTTP_TOKEN, assert fail-closed auth, Mcp-Session-Id mint, and
 # optional GET /mcp/sse?once=1 (skips if the endpoint is not built yet).
 log "30. locus-mcp --http session + SSE (optional)"
-if ! "$MCP_BIN" --help 2>&1 | grep -qE -- '--http(\s|=|$)'; then
+mcp_help="$("$MCP_BIN" --help 2>&1 || true)"
+if ! grep -qE -- '--http(\s|=|$)' <<<"$mcp_help"; then
   skip "locus-mcp --http not available"
 elif ! command -v curl >/dev/null 2>&1; then
   skip "curl not available for HTTP MCP probes"
@@ -2654,7 +2655,8 @@ fi
 # per-tenant whoami isolation, tenantless 401, cross-tenant 403, and
 # revocation → 401 while the surviving tenant keeps working.
 log "31. locus-mcp --http --multi-tenant grants (optional)"
-if ! "$MCP_BIN" --help 2>&1 | grep -qE -- '--multi-tenant'; then
+mcp_help="$("$MCP_BIN" --help 2>&1 || true)"
+if ! grep -qE -- '--multi-tenant' <<<"$mcp_help"; then
   skip "locus-mcp --multi-tenant not available"
 elif ! has_cmd_path mcp mint; then
   skip "locus mcp mint not available"
@@ -2677,8 +2679,8 @@ else
   mt_token_b="$(printf '%s' "$mt_mint_b" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
   [[ "$mt_token_a" == lmt_* && "$mt_token_b" == lmt_* ]] \
     || die "mcp mint did not return lmt_ tenant tokens"
-  printf '%s%s' "$mt_mint_a" "$mt_mint_b" \
-    | grep -Eq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|"credential_ref"|phm:|env:|test:' \
+  grep -Eq 'ghp_|sk-[a-zA-Z0-9]{10,}|xox[baprs]-|"credential_ref"|phm:|env:|test:' \
+    <<<"${mt_mint_a}${mt_mint_b}" \
     && die "mcp mint leaked secret or locator material" || true
   ok "minted tenant grants for personal + acme (lmt_ tokens, no locators)"
 
