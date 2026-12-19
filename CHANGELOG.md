@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/install.sh` hashes the archive from stdin. GNU `sha256sum` escapes
+  a path that holds a backslash or newline and prefixes the digest with `\`,
+  so a `TMPDIR` like that made every install fail with a false checksum
+  mismatch. A checksum tool that fails or prints something other than a
+  64-digit digest, or an unreadable sidecar, now stops the install with its
+  own message ([#169](https://github.com/ashlrai/locus/issues/169)).
+
 ## [0.8.0] - 2026-12-17
 
 Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.
