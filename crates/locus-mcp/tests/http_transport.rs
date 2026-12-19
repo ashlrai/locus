@@ -43,7 +43,7 @@ impl HttpServer {
         loop {
             match Self::try_spawn(token, home, extra_env) {
                 Ok(server) => return server,
-                Err(err) if err.contains("Address already in use") && attempts < 5 => {
+                Err(err) if err.contains("already in use") && attempts < 5 => {
                     attempts += 1;
                 }
                 Err(err) => panic!("{err}"),
