@@ -1070,12 +1070,23 @@ impl Store {
         let plain = envelope.to_json_bytes()?;
         let encrypted = encrypt_graph(&plain, passphrase)?;
 
-        if let Some(parent) = out.parent() {
-            if !parent.as_os_str().is_empty() {
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)?;
             }
-        }
-        fs::write(out, &encrypted)?;
+            fs::write(out, &encrypted)
+        };
+        write().map_err(|e| {
+            let why = if out.is_dir() {
+                "that path is a directory, not a file".to_string()
+            } else {
+                e.to_string()
+            };
+            LocusError::msg(format!(
+                "cannot write graph file {}: {why} — nothing was exported; choose a file path in a directory you can write to, then re-run `locus graph export --out <file>`",
+                out.display()
+            ))
+        })?;
 
         let binding_aliases: Vec<String> =
             envelope.bindings.iter().map(|b| b.alias.clone()).collect();

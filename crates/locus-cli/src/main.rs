@@ -2687,6 +2687,23 @@ fn missing_control_capability_persist_error() -> anyhow::Error {
 /// Alias ergonomics for enter/pin: a bare BindingNotFound becomes a message
 /// listing known aliases plus a nearest-match suggestion. Never alters the
 /// fail-closed outcome — only the operator-facing text.
+/// `Store::migrate_legacy_credential_refs`, except that an alias with no
+/// binding file reads as "binding not found" (with the known aliases) instead
+/// of the migration's fail-closed "unreadable".
+fn migrate_credential_refs(
+    s: &Store,
+    alias: &str,
+    write: bool,
+) -> Result<locus_core::CredentialRefMigration> {
+    if !s.bindings_dir().join(format!("{alias}.toml")).exists() {
+        return Err(with_alias_suggestions(
+            s,
+            LocusError::BindingNotFound(alias.into()),
+        ));
+    }
+    Ok(s.migrate_legacy_credential_refs(alias, write)?)
+}
+
 fn with_alias_suggestions(s: &Store, err: locus_core::LocusError) -> anyhow::Error {
     if let locus_core::LocusError::BindingNotFound(missing) = &err {
         let add_alias = locus_core::recovery::alias_or_placeholder(missing);
@@ -6273,12 +6290,15 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
             require_signed,
         } => {
             let (source_label, manifest) = if let Some(p) = path {
-                let body = std::fs::read_to_string(&p)
-                    .with_context(|| format!("read adapter manifest {}", p.display()))?;
-                (
-                    p.display().to_string(),
-                    parse_manifest(&body).context("parse adapter manifest")?,
-                )
+                let body =
+                    read_user_file("adapter manifest", &p, "locus adapter verify --path <file>")?;
+                let manifest = parse_manifest(&body).with_context(|| {
+                    format!(
+                        "{} is not an adapter manifest (TOML with [[adapter]] entries); fix the line below, or run `locus adapter verify` without --path to check the built-in catalog",
+                        p.display()
+                    )
+                })?;
+                (p.display().to_string(), manifest)
             } else {
                 (
                     "builtin:adapters/manifest.toml".into(),
@@ -6411,12 +6431,17 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
             if sign {
                 // Key material comes from a file (--key) or the env var — it is
                 // parsed in memory and NEVER printed, logged, or generated here.
-                let raw = if let Some(key_path) = &key {
-                    std::fs::read_to_string(key_path)
-                        .with_context(|| format!("read signing key file {}", key_path.display()))?
+                const RERUN: &str = "locus adapter registry export --sign --key <ed25519-key-file>";
+                let (raw, key_source) = if let Some(key_path) = &key {
+                    (
+                        read_user_file("signing key file", key_path, RERUN)?,
+                        key_path.display().to_string(),
+                    )
                 } else {
                     match env::var(LOCUS_REGISTRY_SIGNING_KEY_ENV) {
-                        Ok(v) if !v.trim().is_empty() => v,
+                        Ok(v) if !v.trim().is_empty() => {
+                            (v, LOCUS_REGISTRY_SIGNING_KEY_ENV.to_string())
+                        }
                         _ => bail!(
                             "--sign requires a signing key: pass --key <file> or set \
                              {LOCUS_REGISTRY_SIGNING_KEY_ENV} (refusing to export without one) — \
@@ -6424,8 +6449,12 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
                         ),
                     }
                 };
-                let signing_key =
-                    parse_ed25519_signing_key(&raw).context("parse ed25519 signing key")?;
+                // Names where the key came from, never the key material.
+                let signing_key = parse_ed25519_signing_key(&raw).with_context(|| {
+                    format!(
+                        "{key_source} does not hold a usable signing key; it must contain only the 32-byte ed25519 seed as base64 or 64 hex characters (a new one: `openssl rand -base64 32 > <ed25519-key-file>`), then re-run `{RERUN}`"
+                    )
+                })?;
                 sign_release_manifest(&mut manifest, &key_id, &signing_key);
             }
 
@@ -6433,8 +6462,11 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
             let signed_label = if sign { "signed" } else { "unsigned" };
 
             if let Some(out_path) = out {
-                std::fs::write(&out_path, &body)
-                    .with_context(|| format!("write manifest {}", out_path.display()))?;
+                write_file_with_parents(
+                    &out_path,
+                    &body,
+                    "locus adapter registry export --out <file>",
+                )?;
                 if json {
                     println!(
                         "{}",
@@ -6475,9 +6507,17 @@ fn cmd_adapter_registry(sub: AdapterRegistryCmd, json: bool) -> Result<()> {
 }
 
 fn cmd_adapter_verify_manifest(file: &Path, allow_unsigned: bool, json: bool) -> Result<()> {
-    let body = std::fs::read_to_string(file)
-        .with_context(|| format!("read release manifest {}", file.display()))?;
-    let manifest = parse_release_manifest(&body).context("parse release manifest")?;
+    let body = read_user_file(
+        "release manifest",
+        file,
+        "locus adapter verify-manifest <file>",
+    )?;
+    let manifest = parse_release_manifest(&body).with_context(|| {
+        format!(
+            "{} is not a Locus release manifest; pass a file written by `locus adapter registry export --out <file>`",
+            file.display()
+        )
+    })?;
 
     // Fresh merge of file + env trust keys each invocation.
     let store = Store::open_default().context("open LOCUS_HOME")?;
@@ -6860,7 +6900,7 @@ fn cmd_binding(sub: BindingCmd, json: bool, dry_run: bool) -> Result<()> {
         }
         BindingCmd::MigrateCredentialRefs { alias, write } if dry_run => {
             // The preview (`write = false`) is the migration's own read-only mode.
-            let result = s.migrate_legacy_credential_refs(&alias, false)?;
+            let result = migrate_credential_refs(&s, &alias, false)?;
             let mut plan =
                 dry_run::Plan::new(format!("locus binding migrate-credential-refs {alias}"));
             if result.migrated > 0 {
@@ -6879,7 +6919,7 @@ fn cmd_binding(sub: BindingCmd, json: bool, dry_run: bool) -> Result<()> {
             plan.with("migration", &result).emit(json)?;
         }
         BindingCmd::MigrateCredentialRefs { alias, write } => {
-            let result = s.migrate_legacy_credential_refs(&alias, write)?;
+            let result = migrate_credential_refs(&s, &alias, write)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&result)?);
             } else if result.written {
@@ -9096,7 +9136,7 @@ fn cmd_agent_setup(
     actions.push(format!("agent guidance → {}", agent_path.display()));
     plan.write_file(&agent_path, Some("agent guidance".into()));
     if apply {
-        write_file_with_parents(&agent_path, agent_md_content())?;
+        write_file_with_parents(&agent_path, agent_md_content(), "locus agent setup --apply")?;
     }
 
     if write_workspace {
@@ -9304,7 +9344,11 @@ fn merge_codex_mcp(path: &std::path::Path, bin: &str, client: &str) -> Result<()
     env.insert("LOCUS_AUTO_PIN", value("cwd"));
     env.insert("LOCUS_CLIENT", value(client));
 
-    write_file_with_parents(path, doc.to_string())?;
+    write_file_with_parents(
+        path,
+        doc.to_string(),
+        &format!("locus setup --client {client}"),
+    )?;
     Ok(())
 }
 
@@ -10536,19 +10580,57 @@ struct EventsExportArgs {
     url: Option<String>,
 }
 
-/// Write `body` to `path`, creating missing parent directories first.
-fn write_file_with_parents(path: &std::path::Path, body: impl AsRef<[u8]>) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
+/// Why a path the operator named could not be read or written, in words.
+/// The directory check comes first: opening a directory as a file is
+/// `IsADirectory` on Unix but `PermissionDenied` on Windows.
+fn path_failure(path: &Path, e: &io::Error) -> String {
+    if path.is_dir() {
+        return "that path is a directory, not a file".into();
+    }
+    // A file where a parent directory should be: the OS says only "File
+    // exists" or "Not a directory" without naming which component.
+    if let Some(file) = path.ancestors().skip(1).find(|a| a.is_file()) {
+        return format!("{} is a file, not a directory", file.display());
+    }
+    match e.kind() {
+        io::ErrorKind::NotFound => "no such file or directory".into(),
+        io::ErrorKind::PermissionDenied => "permission denied".into(),
+        _ => e.to_string(),
+    }
+}
+
+/// Read a file the operator named on the command line. A failure names the
+/// path, the reason and the command to re-run; it never echoes file content.
+fn read_user_file(what: &str, path: &Path, rerun: &str) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|e| {
+        anyhow!(
+            "cannot read {what} {}: {} — check the path (relative paths resolve from the current directory), then re-run `{rerun}`",
+            path.display(),
+            path_failure(path, &e)
+        )
+    })
+}
+
+/// Write `body` to `path`, creating missing parent directories first. A
+/// failure names the path, the reason and the command to re-run.
+fn write_file_with_parents(path: &Path, body: impl AsRef<[u8]>, rerun: &str) -> Result<()> {
+    let write = || -> io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-    }
-    std::fs::write(path, body)?;
-    Ok(())
+        std::fs::write(path, body)
+    };
+    write().map_err(|e| {
+        anyhow!(
+            "cannot write {}: {} — nothing was written; choose a file path in a directory you can write to, then re-run `{rerun}`",
+            path.display(),
+            path_failure(path, &e)
+        )
+    })
 }
 
 fn write_events_export_file(path: &std::path::Path, body: &str) -> Result<()> {
-    write_file_with_parents(path, body)?;
+    write_file_with_parents(path, body, "locus events export --out <file>")?;
     eprintln!(
         "{} wrote {} ({} bytes)",
         "events export".magenta().bold(),
@@ -10609,7 +10691,7 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
             }
 
             if let Some(path) = target {
-                write_file_with_parents(&path, &pretty)?;
+                write_file_with_parents(&path, &pretty, "locus forensics export --out <file>")?;
                 if json {
                     // Still emit path metadata as JSON for machine consumers.
                     println!(
