@@ -308,9 +308,12 @@ pub fn resolve_passphrase() -> Result<Zeroizing<String>> {
         eprint!("Graph passphrase: ");
         let _ = io::stderr().flush();
         let mut line = String::new();
-        io::stdin()
-            .read_line(&mut line)
-            .map_err(|e| LocusError::msg(format!("read passphrase: {e}")))?;
+        io::stdin().read_line(&mut line).map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read the graph passphrase from the terminal ({e}); set \
+                     {ENV_PASSPHRASE} in the environment and re-run the command"
+            ))
+        })?;
         let p = line.trim_end_matches(['\r', '\n']).to_string();
         if p.is_empty() {
             return Err(empty_passphrase());
