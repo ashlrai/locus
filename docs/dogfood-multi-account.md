@@ -16,7 +16,12 @@ no cross-binding credentials.
 This path **does not** require Claude Code *and* Cursor at once. Wire **at
 least one** supported client (`claude`, `cursor`, `codex`, `grok` or `gemini`)
 so `locus agent report` can reach `ready`; the multi-account script itself is
-CLI-only. `generic` is an accepted `--client` value for other stdio clients.
+CLI-only. `generic` is the one obvious fallback for any other stdio MCP client:
+
+```bash
+locus setup --client generic
+```
+
 It prints the entry to paste; Locus does not know where that client stores
 config, so it cannot write or verify the entry.
 

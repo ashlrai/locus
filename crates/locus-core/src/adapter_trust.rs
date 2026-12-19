@@ -150,10 +150,10 @@ pub fn load_trust_keys_file(path: &Path) -> Result<Vec<RegistryTrustKey>> {
     }
     let body = fs::read_to_string(path).map_err(|e| {
         LocusError::msg(format!(
-            "cannot read adapter trust keys {p}: {e} — check it with `ls -l {p}`; if the file \
-             is damaged, move it aside (`mv {p} {p}.bad`) and re-add keys with \
-             `locus adapter trust add`",
-            p = path.display()
+            "cannot read adapter trust keys {}: {e}; check the file is readable by you \
+             (`chmod 600 {}`), then re-run `locus adapter trust list`",
+            path.display(),
+            path.display()
         ))
     })?;
     let doc = parse_trust_keys_file(&body).map_err(|e| {
@@ -250,7 +250,8 @@ pub fn save_trust_keys_file(path: &Path, keys: &[RegistryTrustKey]) -> Result<()
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             LocusError::msg(format!(
-                "create adapter trust dir {}: {e}",
+                "cannot create adapter trust directory {}: {e}; make its parent writable \
+                 (or set LOCUS_HOME to a directory you own), then re-run the command",
                 parent.display()
             ))
         })?;
@@ -262,7 +263,12 @@ pub fn save_trust_keys_file(path: &Path, keys: &[RegistryTrustKey]) -> Result<()
                 .permissions();
             perms.set_mode(0o700);
             fs::set_permissions(parent, perms).map_err(|e| {
-                LocusError::msg(format!("chmod trust dir {}: {e}", parent.display()))
+                LocusError::msg(format!(
+                    "cannot restrict adapter trust directory {} to your user: {e}; run \
+                     `chmod 700 {}` as its owner, then re-run the command",
+                    parent.display(),
+                    parent.display()
+                ))
             })?;
         }
     }
@@ -275,8 +281,13 @@ pub fn save_trust_keys_file(path: &Path, keys: &[RegistryTrustKey]) -> Result<()
 # CLI: locus adapter trust list | trust add --id <id> --ed25519-pub <b64>\n\
 # Docs: docs/adapter-sdk.md\n\n";
     let full = format!("{header}{body}");
-    crate::fs_atomic::write_private(path, full.as_bytes())
-        .map_err(|e| LocusError::msg(format!("write {}: {e}", path.display())))
+    crate::fs_atomic::write_private(path, full.as_bytes()).map_err(|e| {
+        LocusError::msg(format!(
+            "cannot write adapter trust keys {}: {e}; make the file and its directory \
+             writable by you, then re-run `locus adapter trust add --id <id> --ed25519-pub <b64>`",
+            path.display()
+        ))
+    })
 }
 
 /// Add (or replace) an ed25519 public trust key in `$LOCUS_HOME/trust/adapter-keys.toml`.
@@ -352,6 +363,39 @@ pub fn list_trust_keys_with_origin(locus_home: &Path) -> Result<Vec<TrustKeyList
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trust_file_failures_name_the_path_and_the_fix_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("adapter-keys.toml");
+        fs::write(&path, "version = [").unwrap();
+        let err = load_trust_keys_file(&path).unwrap_err().to_string();
+        assert!(err.contains("not valid TOML"), "{err}");
+        assert!(
+            err.contains("`locus adapter trust add --id <id> --ed25519-pub <base64-key>`"),
+            "{err}"
+        );
+
+        // A directory where the file should be: unreadable, names the path + command.
+        let as_dir = dir.path().join("keys-dir.toml");
+        fs::create_dir(&as_dir).unwrap();
+        let err = load_trust_keys_file(&as_dir).unwrap_err().to_string();
+        assert!(err.contains("cannot read adapter trust keys"), "{err}");
+        assert!(err.contains(&as_dir.display().to_string()), "{err}");
+        assert!(err.contains("`locus adapter trust list`"), "{err}");
+
+        // A file where the trust directory should be: cannot create it.
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, "x").unwrap();
+        let err = save_trust_keys_file(&blocker.join("trust").join("k.toml"), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("cannot create adapter trust directory"),
+            "{err}"
+        );
+        assert!(err.contains("LOCUS_HOME"), "{err}");
+    }
     use crate::adapter_registry::{
         ed25519_public_key_b64, sign_entry_ed25519, verify_entry_with_keys, AdapterManifestEntry,
         EntryVerifyStatus,
@@ -598,7 +642,7 @@ mod tests {
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
         assert!(err.contains(&path.display().to_string()), "{err}");
         assert!(err.contains("cannot read"), "{err}");
-        assert!(err.contains("`locus adapter trust add`"), "{err}");
+        assert!(err.contains("`locus adapter trust list`"), "{err}");
     }
 
     #[test]

@@ -116,10 +116,11 @@ fn last_mac(raw: &str, log: &Path) -> Result<String> {
         Some(line) => {
             let rec: InjectionRecord = serde_json::from_str(line).map_err(|e| {
                 LocusError::msg(format!(
-                    "credential audit log {p} has a malformed last line ({e}); Locus fails \
-                     closed because each record is signed against the previous one — move the \
-                     log aside with `mv {p} {p}.bad` and it is rebuilt on the next write",
-                    p = log.display()
+                    "credential audit log is unreadable ({e}): its last line was edited or \
+                     truncated, so injection is refused (fail closed); move {} aside (keep it \
+                     as evidence) and re-run the command to start a fresh chain, or set \
+                     `[credential_audit] enabled = false` in $LOCUS_HOME/config.toml",
+                    log.display()
                 ))
             })?;
             Ok(rec.mac)
@@ -294,6 +295,27 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[test]
+    fn damaged_log_names_the_file_and_the_fix() {
+        let d = tempdir().unwrap();
+        record(d.path(), &inj("github", "env:EXAMPLE_GH")).unwrap();
+        let path = log_path(d.path());
+        let mut raw = fs::read_to_string(&path).unwrap();
+        raw.push_str("{not json\n");
+        fs::write(&path, raw).unwrap();
+        let err = record(d.path(), &inj("vercel", "env:EXAMPLE_VC"))
+            .unwrap_err()
+            .to_string();
+        for needle in [
+            "unreadable",
+            "fail closed",
+            "credential-injections.jsonl",
+            "enabled = false",
+        ] {
+            assert!(err.contains(needle), "missing {needle:?}: {err}");
+        }
+    }
+
     fn inj<'a>(provider: &'a str, cref: &'a str) -> Injection<'a> {
         Injection {
             session_id: "ses_test",
@@ -326,12 +348,12 @@ mod tests {
         let err = record(d.path(), &inj("vercel", "env:EXAMPLE_VC"))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("malformed last line"), "{err}");
+        assert!(err.contains("last line was edited or truncated"), "{err}");
         assert!(
             err.contains(&log_path(d.path()).display().to_string()),
             "{err}"
         );
-        assert!(err.contains(".bad`"), "{err}");
+        assert!(err.contains("aside (keep it as evidence)"), "{err}");
     }
 
     #[test]
