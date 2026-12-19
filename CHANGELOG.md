@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `locus onboard --yes` checks every saved draft in full before it writes
+  the first binding. A draft with an empty `tenant` passed the check and was
+  refused only when saved, after the drafts ahead of it had been written.
+- `locus onboard` skips detected names that contain control characters or
+  are longer than 64 bytes. AWS profile names and the server names in a
+  repository's `.mcp.json` were printed to the terminal as found, escape
+  sequences included.
 - `locus verify session` prints the doctor verdict as `SAFE`, `WARN` or
   `UNSAFE` in its human report, matching `locus doctor`, `locus watch` and
   the docs. It printed `Safe`, `Warn` or `Unsafe`.
@@ -40,6 +47,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `renew` plan action, the `doctor --fix` text output without a home,
   which npm wrapper links at postinstall (AGENTS.md) and which CI jobs run
   tests (CONTRIBUTING.md).
+
+### Removed
+
+- Four repository files that nothing linked to or displayed:
+  `DESIGN-onboarding-wizard.md` and `DESIGN-adapter-marketplace.md` (the
+  pre-0.5.1 proposals; `docs/onboarding.md` and `docs/adapters.md` describe
+  what shipped), and `docs/assets/locus-demo.gif` with the `demo.tape` that
+  rendered it (the README shows the SVG figures instead). No binary, package
+  or published page changes.
 
 ## [0.8.0] - 2026-12-17
 

@@ -4532,10 +4532,10 @@ const CI_RUN_USAGE: &str = "no command given. Usage: locus ci run -b <alias> -- 
 const RUN_USAGE: &str = "no command given. Usage: locus run -b <alias> -- <command> [args...]  (example: locus run -b personal -- env)";
 const NO_INDEXES: &str =
     "no community indexes configured; add one with `locus adapter registry index add <HTTPS URL>`";
-const INSTALL_DECLINED: &str = "installation declined; nothing was installed — re-run `locus adapter install <id>` and answer y, or pass `--yes` after reviewing the manifest";
-const REMOVAL_DECLINED: &str = "removal declined; the adapter is still installed — re-run `locus adapter uninstall <id>` and answer y, or pass `--yes`";
-const ALIAS_ABORTED: &str = "aborted — nothing written; re-run `locus binding add` and pick a different alias, or confirm with y";
-const WRITE_ABORTED: &str = "aborted — nothing written; re-run `locus binding add` and answer y to write it (`--force` replaces an existing binding without the prompt)";
+const INSTALL_DECLINED: &str = "installation declined; nothing was installed — re-run `locus adapter install <id>` to review again, or add `--yes` once you have read the command, args and sandbox policy";
+const REMOVAL_DECLINED: &str = "removal declined; the adapter is still installed — re-run `locus adapter uninstall <id>` and answer y, or pass `--yes` to remove it";
+const ALIAS_ABORTED: &str = "aborted — nothing written; re-run `locus binding add` and answer y to keep this alias, or choose a different alias";
+const WRITE_ABORTED: &str = "aborted — nothing written; re-run `locus binding add` and answer y to write it (`--force` replaces an existing binding)";
 const NO_TRUST_KEYS: &str = "install requires explicit trusted publisher trust keys and none is configured; add one with `locus adapter trust add` after verifying it out of band";
 
 fn pin_check_failed_message(issues: &[String]) -> String {
@@ -6057,7 +6057,6 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
     }
     for draft in &plan.bindings {
         draft.validate()?;
-        validate_name_component("alias", &draft.alias)?;
         if !draft.credential_ref.starts_with("env:") {
             bail!(
                 "saved plan binding `{}` uses credential reference `{}`, which is not supported (phm: references cannot be resolved yet); discard the plan with `locus onboard --reset` and re-enter it with an `env:VAR_NAME` reference",

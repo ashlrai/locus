@@ -86,7 +86,7 @@ pub fn verify_ticket(key: &SealKey, ticket: &CapabilityTicket) -> Result<()> {
         return Err(LocusError::msg("capability ticket_id has invalid prefix"));
     }
     if ticket.is_expired() {
-        return Err(LocusError::msg("capability ticket expired"));
+        return Err(LocusError::msg("capability ticket expired (tickets are short-lived); retry the tool call so a fresh one is minted"));
     }
     let material = CapabilityTicket::material(
         &ticket.session_id,
@@ -96,7 +96,7 @@ pub fn verify_ticket(key: &SealKey, ticket: &CapabilityTicket) -> Result<()> {
     );
     let expected = ticket_id_from_material(key, &material);
     if !crate::seal::constant_time_eq(expected.as_bytes(), ticket.ticket_id.as_bytes()) {
-        return Err(LocusError::msg("capability ticket HMAC mismatch"));
+        return Err(LocusError::msg("capability ticket HMAC mismatch: it was minted under a different session key or altered; re-pin with `locus enter <alias>` and retry the tool call"));
     }
     Ok(())
 }

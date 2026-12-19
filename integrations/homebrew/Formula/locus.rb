@@ -1,7 +1,7 @@
 # Locus — Homebrew formula
 #
 # Mirrored for review in the main repo. Ship by copying into
-# ashlrai/homebrew-ashlr (or ashlrai/homebrew-locus). See
+# ashlrai/homebrew-tap. See
 # integrations/homebrew/README.md and docs/RELEASE.md.
 #
 # === v0.5.0 historical release procedure ===

@@ -165,10 +165,10 @@ fn rewrite_toml(source: &str, binary: &str) -> Result<String> {
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| match e.span() {
             Some(span) => anyhow!(
-                "invalid TOML config at line {}",
+                "invalid TOML config at line {}; fix that line (or move the file aside) and re-run",
                 source[..span.start.min(source.len())].matches('\n').count() + 1
             ),
-            None => anyhow!("invalid TOML config"),
+            None => anyhow!("invalid TOML config; fix the file (or move it aside) and re-run"),
         })?;
     if let Some(servers) = doc
         .get_mut("mcp_servers")
@@ -417,7 +417,10 @@ mod tests {
         let err = rewrite_toml(source, "/native/locus-mcp")
             .unwrap_err()
             .to_string();
-        assert_eq!(err, "invalid TOML config at line 3");
+        assert_eq!(
+            err,
+            "invalid TOML config at line 3; fix that line (or move the file aside) and re-run"
+        );
     }
 
     #[test]

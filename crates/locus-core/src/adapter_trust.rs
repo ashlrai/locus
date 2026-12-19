@@ -162,12 +162,18 @@ pub fn load_trust_keys_file(path: &Path) -> Result<Vec<RegistryTrustKey>> {
 
 /// Parse `adapter-keys.toml` body.
 pub fn parse_trust_keys_file(toml_src: &str) -> Result<AdapterTrustKeysFile> {
+    // Name the line only: toml's own message quotes the offending text, which
+    // in this file can be an HMAC secret.
     let doc: AdapterTrustKeysFile = toml::from_str(toml_src).map_err(|e| {
+        let at = match e.span() {
+            Some(span) => format!(
+                " at line {}",
+                toml_src[..span.start.min(toml_src.len())].matches('\n').count() + 1
+            ),
+            None => String::new(),
+        };
         LocusError::msg(format!(
-            "adapter trust keys file is not valid TOML ({}): fix the syntax, or move \
-             $LOCUS_HOME/trust/adapter-keys.toml aside and re-add keys with \
-             `locus adapter trust add --id <id> --ed25519-pub <b64>`",
-            e.message()
+            "adapter trust keys file is not valid TOML{at}; fix $LOCUS_HOME/trust/adapter-keys.toml (each key is a `[[keys]]` table with `id`, `scheme` and a key), or re-pin keys with `locus adapter trust add --id <id> --ed25519-pub <base64-key>`"
         ))
     })?;
     if doc.version == 0 {
@@ -190,7 +196,7 @@ fn trust_file_to_keys(doc: &AdapterTrustKeysFile) -> Result<Vec<RegistryTrustKey
         }
         if !seen.insert(id.to_ascii_lowercase()) {
             return Err(LocusError::msg(format!(
-                "adapter trust keys: duplicate id `{id}`"
+                "adapter trust keys: duplicate id `{id}`; remove one `[[keys]]` entry with that id from $LOCUS_HOME/trust/adapter-keys.toml (see `locus adapter trust list`)"
             )));
         }
         let scheme = entry.scheme.trim().to_ascii_lowercase();
@@ -360,7 +366,7 @@ mod tests {
         let err = load_trust_keys_file(&path).unwrap_err().to_string();
         assert!(err.contains("not valid TOML"), "{err}");
         assert!(
-            err.contains("`locus adapter trust add --id <id> --ed25519-pub <b64>`"),
+            err.contains("`locus adapter trust add --id <id> --ed25519-pub <base64-key>`"),
             "{err}"
         );
 
@@ -642,5 +648,16 @@ public_key_b64 = "{pub_b64}"
             .unwrap_err()
             .to_string();
         assert!(err.contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn malformed_trust_file_names_line_and_fix_without_quoting_content() {
+        let err =
+            parse_trust_keys_file("version = 1\n[[keys]]\nsecret_hex = \"hunter2-secret\" oops\n")
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("not valid TOML at line 3"), "{err}");
+        assert!(err.contains("`locus adapter trust add"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
     }
 }
