@@ -96,6 +96,7 @@ main() {
 
   # Parse the expected filename ourselves: never let an untrusted checksum
   # sidecar choose another local path for a checksum utility to read.
+  [[ -f $sidecar && -r $sidecar ]] || die 'checksum sidecar is unreadable; nothing installed'
   local hash name extra expected='' count=0
   while IFS=$' \t' read -r hash name extra || [[ -n $hash ]]; do
     count=$((count + 1))
@@ -105,13 +106,18 @@ main() {
     expected=$hash
   done < "$sidecar"
   [[ $count -eq 1 ]] || die 'checksum sidecar must contain exactly one record'
+  # Hash stdin, not a path: GNU sha256sum escapes a path that holds a
+  # backslash or newline (as a TMPDIR may) and prefixes the digest with '\'.
   local actual
   if [[ $checksum_tool == sha256sum ]]; then
-    actual=$(sha256sum "$archive")
+    actual=$(sha256sum < "$archive") || die 'could not compute the SHA-256 checksum; nothing installed'
   else
-    actual=$(shasum -a 256 "$archive")
+    actual=$(shasum -a 256 < "$archive") || die 'could not compute the SHA-256 checksum; nothing installed'
   fi
   actual=${actual%% *}
+  # A digest that is not 64 hex digits is a verifier fault, never a pass.
+  [[ $actual =~ ^[0-9a-fA-F]{64}$ ]] || die 'could not compute the SHA-256 checksum; nothing installed'
+  actual=$(printf '%s' "$actual" | tr 'A-F' 'a-f')
   expected=$(printf '%s' "$expected" | tr 'A-F' 'a-f')
   [[ $actual == "$expected" ]] || die 'SHA-256 checksum mismatch; nothing installed'
 

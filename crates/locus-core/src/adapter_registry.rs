@@ -117,7 +117,9 @@ impl RegistryTrustKey {
             SIG_SCHEME_ED25519 => "public_key_b64",
             SIG_SCHEME_HMAC_SHA256 => "secret_hex",
             other => return Err(LocusError::msg(format!(
-                "trust key `{id}`: unknown scheme `{other}` (want `{SIG_SCHEME_ED25519}` or `{SIG_SCHEME_HMAC_SHA256}`)"
+                "trust key `{id}`: unknown scheme `{}` (want `{SIG_SCHEME_ED25519}` or `{SIG_SCHEME_HMAC_SHA256}`)",
+                // A swapped field can put key material here; show only scheme-shaped text.
+                if other.len() <= 16 && other.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !other.bytes().all(|b| b.is_ascii_hexdigit()) { other } else { "<withheld>" }
             ))),
         };
         if material.is_empty() {

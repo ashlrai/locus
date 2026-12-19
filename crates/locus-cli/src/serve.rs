@@ -568,7 +568,10 @@ fn browser_open_url(base: &str) -> String {
 fn try_open_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(url).spawn().context("open")?;
+        Command::new("open")
+            .arg(url)
+            .spawn()
+            .context("`open` could not start; re-run with `--no-open` to skip this")?;
         Ok(())
     }
     #[cfg(target_os = "windows")]
@@ -576,7 +579,7 @@ fn try_open_browser(url: &str) -> Result<()> {
         Command::new("cmd")
             .args(["/C", "start", "", url])
             .spawn()
-            .context("start")?;
+            .context("`cmd /C start` could not start; re-run with `--no-open` to skip this")?;
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

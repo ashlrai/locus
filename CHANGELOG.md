@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/install.sh` hashes the archive from stdin. GNU `sha256sum` escapes
+  a path that holds a backslash or newline and prefixes the digest with `\`,
+  so a `TMPDIR` like that made every install fail with a false checksum
+  mismatch. A checksum tool that fails or prints something other than a
+  64-digit digest, or an unreadable sidecar, now stops the install with its
+  own message ([#169](https://github.com/ashlrai/locus/issues/169)).
+
 ### Changed
 
 - Back-to-back provider tool calls through `locus mcp --supervised` are about
