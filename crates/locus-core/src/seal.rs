@@ -17,6 +17,31 @@ pub fn random_hex(bytes: usize) -> String {
     hex::encode(value)
 }
 
+/// Lowercase hex SHA-256 of `bytes` — the one-shot digest used for content
+/// hashes, capability fingerprints and audit chain heads. Streaming callers
+/// (multi-part `update` sequences) keep their own `Sha256` hasher.
+pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
+    use sha2::Digest;
+    hex::encode(Sha256::digest(bytes.as_ref()))
+}
+
+/// Lowercase hex HMAC-SHA256 of `material` under `key` — the one keyed
+/// digest used for session seals, authority-broker request/response MACs,
+/// pin-history hashes and HMAC registry signatures (callers add any scheme
+/// prefix such as `hmac-sha256:`).
+pub fn hmac_sha256_hex(key: &[u8], material: impl AsRef<[u8]>) -> String {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(material.as_ref());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Constant-time check that `tag` is the HMAC-SHA256 of `material` under `key`.
+pub fn hmac_sha256_verify(key: &[u8], material: impl AsRef<[u8]>, tag: &[u8]) -> bool {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(material.as_ref());
+    mac.verify_slice(tag).is_ok()
+}
+
 /// `value` is all ASCII hex digits, any case — the shared shape check for
 /// ids, nonces, digests and secrets minted through [`random_hex`].
 pub fn is_hex(value: &str) -> bool {
@@ -59,7 +84,7 @@ impl SealKey {
             .ok()
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .map(Self)
-            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters)"))
+            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters); the key file under $LOCUS_HOME was edited or truncated: move it aside and run `locus init` to mint a new one, then `locus enter <alias>`"))
     }
 
     pub fn to_hex(&self) -> String {
@@ -67,10 +92,7 @@ impl SealKey {
     }
 
     pub fn seal(&self, material: &str) -> String {
-        let mut mac = HmacSha256::new_from_slice(&self.0).expect("HMAC accepts any key length");
-        mac.update(material.as_bytes());
-        let result = mac.finalize().into_bytes();
-        format!("hmac-sha256:{}", hex::encode(result))
+        format!("hmac-sha256:{}", hmac_sha256_hex(&self.0, material))
     }
 
     pub fn verify(&self, material: &str, seal: &str) -> bool {
@@ -132,6 +154,49 @@ mod tests {
     }
 
     #[test]
+    fn sha256_hex_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc".as_slice()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_and_verifies_in_constant_time() {
+        // RFC 4231 test case 2.
+        let tag = hmac_sha256_hex(b"Jefe", "what do ya want for nothing?");
+        assert_eq!(
+            tag,
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        let raw = hex::decode(&tag).unwrap();
+        assert!(hmac_sha256_verify(
+            b"Jefe",
+            "what do ya want for nothing?",
+            &raw
+        ));
+        assert!(!hmac_sha256_verify(
+            b"Jefe",
+            "what do ya want for nothing!",
+            &raw
+        ));
+        assert!(!hmac_sha256_verify(
+            b"jefe",
+            "what do ya want for nothing?",
+            &raw
+        ));
+        assert!(!hmac_sha256_verify(
+            b"Jefe",
+            "what do ya want for nothing?",
+            &raw[..31]
+        ));
+    }
+
+    #[test]
     fn hex_roundtrip() {
         let key = SealKey::generate();
         let h = key.to_hex();
@@ -173,7 +238,11 @@ mod tests {
             &"zz".repeat(32),
         ] {
             let err = SealKey::from_hex(input).err().unwrap().to_string();
-            assert_eq!(err, "seal key must be 32 bytes (64 hex characters)");
+            assert!(
+                err.starts_with("seal key must be 32 bytes (64 hex characters); "),
+                "{err}"
+            );
+            assert!(err.contains("`locus init`"), "{err}");
         }
         let hex = "ab".repeat(32);
         assert_eq!(

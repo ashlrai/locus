@@ -588,7 +588,7 @@ fn try_open_browser(url: &str) -> Result<()> {
         if Command::new("gio").args(["open", url]).spawn().is_ok() {
             return Ok(());
         }
-        bail!("no browser opener found (tried xdg-open, gio)");
+        bail!("no browser opener found (tried xdg-open, gio); open {url} in a browser yourself, or install xdg-utils and drop --open");
     }
 }
 

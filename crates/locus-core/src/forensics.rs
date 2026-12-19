@@ -18,7 +18,6 @@ use crate::doctor::{
 use crate::store::{AuditEvent, Store};
 use crate::VERSION;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 // Re-export near-miss helpers for forensics consumers.
 pub use crate::doctor::{is_require_approval_near_miss, is_scope_freeze_near_miss};
@@ -283,11 +282,7 @@ fn compute_chain_tip(store: &Store, events: &[AuditEvent]) -> AuditChainTip {
     }
     let last = &events[events.len() - 1];
     let canonical = serde_json::to_string(last).unwrap_or_default();
-    let digest = {
-        let mut h = Sha256::new();
-        h.update(canonical.as_bytes());
-        hex::encode(h.finalize())
-    };
+    let digest = crate::seal::sha256_hex(&canonical);
     let seal_hmac = store.seal_key().ok().map(|key| key.seal(&digest));
     AuditChainTip {
         available: true,

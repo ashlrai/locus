@@ -99,8 +99,9 @@ tests, release-version agreement, discoverability `--check`, public-site
 `node --test apps/web`, installer download/checksum/extract tests, crypto
 policy and the Homebrew formula syntax); the sandbox tests (run only when
 `locus-core`, `.cargo/`, Cargo files, the toolchain or `ci.yml` change); and
-two diff secret scans (Gitleaks and secret-shape). The fast job also runs
-`cargo test` for the affected crates on Ubuntu (macOS and Windows run daily, not per PR).
+two diff secret scans (Gitleaks and secret-shape). The wrappers job also runs
+`cargo test` for the affected crates on Ubuntu. The daily Windows run checks,
+builds and tests the workspace; the daily macOS run checks and builds only.
 The full test suite, doctests, release build, end-to-end gate, Phantom
 contract, recipes and MSRV check run on the daily schedule and on manual
 dispatch, not per PR, so run `cargo test` locally for the crates you touch.

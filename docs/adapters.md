@@ -151,7 +151,7 @@ Before any adapter runs, the gate also freezes `project_ref`, `team_id` and `acc
    - freeze rejects wrong selector
    - happy path returns frozen scope
    - a destructive tool is denied under `read_only = true` and blocked by a `require_approval` glob
-7. **Docs**: one row in the matrix below; binding example if user-facing.
+7. **Docs**: one row in the frozen-knobs table above; binding example if user-facing.
 8. **Credential confinement**: provider credentials may resolve into isolated `locus exec`, `locus run`, and `locus ci run` children by default. Use their shared `--no-resolve` mode for identity-only diagnostics; it rejects recipe-expanded resolving upstreams before effects. CI `mint/env --resolve` additionally requires `LOCUS_CI_ALLOW_SECRETS=1`. Never return credentials through MCP results or logs.
 
 ### Minimal skeleton

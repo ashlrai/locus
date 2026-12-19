@@ -32,7 +32,7 @@ locus exec --expect personal --no-resolve -- echo ok
 
 `locus exec --expect acme -- echo ok` exits 1 with `pin_mismatch`. The child does not start.
 
-npm 11 skips install scripts unless the package is allowed. The wrappers use `postinstall` to download the release binary and link it before the first command. Install with:
+npm 11 skips install scripts unless the package is allowed. On supported macOS and Linux hosts, `locus-cli`'s `postinstall` downloads the release binary and links it before the first command; `@ashlrai/locus-mcp` and Windows installs download on first use. Install with:
 
 ```bash
 npm install -g --allow-scripts=@ashlrai/locus-mcp,locus-cli locus-cli @ashlrai/locus-mcp

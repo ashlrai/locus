@@ -95,6 +95,11 @@ pub struct UpstreamRecipe {
     pub notes: String,
 }
 
+/// Where a binding names its recipe and sandbox choice.
+const UPSTREAM_TABLE: &str = "`[binding.providers.upstream]`";
+const UNSANDBOXED_FIX: &str = "set `sandbox = false` in `[binding.providers.upstream]`";
+const OTHER_RECIPE_FIX: &str = "pick another recipe with `locus upstream list`";
+
 impl UpstreamRecipe {
     fn validate_policy(&self) -> Result<()> {
         if self.sandbox_compatibility == SandboxCompatibility::Incompatible
@@ -125,14 +130,18 @@ impl UpstreamRecipe {
             return match configured {
                 Some(false) => Ok(false),
                 Some(true) => Err(LocusError::msg(format!(
-                    "upstream recipe `{}` is not compatible with the worker sandbox: {}",
-                    self.id, self.readiness_detail
+                    "upstream recipe `{}` is not compatible with the worker sandbox: {} — \
+                     {UNSANDBOXED_FIX} to acknowledge risks [{}], or {OTHER_RECIPE_FIX}",
+                    self.id,
+                    self.readiness_detail,
+                    self.risks.join(",")
                 ))),
                 None => Err(LocusError::msg(format!(
-                    "upstream recipe `{}` is unavailable by default; set sandbox = false to acknowledge risks [{}]: {}",
+                    "upstream recipe `{}` is unavailable by default: {} — \
+                     {UNSANDBOXED_FIX} to acknowledge risks [{}], or {OTHER_RECIPE_FIX}",
                     self.id,
-                    self.risks.join(","),
-                    self.readiness_detail
+                    self.readiness_detail,
+                    self.risks.join(",")
                 ))),
             };
         }
@@ -144,7 +153,9 @@ impl UpstreamRecipe {
     pub fn sandbox_incompatibility(&self) -> Option<String> {
         (self.sandbox_compatibility == SandboxCompatibility::Incompatible).then(|| {
             format!(
-                "upstream recipe `{}` cannot run in the worker sandbox: {}",
+                "upstream recipe `{}` cannot run in the worker sandbox: {} — \
+                 LOCUS_WORKER_SANDBOX=1 forces the sandbox for every worker; unset it for \
+                 this binding's client, or {OTHER_RECIPE_FIX}",
                 self.id, self.readiness_detail
             )
         })
@@ -173,14 +184,19 @@ pub fn all_recipes() -> Result<Vec<UpstreamRecipe>> {
 pub fn get_recipe(id: &str) -> Result<UpstreamRecipe> {
     let needle = id.trim();
     if needle.is_empty() {
-        return Err(LocusError::msg("upstream recipe id must be non-empty"));
+        return Err(LocusError::msg(format!(
+            "upstream recipe id is empty: `recipe = \"\"` names no recipe — list ids with \
+             `locus upstream list`, then set `recipe = \"<id>\"` in {UPSTREAM_TABLE}"
+        )));
     }
     all_recipes()?
         .into_iter()
         .find(|r| r.id.eq_ignore_ascii_case(needle))
         .ok_or_else(|| {
             LocusError::msg(format!(
-                "unknown upstream recipe `{needle}` — run `locus upstream list`"
+                "unknown upstream recipe `{needle}`: it is not a built-in recipe — list ids \
+                 with `locus upstream list` (or `locus upstream suggest <provider>`), then \
+                 set `recipe = \"<id>\"` in {UPSTREAM_TABLE}"
             ))
         })
 }
@@ -189,7 +205,10 @@ pub fn get_recipe(id: &str) -> Result<UpstreamRecipe> {
 pub fn suggest_for_provider(provider: &str) -> Result<Vec<UpstreamRecipe>> {
     let p = provider.trim();
     if p.is_empty() {
-        return Err(LocusError::msg("provider must be non-empty"));
+        return Err(LocusError::msg(
+            "provider must be non-empty: pass a provider id, for example \
+             `locus upstream suggest github` (list every recipe with `locus upstream list`)",
+        ));
     }
     Ok(all_recipes()?
         .into_iter()
@@ -281,7 +300,67 @@ mod tests {
     #[test]
     fn get_recipe_unknown_errors() {
         let err = get_recipe("no-such-recipe").unwrap_err().to_string();
-        assert!(err.contains("unknown"), "{err}");
+        assert!(
+            err.starts_with("unknown upstream recipe `no-such-recipe`"),
+            "{err}"
+        );
+        for fix in [
+            "`locus upstream list`",
+            "`locus upstream suggest <provider>`",
+            "`[binding.providers.upstream]`",
+        ] {
+            assert!(err.contains(fix), "missing {fix}: {err}");
+        }
+    }
+
+    #[test]
+    fn blank_recipe_and_provider_ids_name_the_fix() {
+        let err = get_recipe("  ").unwrap_err().to_string();
+        assert!(err.starts_with("upstream recipe id is empty"), "{err}");
+        assert!(err.contains("`locus upstream list`"), "{err}");
+        assert!(err.contains("`recipe = \"<id>\"`"), "{err}");
+
+        let err = suggest_for_provider(" ").unwrap_err().to_string();
+        assert!(err.starts_with("provider must be non-empty"), "{err}");
+        assert!(err.contains("`locus upstream suggest github`"), "{err}");
+    }
+
+    #[test]
+    fn unsandboxable_recipe_errors_name_the_setting_and_an_alternative() {
+        let r = get_recipe("vercel-mcp").unwrap();
+        let cases = [
+            (Some(true), "is not compatible with the worker sandbox"),
+            (None, "is unavailable by default"),
+        ];
+        for (configured, what) in cases {
+            let err = r
+                .resolve_sandbox_choice(configured)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.starts_with(&format!("upstream recipe `vercel-mcp` {what}: ")),
+                "{err}"
+            );
+            assert!(err.contains(&r.readiness_detail), "{err}");
+            assert!(
+                err.contains("set `sandbox = false` in `[binding.providers.upstream]`"),
+                "{err}"
+            );
+            assert!(err.contains("`locus upstream list`"), "{err}");
+        }
+        assert!(!r.resolve_sandbox_choice(Some(false)).unwrap());
+
+        let forced = r.sandbox_incompatibility().unwrap();
+        assert!(
+            forced.contains("cannot run in the worker sandbox"),
+            "{forced}"
+        );
+        assert!(forced.contains("LOCUS_WORKER_SANDBOX=1"), "{forced}");
+        assert!(forced.contains("`locus upstream list`"), "{forced}");
+        assert!(get_recipe("github-mcp")
+            .unwrap()
+            .sandbox_incompatibility()
+            .is_none());
     }
 
     #[test]

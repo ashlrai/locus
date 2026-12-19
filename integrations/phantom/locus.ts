@@ -1448,7 +1448,7 @@ function coerceSafeNextAction(v: unknown): string | undefined {
 
 /**
  * Stable keys every hub consumer should see on agent report JSON.
- * Keep aligned with AGENT_REPORT_JSON_KEYS in locus-core.
+ * Keep aligned with the AgentReport struct in locus-core.
  */
 export const AGENT_REPORT_STABLE_KEYS = [
   "version",

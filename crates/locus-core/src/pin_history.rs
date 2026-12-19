@@ -32,10 +32,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
-use hmac::{Hmac, Mac};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 
 use crate::autopin::{git_remote_urls, normalize_remote_url};
 use crate::config::load_config;
@@ -123,9 +121,7 @@ fn read_key(p: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 pub fn keyed_hash(key: &[u8], s: &str) -> String {
-    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("hmac accepts any key length");
-    m.update(s.as_bytes());
-    hex::encode(m.finalize().into_bytes())
+    crate::seal::hmac_sha256_hex(key, s)
 }
 
 pub fn path(home: &Path) -> PathBuf {

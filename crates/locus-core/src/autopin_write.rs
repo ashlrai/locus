@@ -48,10 +48,17 @@ pub(crate) fn write_default_binding_with_sync(
     sync_parent: impl FnOnce(&Path) -> std::io::Result<()>,
 ) -> Result<()> {
     let existing = read_locus_toml_nofollow(file)?;
+    let malformed = |e: &dyn std::fmt::Display| {
+        LocusError::msg(format!(
+            "workspace policy malformed at {}: {e} — nothing was written; fix the TOML in that \
+             file, or regenerate it with `locus workspace --default <alias> --force`",
+            file.display()
+        ))
+    };
     // Recheck the policy from the exact read used to build the update: a
     // policy changed since planning must not allow a blocked winner through.
     if let Some((text, _)) = &existing {
-        let cfg = WorkspaceConfig::parse(text)?;
+        let cfg = WorkspaceConfig::parse(text).map_err(|e| malformed(&e))?;
         if !cfg.allows(&binding.alias) && !cfg.allows(&binding.id) {
             return Err(LocusError::binding_not_allowed(
                 &binding.alias,
@@ -65,7 +72,7 @@ pub(crate) fn write_default_binding_with_sync(
     let mut doc = match &existing {
         Some((text, _)) => text
             .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| LocusError::msg(format!("{}: {e}", file.display())))?,
+            .map_err(|e| malformed(&e))?,
         None => {
             let mut d = toml_edit::DocumentMut::new();
             d["version"] = toml_edit::value(1);
