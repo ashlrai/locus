@@ -84,7 +84,7 @@ impl SealKey {
             .ok()
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .map(Self)
-            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters)"))
+            .ok_or_else(|| LocusError::msg("seal key must be 32 bytes (64 hex characters); the key file under $LOCUS_HOME was edited or truncated: move it aside and run `locus init` to mint a new one, then `locus enter <alias>`"))
     }
 
     pub fn to_hex(&self) -> String {
@@ -238,7 +238,11 @@ mod tests {
             &"zz".repeat(32),
         ] {
             let err = SealKey::from_hex(input).err().unwrap().to_string();
-            assert_eq!(err, "seal key must be 32 bytes (64 hex characters)");
+            assert!(
+                err.starts_with("seal key must be 32 bytes (64 hex characters); "),
+                "{err}"
+            );
+            assert!(err.contains("`locus init`"), "{err}");
         }
         let hex = "ab".repeat(32);
         assert_eq!(

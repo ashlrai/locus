@@ -6173,7 +6173,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                     "install this executable envelope and approve its tool surface?",
                     false,
                 )? {
-                    bail!("installation declined");
+                    bail!("installation declined; nothing was installed (re-run `locus adapter install <id>` to review again, or add `--yes` once you have read the command, args and sandbox policy)");
                 }
             }
             let report =
@@ -6199,7 +6199,7 @@ fn cmd_adapter(sub: AdapterCmd, json: bool, dry_run: bool) -> Result<()> {
                 .into());
             }
             if !yes && !prompt_confirm("remove this installed community adapter?", false)? {
-                bail!("removal declined");
+                bail!("removal declined; the adapter is still installed (re-run with `--yes` to remove it)");
             }
             let removed = locus_core::marketplace::uninstall_adapter(store()?.home(), &id)?;
             if json {
@@ -7293,7 +7293,7 @@ fn resolve_add_answers_interactive(s: &Store, args: &BindingAddArgs) -> Result<A
                     &format!("similar alias '{best}' already exists — continue with '{v}'?"),
                     false,
                 )? {
-                    bail!("aborted — nothing written");
+                    bail!("aborted — nothing written; re-run and answer y to keep this alias, or choose a different alias");
                 }
             }
             v
@@ -7661,7 +7661,7 @@ fn cmd_binding_add(mut args: BindingAddArgs, guided_default: bool, json: bool) -
             format!("write binding '{}'?", answers.alias)
         };
         if !prompt_confirm(&question, !exists || args.force)? {
-            bail!("aborted — nothing written");
+            bail!("aborted — nothing written; re-run `locus binding add` and answer y to write it (--force replaces an existing binding)");
         }
     }
 
