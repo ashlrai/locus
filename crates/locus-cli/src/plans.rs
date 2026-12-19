@@ -253,6 +253,15 @@ pub(super) fn plan_leave(force: bool, json: bool) -> Result<()> {
     plan.needs_control().emit(json)
 }
 
+/// Refusal text for an onboarding plan whose binding already exists with different content.
+pub(super) fn binding_differs_msg(alias: &str) -> String {
+    format!(
+        "binding `{alias}` already exists and differs from the saved plan; refusing to overwrite. Compare with `locus binding show {alias}`, then remove it with `locus binding rm {alias} --yes` or discard the plan with `locus onboard --reset`"
+    )
+}
+
+pub(super) const INDEX_DUPLICATE_MSG: &str = "index name or URL is already registered; see `locus adapter registry index list`, or replace it with `locus adapter registry index remove <name>` then add it again";
+
 /// `--dry-run` for `locus renew`.
 pub(super) fn plan_renew(json: bool) -> Result<()> {
     let s = dry_run::existing_store()?;

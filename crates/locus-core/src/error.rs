@@ -326,4 +326,13 @@ mod tests {
         assert!(hostile.contains("`locus binding add <alias>`"), "{hostile}");
         assert!(!hostile.contains("`locus binding add $(id)`"), "{hostile}");
     }
+
+    #[test]
+    fn empty_graph_passphrase_names_the_env_var() {
+        let graph = crate::graph::decrypt_graph(b"x", "")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(graph.contains("LOCUS_GRAPH_PASSPHRASE"), "{graph}");
+    }
 }
