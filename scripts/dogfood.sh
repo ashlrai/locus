@@ -445,6 +445,20 @@ if [[ "${USE_REAL}" == "1" ]]; then
 else
   APPLY="${APPLY:-1}"
   DOGFOOD_HOME="$(mktemp -d "${TMPDIR:-/tmp}/locus-dogfood.XXXXXX")"
+  # A trailing slash on TMPDIR puts "//" in the template. GNU and BSD mktemp
+  # echo that spelling, so ${DOGFOOD_HOME%/*} equals $TMPDIR. rust-coreutils
+  # (Ubuntu 26.04) rebuilds the path with std::path and drops the empty
+  # component, so the parent string loses the slash even though the directory
+  # is still that root's direct child. Restore the caller's spelling. Any
+  # other parent is left unchanged.
+  if [[ -n "${TMPDIR:-}" && "${DOGFOOD_HOME%/*}" != "$TMPDIR" ]]; then
+    dogfood_home_parent="${DOGFOOD_HOME%/*}"
+    if [[ "${dogfood_home_parent%/}" == "${TMPDIR%/}" && "$TMPDIR" == */ \
+          && "${DOGFOOD_HOME##*/}" == locus-dogfood.* ]]; then
+      DOGFOOD_HOME="${TMPDIR}/${DOGFOOD_HOME##*/}"
+    fi
+    unset dogfood_home_parent
+  fi
   # A relative TMPDIR yields a relative home; the script cds into it, so pin it.
   [[ "$DOGFOOD_HOME" == /* ]] || DOGFOOD_HOME="$PWD/$DOGFOOD_HOME"
   export LOCUS_HOME="$DOGFOOD_HOME"
