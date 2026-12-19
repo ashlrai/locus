@@ -344,6 +344,18 @@ pub fn list_trust_keys_with_origin(locus_home: &Path) -> Result<Vec<TrustKeyList
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_trust_key_id_names_the_command_that_fixes_it() {
+        for id in ["", "a:b", "a,b", "a;b"] {
+            let err = validate_trust_key_id(id).unwrap_err().to_string();
+            assert!(
+                err.contains("`locus adapter trust add --id my-key --ed25519-pub <b64>`"),
+                "{id:?}: {err}"
+            );
+        }
+        assert!(validate_trust_key_id("my-key").is_ok());
+    }
     use crate::adapter_registry::{
         ed25519_public_key_b64, sign_entry_ed25519, verify_entry_with_keys, AdapterManifestEntry,
         EntryVerifyStatus,

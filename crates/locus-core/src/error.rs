@@ -328,15 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_refusals_name_the_command_that_fixes_them() {
-        let trust = crate::adapter_trust::validate_trust_key_id("a:b")
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(
-            trust.contains("`locus adapter trust add --id my-key --ed25519-pub <b64>`"),
-            "{trust}"
-        );
+    fn empty_graph_passphrase_names_the_env_var() {
         let graph = crate::graph::decrypt_graph(b"x", "")
             .err()
             .unwrap()
