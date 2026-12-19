@@ -298,12 +298,16 @@ PATH=/usr/bin:/bin mktemp "$@"
     'no fallback directory may be allocated beneath another root');
 });
 
-test('a main dogfood home allocation failure stops before dogfood commands', (t) => {
+test('a main dogfood home allocation failure stops before dogfood commands and preserves unrelated files', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'locus-dogfood-allocation-failure-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const calls = join(root, 'calls');
   const scratch = join(root, 'scratch');
+  const inheritedHome = join(root, 'caller-owned home');
   mkdirSync(scratch);
+  mkdirSync(inheritedHome);
+  writeFileSync(join(scratch, 'keep'), 'unrelated');
+  writeFileSync(join(inheritedHome, 'keep'), 'caller-owned');
 
   const dogfood = fixture(root, `#!/bin/sh
 printf 'locus\\n' >> "$CALLS"
@@ -321,7 +325,8 @@ exit 0
   });
   const result = spawnSync('bash', [dogfood], {
     cwd: root,
-    env: { ...process.env, HOME: root, TMPDIR: scratch, CALLS: calls,
+    env: { PATH: process.env.PATH, HOME: root, TMPDIR: scratch, CALLS: calls,
+      DOGFOOD_HOME: inheritedHome,
       DOGFOOD_USE_REAL_HOME: '0', DOGFOOD_SELF_TEST: '0',
       LOCUS_CONTROL_CAPABILITY: 'offline-test' },
     encoding: 'utf8',
@@ -335,7 +340,10 @@ exit 0
   assert.equal(readFileSync(calls, 'utf8'), `mktemp -d ${scratch}/locus-dogfood.XXXXXX\n`,
     'only the main allocation may run; no project or Locus command may follow');
   assert.doesNotMatch(result.stdout, /isolated LOCUS_HOME|DOGFOOD READY/);
-  assert.deepEqual(readdirSync(scratch), []);
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+  assert.deepEqual(readdirSync(inheritedHome), ['keep']);
+  assert.equal(readFileSync(join(inheritedHome, 'keep'), 'utf8'), 'caller-owned');
 });
 
 // The parent already holds other people's directories, including one named
