@@ -8590,6 +8590,13 @@ fn cmd_goal_status(json: bool) -> Result<()> {
     );
     println!();
 
+    if milestones.is_empty() {
+        println!(
+            "  no milestones found — add `### M1 — Title · **in progress**` sections with `- [ ]` / `- [x]` items to {}",
+            path.as_deref().unwrap_or("GOALS.md")
+        );
+        return Ok(());
+    }
     for m in &milestones {
         let mark = match m.state.as_str() {
             "done" => "✓".green().bold(),
@@ -8694,11 +8701,7 @@ fn parse_goals_milestones(body: &str) -> Vec<GoalMilestone> {
         if let Some(m) = current.as_mut() {
             let lower = trimmed.to_ascii_lowercase();
             // Markdown task list: - [x] / - [ ] / * [X]
-            if lower.starts_with("- [x]")
-                || lower.starts_with("* [x]")
-                || lower.starts_with("- [X]")
-                || lower.starts_with("* [X]")
-            {
+            if lower.starts_with("- [x]") || lower.starts_with("* [x]") {
                 m.done += 1;
                 m.total += 1;
             } else if lower.starts_with("- [ ]") || lower.starts_with("* [ ]") {
@@ -8708,10 +8711,6 @@ fn parse_goals_milestones(body: &str) -> Vec<GoalMilestone> {
     }
     if let Some(m) = current.take() {
         out.push(m);
-    }
-
-    if out.is_empty() {
-        return embedded_goal_milestones();
     }
     out
 }
