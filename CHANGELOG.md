@@ -13,6 +13,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A pin forced past a workspace `allowed_bindings` list (`--force`) is now
+  marked in the audit log: its `session.pin` event carries
+  `workspace_override: true`. The docs already called the override audited,
+  but the event was indistinguishable from an ordinary pin.
+
+### Fixed
+
+- `locus verify session` prints the doctor verdict as `SAFE`, `WARN` or
+  `UNSAFE` in its human report, matching `locus doctor`, `locus watch` and
+  the docs. It printed `Safe`, `Warn` or `Unsafe`.
+- Docs matched to the current binary: the `locus_safe_next` result for a
+  directly launched `locus-mcp` (docs/mcp.md), the allowlist refusals in the
+  onboarding daily rhythm, which pin states `doctor` reports as UNSAFE
+  (docs/agency-starter.md), what `approve list` and `approve status` print,
+  the `renew` plan action, the `doctor --fix` text output without a home,
+  which npm wrapper links at postinstall (AGENTS.md) and which CI jobs run
+  tests (CONTRIBUTING.md).
+
 ## [0.8.0] - 2026-12-17
 
 Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.

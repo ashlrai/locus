@@ -8428,7 +8428,7 @@ fn cmd_verify_session(json: bool) -> Result<()> {
             "false".yellow().to_string()
         },
         pack.safe_next.action.cyan(),
-        format!("{:?}", pack.doctor.verdict).dimmed()
+        pack.doctor.verdict.as_str().dimmed()
     );
     if let Some(ref w) = pack.whoami {
         println!(
@@ -8445,8 +8445,8 @@ fn cmd_verify_session(json: bool) -> Result<()> {
         println!("  whoami      {}", "(unpinned)".dimmed());
     }
     println!(
-        "  doctor      verdict={:?}  ok={}  findings={}",
-        pack.doctor.verdict,
+        "  doctor      verdict={}  ok={}  findings={}",
+        pack.doctor.verdict.as_str(),
         pack.doctor.ok,
         pack.doctor.findings.len()
     );
