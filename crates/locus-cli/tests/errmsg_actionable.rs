@@ -1714,6 +1714,174 @@ fn graph_passphrase_and_mistyped_command_errors_name_the_command_to_type() {
     }
 }
 
+/// Paths the operator typed: a failed read or write names the path, the
+/// reason in words and the command to re-run, never a bare `os error`.
+#[test]
+fn operator_supplied_paths_name_the_path_the_reason_and_the_rerun_command() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    std::fs::create_dir(cwd.path().join("adir")).unwrap();
+    std::fs::write(cwd.path().join("afile"), "x").unwrap();
+    std::fs::write(cwd.path().join("bad.toml"), "not toml [").unwrap();
+    std::fs::write(cwd.path().join("bad.json"), "{").unwrap();
+    std::fs::write(cwd.path().join("badkey"), "SECRETISH-not-a-key!").unwrap();
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), env, args))
+    };
+
+    // Reads: missing file, directory, and a file of the wrong kind.
+    for (args, what, rerun) in [
+        (
+            &["adapter", "verify", "--path", "missing.toml"][..],
+            "cannot read adapter manifest missing.toml: no such file or directory",
+            "`locus adapter verify --path <file>`",
+        ),
+        (
+            &["adapter", "verify", "--path", "adir"],
+            "cannot read adapter manifest adir: that path is a directory, not a file",
+            "`locus adapter verify --path <file>`",
+        ),
+        (
+            &["adapter", "verify", "--path", "bad.toml"],
+            "bad.toml is not an adapter manifest",
+            "`locus adapter verify` without --path",
+        ),
+        (
+            &["adapter", "verify-manifest", "missing.json"],
+            "cannot read release manifest missing.json: no such file or directory",
+            "`locus adapter verify-manifest <file>`",
+        ),
+        (
+            &["adapter", "verify-manifest", "adir"],
+            "cannot read release manifest adir: that path is a directory, not a file",
+            "`locus adapter verify-manifest <file>`",
+        ),
+        (
+            &["adapter", "verify-manifest", "bad.json"],
+            "bad.json is not a Locus release manifest",
+            "`locus adapter registry export --out <file>`",
+        ),
+        (
+            &["adapter", "registry", "export", "--sign", "--key", "nokey"],
+            "cannot read signing key file nokey: no such file or directory",
+            "`locus adapter registry export --sign --key <ed25519-key-file>`",
+        ),
+    ] {
+        let err = run(&[], args);
+        assert!(err.contains(what) && err.contains(rerun), "{args:?}: {err}");
+        assert!(!err.contains("os error"), "{args:?}: {err}");
+    }
+
+    // A signing key of the wrong shape names its source (file or variable)
+    // and how to make one; the key material is never echoed.
+    let export_sign = ["adapter", "registry", "export", "--sign"];
+    for (env, args, source) in [
+        (
+            &[][..],
+            &[&export_sign[..], &["--key", "badkey"]].concat()[..],
+            "badkey",
+        ),
+        (
+            &[("LOCUS_REGISTRY_SIGNING_KEY", "SECRETISH!")],
+            &export_sign[..],
+            "LOCUS_REGISTRY_SIGNING_KEY",
+        ),
+    ] {
+        let err = run(env, args);
+        assert!(
+            err.contains(&format!("{source} does not hold a usable signing key"))
+                && err.contains("`openssl rand -base64 32 > <ed25519-key-file>`")
+                && err.contains("`locus adapter registry export --sign --key <ed25519-key-file>`"),
+            "{err}"
+        );
+        assert!(!err.contains("SECRETISH"), "key material echoed: {err}");
+    }
+
+    // Writes: every `--out` names the path, why, and its own command.
+    for (args, rerun) in [
+        (
+            &["adapter", "registry", "export", "--out"][..],
+            "`locus adapter registry export --out <file>`",
+        ),
+        (
+            &["forensics", "export", "--out"],
+            "`locus forensics export --out <file>`",
+        ),
+        (
+            &["events", "export", "--out"],
+            "`locus events export --out <file>`",
+        ),
+        (
+            &["graph", "export", "--out"],
+            "`locus graph export --out <file>`",
+        ),
+    ] {
+        let env = [("LOCUS_GRAPH_PASSPHRASE", "test-passphrase")];
+        let err = run(&env, &[args, &["adir"]].concat());
+        assert!(
+            err.contains("adir: that path is a directory, not a file") && err.contains(rerun),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains("os error"), "{args:?}: {err}");
+        // A file where a parent directory should be.
+        let nested = Path::new("afile").join("out");
+        let err = run(&env, &[args, &[nested.to_str().unwrap()]].concat());
+        assert!(
+            err.contains(&format!("{}: ", nested.display())) && err.contains(rerun),
+            "{args:?}: {err}"
+        );
+        if args[0] != "graph" {
+            assert!(
+                err.contains("afile is a file, not a directory"),
+                "{args:?}: {err}"
+            );
+        }
+    }
+    // A missing parent directory is created rather than refused.
+    let nested = Path::new("new").join("dir").join("m.json");
+    let ok = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &[
+            "adapter",
+            "registry",
+            "export",
+            "--out",
+            nested.to_str().unwrap(),
+        ],
+    );
+    assert!(ok.status.success(), "{ok:?}");
+    assert!(cwd.path().join(&nested).is_file());
+}
+
+/// A missing binding is "not found" (with the known aliases), not "unreadable".
+#[test]
+fn migrate_credential_refs_on_a_missing_binding_says_not_found() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let run =
+        |args: &[&str]| stderr_str(&run_locus(home.path(), cwd.path(), Some(&cap), &[], args));
+
+    for args in [
+        &["binding", "migrate-credential-refs", "ghost"][..],
+        &["binding", "migrate-credential-refs", "ghost", "--write"],
+        &["--dry-run", "binding", "migrate-credential-refs", "ghost"],
+    ] {
+        let err = run(args);
+        assert!(
+            err.contains("binding not found: ghost")
+                && err.contains("acme, personal")
+                && err.contains("`locus binding list`"),
+            "{args:?}: {err}"
+        );
+        assert!(!err.contains("unreadable"), "{args:?}: {err}");
+    }
+}
+
 #[test]
 fn dry_run_plan_refusals_name_the_exact_fix_command() {
     let home = tempfile::tempdir().unwrap();
