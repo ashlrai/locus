@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which npm wrapper links at postinstall (AGENTS.md) and which CI jobs run
   tests (CONTRIBUTING.md).
 
+### Removed
+
+- Four repository files that nothing linked to or displayed:
+  `DESIGN-onboarding-wizard.md` and `DESIGN-adapter-marketplace.md` (the
+  pre-0.5.1 proposals; `docs/onboarding.md` and `docs/adapters.md` describe
+  what shipped), and `docs/assets/locus-demo.gif` with the `demo.tape` that
+  rendered it (the README shows the SVG figures instead). No binary, package
+  or published page changes.
+
 ## [0.8.0] - 2026-12-17
 
 Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.
