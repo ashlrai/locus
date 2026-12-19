@@ -479,7 +479,8 @@ pub fn parse_ttl(s: &str) -> Result<Duration> {
     // `--ttl 9999999999999999d` must be an error, not a crash.
     let out_of_range = || {
         LocusError::msg(format!(
-            "invalid ttl '{s}': out of range (use e.g. 8h or 1d)"
+            "invalid ttl '{s}': out of range — the duration is too large to represent; \
+             pass a shorter one, for example `--ttl 8h` or `--ttl 1d`"
         ))
     };
     match unit {
@@ -613,7 +614,11 @@ mod tests {
             "9999999999999999",
         ] {
             let err = parse_ttl(raw).unwrap_err().to_string();
-            assert!(err.contains("out of range"), "{raw}: {err}");
+            assert!(
+                err.starts_with(&format!("invalid ttl '{raw}': out of range")),
+                "{err}"
+            );
+            assert!(err.contains("`--ttl 8h`"), "{raw}: {err}");
         }
         assert_eq!(parse_ttl("1d").unwrap(), Duration::days(1));
     }

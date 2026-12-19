@@ -159,9 +159,17 @@ fn rewrite_json(source: &str, binary: &str, claude: bool) -> Result<String> {
 }
 
 fn rewrite_toml(source: &str, binary: &str) -> Result<String> {
+    // Name the line only: toml_edit's own message quotes the offending line,
+    // which in a client config can be a credential.
     let mut doc = source
         .parse::<toml_edit::DocumentMut>()
-        .map_err(|_| anyhow!("invalid TOML config"))?;
+        .map_err(|e| match e.span() {
+            Some(span) => anyhow!(
+                "invalid TOML config at line {}",
+                source[..span.start.min(source.len())].matches('\n').count() + 1
+            ),
+            None => anyhow!("invalid TOML config"),
+        })?;
     if let Some(servers) = doc
         .get_mut("mcp_servers")
         .and_then(toml_edit::Item::as_table_like_mut)
@@ -401,6 +409,15 @@ mod tests {
             Some(2)
         );
         assert_eq!(package_offset("npx", &["locus-mcp@".into()]), None);
+    }
+
+    #[test]
+    fn malformed_toml_names_the_line_without_quoting_it() {
+        let source = "[mcp_servers]\nok = 1\ntoken = sk-not-quoted-secret\n";
+        let err = rewrite_toml(source, "/native/locus-mcp")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "invalid TOML config at line 3");
     }
 
     #[test]
