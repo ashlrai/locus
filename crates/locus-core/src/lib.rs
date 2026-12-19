@@ -118,7 +118,7 @@ pub use events::{
     webhook_url_safe_label, EventsExportFormat, EventsExportOptions, EventsExportSink,
     AUDIT_WEBHOOK_URL_ENV,
 };
-pub use forensics::{export_forensics_pack, ForensicsExportOptions};
+pub use forensics::{export_forensics_pack, ForensicsExportOptions, DEFAULT_AUDIT_LAST};
 pub use graph::{
     decrypt_graph, default_export_filename, encrypt_graph, resolve_passphrase, GraphEnvelope,
     GraphMeta, ENV_PASSPHRASE as GRAPH_PASSPHRASE_ENV, MAGIC as GRAPH_MAGIC,
@@ -140,8 +140,8 @@ pub use session::{
 pub use store::{
     approvals_dir, audit_events_path, bindings_dir, cwd, is_safe_mcp_grant_id, list_approvals_in,
     locus_home, parse_mcp_grant_token, renew_bounds, renew_identity_check, scan_audit_ops,
-    seal_key_path, sessions_dir, AuditEvent, McpGrant, McpGrantAuthError, PinnedBindings,
-    ResolvedSession, RuntimeDrift, Store, Whoami,
+    seal_key_path, sessions_dir, AuditEvent, CredentialRefMigration, McpGrant, McpGrantAuthError,
+    PinnedBindings, ResolvedSession, RuntimeDrift, Store, Whoami,
 };
 pub use swarm::SwarmGraph;
 pub use verify::verify_claim;

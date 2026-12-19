@@ -280,7 +280,7 @@ Plan shape:
 ```
 
 `action` is one of `create`, `overwrite`, `update`, `delete`, `pin`,
-`unpin`, `mint`, `revoke`, `grant`, `deny`, `register`, `send`, `print`.
+`unpin`, `renew`, `mint`, `revoke`, `grant`, `deny`, `register`, `send`, `print`.
 Fields after `notes` are command-specific and can never shadow the standard
 ones. `changes` may be empty (for example `leave` with no pin): the plan is
 then "nothing to do", still exit 0.

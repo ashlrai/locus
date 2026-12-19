@@ -398,8 +398,8 @@ https://github.com/ashlrai/locus/archive/refs/tags/vX.Y.Z.tar.gz
 1. Compute source tarball sha256 for the **new** tag (see checklist).
 2. Update `integrations/homebrew/Formula/locus.rb`: set `version` and replace the
    placeholder `sha256`.
-3. Copy the formula into the live tap (`ashlrai/homebrew-ashlr` or
-   `ashlrai/homebrew-locus`) and open a PR. See
+3. Copy the formula into the live tap (`ashlrai/homebrew-tap`) and
+   open a PR. See
    [integrations/homebrew/README.md](../integrations/homebrew/README.md).
 
 ### Homebrew (optional prebuilt)

@@ -49,3 +49,31 @@ fn verify_session_json_keeps_stdout_pure_json_and_errors_on_stderr() {
         "stderr must carry the not-ready error, got: {stderr:?}"
     );
 }
+
+/// The human report names the doctor verdict the way `locus doctor`, `watch`
+/// and the docs do (SAFE|WARN|UNSAFE), not as a Rust debug name.
+#[test]
+fn verify_session_human_report_uses_documented_verdict_names() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+
+    let init = locus(home.path(), cwd.path(), &["init"]);
+    assert!(init.status.success(), "init failed: {init:?}");
+
+    let out = locus(home.path(), cwd.path(), &["verify", "session"]);
+    let stdout = String::from_utf8(out.stdout).expect("stdout is UTF-8");
+    let documented = ["SAFE", "WARN", "UNSAFE"];
+    for key in ["doctor=", "verdict="] {
+        let value = stdout
+            .split_once(key)
+            .unwrap_or_else(|| panic!("human report has no `{key}`: {stdout:?}"))
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap_or_default();
+        assert!(
+            documented.contains(&value),
+            "`{key}{value}` is not one of {documented:?}: {stdout:?}"
+        );
+    }
+}

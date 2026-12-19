@@ -162,21 +162,6 @@ pub struct AgentReport {
     pub mcp_command: String,
 }
 
-/// Stable keys for hub consumers.
-pub const AGENT_REPORT_JSON_KEYS: &[&str] = &[
-    "version",
-    "ready",
-    "status",
-    "mcp_registered",
-    "doctor",
-    "commands",
-    "exit_code",
-    "status_oneline",
-    "home",
-    "required_servers",
-    "mcp_command",
-];
-
 /// Inputs beyond the doctor report (filesystem probes).
 #[derive(Debug, Clone, Default)]
 pub struct AgentReportOptions {

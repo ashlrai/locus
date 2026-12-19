@@ -868,7 +868,7 @@ fn path_missing(path: &Path) -> Result<bool> {
 }
 
 fn content_hash(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+    crate::seal::sha256_hex(bytes)
 }
 
 fn transaction_id(alias: &str, original_hash: &str, target_hash: &str) -> String {
@@ -903,7 +903,9 @@ fn safe_error(alias: &str, message: &str) -> LocusError {
     } else {
         format!("nothing was lost: re-run `locus binding migrate-credential-refs {alias} --write` (repeating is safe); if it keeps failing, run `locus doctor`")
     };
-    LocusError::msg(format!("binding '{alias}' {message}; {fix}"))
+    // `binding 'acme' binding is malformed` would stutter.
+    let what = message.strip_prefix("binding ").unwrap_or(message);
+    LocusError::msg(format!("binding '{alias}' {what}; {fix}"))
 }
 
 const MIGRATION_FILE_FIX: &str = "check that $LOCUS_HOME (default ~/.locus) is owned by you and holds no symlinks or hard links under bindings/, then run `locus doctor`";
@@ -1314,6 +1316,7 @@ mod error_text_tests {
         assert!(!retry.contains("retry safely"), "{retry}");
 
         let bad = safe_error("acme", "binding is malformed").to_string();
+        assert!(bad.starts_with("binding 'acme' is malformed; "), "{bad}");
         assert!(
             bad.contains("`locus binding show acme`")
                 && bad.contains("`locus binding add acme --force`"),
