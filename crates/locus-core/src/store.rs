@@ -217,6 +217,8 @@ pub struct PinResolution {
     pub ttl: Duration,
     /// `flag` | `binding_default` | `max_ttl`.
     pub ttl_source: &'static str,
+    /// `--force` let a binding outside `allowed_bindings` through.
+    pub workspace_override: bool,
 }
 
 pub struct Store {
@@ -1786,14 +1788,18 @@ impl Store {
     ) -> Result<PinResolution> {
         let binding = self.load_binding(alias_or_id)?;
         let ws = find_workspace(cwd)?;
+        let mut workspace_override = false;
 
         if let Some((ref policy, ref cfg)) = ws {
-            if !cfg.allows(&binding.alias) && !cfg.allows(&binding.id) && !force {
-                return Err(LocusError::binding_not_allowed(
-                    &binding.alias,
-                    policy,
-                    &cfg.allowed_bindings,
-                ));
+            if !cfg.allows(&binding.alias) && !cfg.allows(&binding.id) {
+                if !force {
+                    return Err(LocusError::binding_not_allowed(
+                        &binding.alias,
+                        policy,
+                        &cfg.allowed_bindings,
+                    ));
+                }
+                workspace_override = true;
             }
         }
 
@@ -1804,12 +1810,15 @@ impl Store {
             for alias in extra {
                 let b = self.load_binding(&alias)?;
                 if let Some((ref policy, ref cfg)) = ws {
-                    if !cfg.allows(&b.alias) && !cfg.allows(&b.id) && !force {
-                        return Err(LocusError::binding_not_allowed(
-                            &b.alias,
-                            policy,
-                            &cfg.allowed_bindings,
-                        ));
+                    if !cfg.allows(&b.alias) && !cfg.allows(&b.id) {
+                        if !force {
+                            return Err(LocusError::binding_not_allowed(
+                                &b.alias,
+                                policy,
+                                &cfg.allowed_bindings,
+                            ));
+                        }
+                        workspace_override = true;
                     }
                 }
                 if b.alias == binding.alias {
@@ -1852,6 +1861,7 @@ impl Store {
             workspace: ws,
             ttl,
             ttl_source,
+            workspace_override,
         })
     }
 
@@ -1883,8 +1893,8 @@ impl Store {
             workspace: ws,
             ttl,
             ttl_source,
+            workspace_override,
         } = self.resolve_pin(alias_or_id, cwd, force, extra_namespaces, ttl_override)?;
-
         let source = if let Some(src) = source_override {
             src
         } else if client.as_deref() == Some("run") {
@@ -1966,22 +1976,22 @@ impl Store {
                 )?;
             }
             self.write_session_file(&path, &session)?;
-            self.audit(
-                "session.pin",
-                &binding.alias,
-                Some(serde_json::json!({
-                    "session_id": session.session_id,
-                    "tenant": session.tenant,
-                    "cwd": cwd.display().to_string(),
-                    "mode": match session.mode {
-                        SessionMode::Exclusive => "exclusive",
-                        SessionMode::Namespaced => "namespaced",
-                    },
-                    "namespaces": session.namespaces,
-                    "ttl_secs": ttl.num_seconds(),
-                    "ttl_source": ttl_source,
-                })),
-            )?;
+            let mut detail = serde_json::json!({
+                "session_id": session.session_id,
+                "tenant": session.tenant,
+                "cwd": cwd.display().to_string(),
+                "mode": match session.mode {
+                    SessionMode::Exclusive => "exclusive",
+                    SessionMode::Namespaced => "namespaced",
+                },
+                "namespaces": session.namespaces,
+                "ttl_secs": ttl.num_seconds(),
+                "ttl_source": ttl_source,
+            });
+            if workspace_override {
+                detail["workspace_override"] = serde_json::json!(true);
+            }
+            self.audit("session.pin", &binding.alias, Some(detail))?;
             crate::pin_history::record(&self.home, "pin", Some(&binding.alias), None, cwd);
         }
         Ok(session)
@@ -5254,6 +5264,27 @@ allowed_bindings = ["acme"]
         assert!(matches!(err, LocusError::BindingNotAllowed { .. }));
         // force overrides
         store.pin("personal", &project, None, true).unwrap();
+
+        // Only the forced pin's audit record carries the override marker.
+        let log = fs::read_to_string(audit_events_path(store.home())).unwrap();
+        let pins: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|event: &serde_json::Value| event["op"] == "session.pin")
+            .collect();
+        let overrides: Vec<_> = pins
+            .iter()
+            .map(|event| {
+                (
+                    event["binding"].as_str().unwrap(),
+                    event["detail"].get("workspace_override").cloned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            overrides,
+            [("acme", None), ("personal", Some(serde_json::json!(true)))]
+        );
     }
 
     #[test]

@@ -140,8 +140,8 @@ execution with an executor capability (`LOCUS_EXECUTOR_CAPABILITY`), and only
 the children of `locus exec`, `locus run` and `locus ci run` receive one.
 Launched directly by a client, as the configs below do, the server lists the
 control tools plus `locus_providers` (10 tools for the sample `personal`
-binding), and `locus_safe_next` reports `Runtime unhealthy
-(executor_authority_unavailable)`. The same server started as
+binding), and `locus_safe_next` returns action `launch_supervised` with issue
+`executor_authority_unavailable`. The same server started as
 `locus exec -- locus-mcp` lists the binding's provider tools too (18).
 
 Those supervised children also get an isolated `HOME` under

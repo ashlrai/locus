@@ -41,8 +41,9 @@ The probe:
 `--json` adds `phantom_names`: `{ "status": "listed", "count": N }`, or
 `{ "status": "unavailable", "reason": R }` with `R` one of `no_phantom_project`,
 `not_installed`, `timeout`, `exit_nonzero`, `bad_output`, `empty_list`, or
-`no_locus_home` (no Locus home yet, so nothing was probed). The text output (without
-`--dry-run`) ends with one `phantom names:` line saying which.
+`no_locus_home` (no Locus home yet, so nothing was probed). With an initialized
+home, the text output (without `--dry-run`) ends with one `phantom names:` line
+saying which; with no home it ends with the `locus init` hint.
 
 Minimum Phantom: phantom-secrets 0.6.0 is the first release with `phantom list --json`
 (names plus `detected_service`, no values). Releases 0.6.0 to 0.7.9 print `[]` with exit 0 when the project vault is locked (an
