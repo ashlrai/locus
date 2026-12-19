@@ -149,17 +149,19 @@ To use provider tools, register `locus mcp --supervised` as described in
 [MCP setup](./mcp.md#supervised-launch-provider-tools), and launch the client
 from the hooked shell that entered the pin.
 
-### Grok Build
+### Grok Build and every other client
 
-Grok Build's documented MCP config is `~/.grok/config.toml` (Codex-style
-`[mcp_servers.<name>]` TOML). Locus writes it with the same fail-closed merge
-used for Codex — an unparseable file aborts untouched, and only the `locus`
-entry is upserted:
+If Locus knows the client, let it write the file for you:
 
 ```bash
 locus setup --client grok
 locus agent setup --apply --client grok   # grok is included in --client all
 ```
+
+Grok Build's documented MCP config is `~/.grok/config.toml` (Codex-style
+`[mcp_servers.<name>]` TOML). Locus writes it with the same fail-closed merge
+used for Codex — an unparseable file aborts untouched, and only the `locus`
+entry is upserted.
 
 Restart Grok Build (or use `/mcps` in its TUI) after changes; `grok mcp list`
 shows the loaded server. The readiness probe (`mcp_registered.grok`) reads
@@ -169,8 +171,19 @@ shows the loaded server. The readiness probe (`mcp_registered.grok`) reads
 export LOCUS_GROK_MCP_CONFIG=/path/to/config   # JSON mcpServers or TOML [mcp_servers]
 ```
 
-For clients with no known config path at all, `locus setup --client generic`
-prints a paste-ready stdio server entry (JSON and TOML) and writes nothing.
+If Locus does not know the client, use one obvious fallback:
+
+```bash
+locus setup --client generic
+```
+
+`generic` prints the exact MCP entry to paste into that client's settings. It
+writes nothing, and it gives both JSON (`entry`) and TOML (`entry_toml`) forms.
+For scripts or agent tooling, the same surface is available as typed JSON:
+
+```bash
+locus --json setup --client generic
+```
 
 ### Verify all three
 
