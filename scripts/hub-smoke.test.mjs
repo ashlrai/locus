@@ -106,70 +106,44 @@ test('resource map covers temporary allocations and their lifecycle', () => {
   }
 });
 
-test('temporary resource guide matches allocation types and prefixes', () => {
+// One page (hub-smoke-temp-resources.md) documents the three temporary paths:
+// kind, template, prefix, creation-site line anchor and purpose. It replaced
+// three overlapping pages, so this test keeps all of their assertions.
+test('temporary resource guide matches each allocation and its role', () => {
   const source = readFileSync(script, 'utf8');
+  const lines = source.split('\n');
   const doc = readFileSync(join(dirname(script), '../docs/hub-smoke-temp-resources.md'), 'utf8');
   const allocations = [...source.matchAll(/if ! (SMOKE_\w+)="\$\(mktemp( -d)? "\$\{TMPDIR:-\/tmp\}\/([^"]+)"\)"/g)];
+  const sites = lines.flatMap((line, index) => {
+    const match = line.match(/^if ! (SMOKE_\w+)="\$\(mktemp(?: -d)? /);
+    return match ? [[match[1], index + 1]] : [];
+  });
   const expected = [
-    ['SMOKE_HOME', ' -d', 'locus-hub-smoke.XXXXXX', 'Directory'],
-    ['SMOKE_PROJ', ' -d', 'locus-hub-proj.XXXXXX', 'Directory'],
-    ['SMOKE_ERR', undefined, 'locus-hub-smoke-err.XXXXXX', 'Regular file'],
+    ['SMOKE_HOME', ' -d', 'locus-hub-smoke.XXXXXX', 'Directory', 'export LOCUS_HOME="$SMOKE_HOME"',
+      [/LOCUS_HOME.*sample bindings.*pin/, /LOCUS_HOME.*isolating/]],
+    ['SMOKE_PROJ', ' -d', 'locus-hub-proj.XXXXXX', 'Directory', 'cd "$SMOKE_PROJ"',
+      [/working project.*\.mcp\.json.*agent report/i, /working project.*\.mcp\.json/]],
+    ['SMOKE_ERR', undefined, 'locus-hub-smoke-err.XXXXXX', 'Regular file', ': >"$SMOKE_ERR"',
+      [/init and pin stderr.*retry.*truncated/, /stderr.*truncated/]],
   ];
   assert.equal(allocations.length, expected.length, 'review the guide when allocations change');
-  for (const [index, [variable, flag, template, kind]] of expected.entries()) {
+  assert.equal(sites.length, expected.length, 'review creation sites when allocations change');
+  for (const [index, [variable, flag, template, kind, use, purposes]] of expected.entries()) {
     assert.deepEqual(allocations[index].slice(1), [variable, flag, template]);
+    assert.ok(source.includes(use), `script use changed: ${variable}`);
     const row = doc.split('\n').find((line) => line.startsWith(`| \`${variable}\``));
     assert.ok(row, `missing resource row: ${variable}`);
     assert.ok(row.includes(`| ${kind} |`), `wrong kind for ${variable}`);
     assert.ok(row.includes(`\`${template}\``), `missing template: ${template}`);
     assert.ok(row.includes(`\`${template.slice(0, -6)}\``), `missing prefix: ${variable}`);
+    const [siteVariable, siteLine] = sites[index];
+    assert.equal(siteVariable, variable);
+    assert.ok(row.includes(`../scripts/hub-smoke.sh#L${siteLine}`), `wrong creation site: ${variable}`);
+    for (const purpose of purposes) assert.match(row, purpose);
   }
   assert.match(doc, /`TMPDIR`.*`\/tmp`/);
   assert.match(doc, /`EXIT` trap/);
   assert.match(doc, /uncatchable kill/);
-});
-
-test('temporary resources reference identifies each allocation and its purpose', () => {
-  const source = readFileSync(script, 'utf8');
-  const doc = readFileSync(join(dirname(script), '../docs/hub-smoke-resources.md'), 'utf8');
-  const allocations = [...source.matchAll(/if ! (SMOKE_\w+)="\$\(mktemp( -d)? "\$\{TMPDIR:-\/tmp\}\/([^"]+)"\)"/g)];
-  const expected = [
-    ['SMOKE_HOME', ' -d', 'locus-hub-smoke.XXXXXX', 'Directory', 'export LOCUS_HOME="$SMOKE_HOME"', /LOCUS_HOME.*sample bindings.*pin/],
-    ['SMOKE_PROJ', ' -d', 'locus-hub-proj.XXXXXX', 'Directory', 'cd "$SMOKE_PROJ"', /working project.*\.mcp\.json.*agent report/i],
-    ['SMOKE_ERR', undefined, 'locus-hub-smoke-err.XXXXXX', 'File', ': >"$SMOKE_ERR"', /init and pin stderr.*retry.*truncated/],
-  ];
-  assert.equal(allocations.length, expected.length, 'review the reference when allocations change');
-  for (const [index, [variable, flag, template, kind, use, purpose]] of expected.entries()) {
-    assert.deepEqual(allocations[index].slice(1), [variable, flag, template]);
-    assert.ok(source.includes(use), `script use changed: ${variable}`);
-    const row = doc.split('\n').find((line) => line.startsWith(`| \`${variable}\``));
-    assert.ok(row, `missing resource: ${variable}`);
-    assert.ok(row.includes(`| ${kind} |`) && row.includes(`\`${template}\``));
-    assert.match(row, purpose);
-  }
-});
-
-test('resource roles cite each allocation and explain its use', () => {
-  const lines = readFileSync(script, 'utf8').split('\n');
-  const doc = readFileSync(join(dirname(script), '../docs/hub-smoke-resource-roles.md'), 'utf8');
-  const allocations = lines.flatMap((line, index) => {
-    const match = line.match(/^if ! (SMOKE_\w+)="\$\(mktemp(?: -d)? /);
-    return match ? [[match[1], index + 1]] : [];
-  });
-  assert.equal(allocations.length, 3, 'review resource roles when allocations change');
-  for (const [variable, line] of allocations) {
-    const row = doc.split('\n').find((entry) => entry.startsWith(`| \`${variable}\``));
-    assert.ok(row, `missing resource role: ${variable}`);
-    assert.ok(row.includes(`../scripts/hub-smoke.sh#L${line}`), `wrong creation site: ${variable}`);
-  }
-  for (const [variable, marker, role] of [
-    ['SMOKE_HOME', 'export LOCUS_HOME="$SMOKE_HOME"', /LOCUS_HOME.*isolating/],
-    ['SMOKE_PROJ', 'cd "$SMOKE_PROJ"', /working project.*\.mcp\.json/],
-    ['SMOKE_ERR', ': >"$SMOKE_ERR"', /stderr.*truncated/],
-  ]) {
-    assert.ok(lines.some((line) => line.includes(marker)), `script use changed: ${variable}`);
-    assert.match(doc.split('\n').find((entry) => entry.startsWith(`| \`${variable}\``)), role);
-  }
 });
 
 function smokeCommandGuard(root) {
