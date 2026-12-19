@@ -6045,7 +6045,6 @@ fn cmd_onboard(detect_only: bool, yes: bool, reset: bool, json: bool, dry_run: b
     }
     for draft in &plan.bindings {
         draft.validate()?;
-        validate_name_component("alias", &draft.alias)?;
         if !draft.credential_ref.starts_with("env:") {
             bail!(
                 "saved plan binding `{}` uses credential reference `{}`, which is not supported (phm: references cannot be resolved yet); discard the plan with `locus onboard --reset` and re-enter it with an `env:VAR_NAME` reference",

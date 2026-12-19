@@ -192,6 +192,50 @@ fn serve_port_zero_and_corrupt_onboard_plan_name_exact_fix_commands() {
     assert!(err.contains("`locus onboard --reset`"), "{err}");
 }
 
+/// Every saved draft is checked before the first binding is written: a bad
+/// later draft must not leave the plan half applied.
+#[test]
+fn onboard_apply_with_one_bad_draft_writes_no_binding_at_all() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+    let draft = |alias: &str, tenant: &str| {
+        serde_json::json!({
+            "alias": alias, "tenant": tenant, "provider": "github",
+            "account": "acme", "credential_ref": "env:ACME_GH_TOKEN"
+        })
+    };
+    std::fs::write(
+        home.path().join("onboard-plan.json"),
+        serde_json::json!({
+            "version": 1,
+            "bindings": [draft("onboard-first", "acme-corp"), draft("onboard-second", "")]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["onboard", "--yes"],
+    ));
+    for alias in ["onboard-first", "onboard-second"] {
+        assert!(
+            !home
+                .path()
+                .join("bindings")
+                .join(format!("{alias}.toml"))
+                .exists(),
+            "{alias} was written by a refused apply"
+        );
+    }
+    assert!(err.contains("empty tenant"), "{err}");
+    assert!(err.contains("`locus onboard --reset`"), "{err}");
+}
+
 #[test]
 fn not_pinned_names_what_why_and_fix_commands() {
     let home = tempfile::tempdir().unwrap();

@@ -100,6 +100,16 @@ fn dedupe_candidates(cands: Vec<DetectedCandidate>) -> Vec<DetectedCandidate> {
     out
 }
 
+/// A file-derived name the wizard may print: trimmed, 1..=64 bytes, and free
+/// of control characters. `.mcp.json` belongs to whatever repository the
+/// operator is standing in, so a name must not be able to carry an escape
+/// sequence or a forged extra line to their terminal.
+fn display_label(raw: &str) -> Option<&str> {
+    let label = raw.trim();
+    (!label.is_empty() && label.len() <= 64 && !label.chars().any(char::is_control))
+        .then_some(label)
+}
+
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
 const PROBE_OUTPUT_LIMIT: u64 = 16 * 1024;
 static PROBE_READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -273,16 +283,13 @@ fn detect_aws_config(home: &Path, out: &mut Vec<DetectedCandidate>) {
             .strip_prefix("[profile ")
             .and_then(|s| s.strip_suffix(']'))
             .or_else(|| (line == "[default]").then_some("default"));
-        if let Some(name) = profile {
-            let name = name.trim();
-            if !name.is_empty() {
-                out.push(DetectedCandidate::new(
-                    "aws-config",
-                    "aws",
-                    name,
-                    format!("AWS config profile [{name}]"),
-                ));
-            }
+        if let Some(name) = profile.and_then(display_label) {
+            out.push(DetectedCandidate::new(
+                "aws-config",
+                "aws",
+                name,
+                format!("AWS config profile [{name}]"),
+            ));
         }
     }
 }
@@ -344,11 +351,7 @@ fn detect_ashlr_config(home: &Path, out: &mut Vec<DetectedCandidate>) {
             }
         }
     }
-    for label in labels {
-        let label = label.trim();
-        if label.is_empty() || label.len() > 64 {
-            continue;
-        }
+    for label in labels.iter().filter_map(|label| display_label(label)) {
         out.push(DetectedCandidate::new(
             "ashlr-config",
             "custom",
@@ -372,11 +375,7 @@ fn detect_mcp_json(cwd: &Path, out: &mut Vec<DetectedCandidate>) {
         .and_then(|x| x.as_object())
         .or_else(|| v.as_object());
     let Some(servers) = servers else { return };
-    for name in servers.keys() {
-        let name = name.trim();
-        if name.is_empty() || name.len() > 64 {
-            continue;
-        }
+    for name in servers.keys().filter_map(|name| display_label(name)) {
         out.push(DetectedCandidate::new(
             "mcp-json",
             name.to_ascii_lowercase(),
@@ -411,18 +410,26 @@ pub struct PlannedBinding {
 }
 
 impl PlannedBinding {
-    /// Validate refs-only invariants before anything is written.
+    /// Check, before anything is written, that this draft converts to a
+    /// binding the store accepts. The wizard validates every draft first so a
+    /// bad one cannot leave the plan half applied.
     pub fn validate(&self) -> Result<()> {
+        self.clone().into_binding().map(drop)
+    }
+
+    /// Convert into a real, validated [`Binding`] (single provider).
+    pub fn into_binding(self) -> Result<Binding> {
         for (field, value) in [
             ("alias", &self.alias),
+            ("tenant", &self.tenant),
             ("provider", &self.provider),
             ("account", &self.account),
         ] {
             if value.trim().is_empty() {
                 return Err(LocusError::msg(format!(
-                    "onboard binding has an empty {field}: every binding needs an alias, a provider \
-                     and an account, and nothing was written — answer all three in `locus onboard`, \
-                     or discard a saved plan with `locus onboard --reset`"
+                    "onboard binding has an empty {field}: every binding needs an alias, a tenant, \
+                     a provider and an account, and nothing was written — answer all four in \
+                     `locus onboard`, or discard a saved plan with `locus onboard --reset`"
                 )));
             }
         }
@@ -433,12 +440,6 @@ impl PlannedBinding {
                 self.alias
             ))
         })?;
-        Ok(())
-    }
-
-    /// Convert into a real [`Binding`] (single provider).
-    pub fn into_binding(self) -> Result<Binding> {
-        self.validate()?;
         let mut scope = Scope {
             project_ref: self.project_ref.clone(),
             team_id: self.team_id.clone(),
@@ -450,7 +451,7 @@ impl PlannedBinding {
             scope.orgs = vec![o.clone()];
         }
         scope.repos = self.repos.clone();
-        Ok(Binding::from_body(BindingBody {
+        let binding = Binding::from_body(BindingBody {
             id: format!("bnd_{}", self.alias),
             alias: self.alias,
             tenant: self.tenant,
@@ -466,7 +467,9 @@ impl PlannedBinding {
                 scope,
                 upstream: None,
             }],
-        }))
+        });
+        binding.validate()?;
+        Ok(binding)
     }
 }
 
