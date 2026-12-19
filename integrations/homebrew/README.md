@@ -6,14 +6,7 @@ The tap repo is the delivery channel end users install from.
 ## End-user install (when published)
 
 ```bash
-# Preferred once the formula is in the Ashlr tap:
 brew install ashlrai/tap/locus
-# or, if shipped under homebrew-ashlr:
-# brew install ashlrai/ashlr/locus
-
-# Dedicated tap (if you create ashlrai/homebrew-locus):
-brew tap ashlrai/locus
-brew install locus
 ```
 
 To install from current Git main instead of the tap (requires Rust 1.89 or
@@ -35,39 +28,12 @@ locus --version
 brew uninstall locus
 ```
 
-## Where to publish the formula
+## Where the formula is published
 
-### Option A — add to `ashlrai/homebrew-ashlr` (recommended)
-
-1. Copy `Formula/locus.rb` into the [homebrew-ashlr](https://github.com/ashlrai/homebrew-ashlr) repo under `Formula/`.
-2. Fill in a real `sha256` for the tagged source tarball (source-build formula), **or** switch to the prebuilt URL block in the formula comments once `release.yml` assets exist.
-3. Push; users install with:
-
-   ```bash
-   brew install ashlrai/ashlr/locus
-   ```
-
-4. Mention Locus in that tap’s README install list.
-
-### Option B — dedicated tap `ashlrai/homebrew-locus`
-
-1. Create a public repo `ashlrai/homebrew-locus` with layout:
-
-   ```
-   Formula/
-     locus.rb
-   README.md
-   ```
-
-2. Copy this formula in, set `url` + `sha256` for the release.
-3. Users:
-
-   ```bash
-   brew tap ashlrai/locus
-   brew install locus
-   ```
-
-   Homebrew maps `ashlrai/locus` → `github.com/ashlrai/homebrew-locus`.
+The live tap is [`ashlrai/homebrew-tap`](https://github.com/ashlrai/homebrew-tap)
+(`brew install ashlrai/tap/locus`). Copy `Formula/locus.rb` into that repo under
+`Formula/`, with a real `sha256` for the tagged source tarball (or the prebuilt
+URL block from the formula comments once `release.yml` assets exist).
 
 ## Release checklist
 
@@ -83,7 +49,7 @@ On every tagged release (`vX.Y.Z`):
    ```
 
 3. **Prebuilt formula (optional):** take each target's sha256 from its `.sha256` sidecar (or recompute it from the asset) and uncomment/switch the prebuilt block in `Formula/locus.rb`.
-4. PR the same bump into the live tap (`homebrew-ashlr` or `homebrew-locus`).
+4. PR the same bump into the live tap (`ashlrai/homebrew-tap`).
 
 npm wrapper versions are not a Homebrew step. They are synchronized before the
 tag with `node scripts/release-version.mjs sync X.Y.Z`, CI and `release.yml`
