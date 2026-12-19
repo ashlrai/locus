@@ -9,7 +9,9 @@ use locus_core::config::{BudgetConfig, LocusConfig};
 use locus_core::{enforce_policy, Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
 use serde_json::json;
 use std::fs;
-use tempfile::tempdir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 fn binding() -> Binding {
     Binding::from_body(BindingBody {
@@ -45,8 +47,7 @@ fn call(store: &Store, b: &Binding, session: &str) -> Option<serde_json::Value> 
 
 #[test]
 fn unconfigured_budget_never_blocks_and_writes_nothing() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let b = binding();
     for _ in 0..100 {
         assert!(call(&store, &b, "ses_one").is_none());
@@ -56,8 +57,7 @@ fn unconfigured_budget_never_blocks_and_writes_nothing() {
 
 #[test]
 fn action_cap_refuses_after_n_calls_per_session() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     store
         .save_config(&LocusConfig {
             budget: BudgetConfig {
@@ -80,8 +80,7 @@ fn action_cap_refuses_after_n_calls_per_session() {
 
 #[test]
 fn removing_the_cap_restores_unlimited_calls_for_new_sessions() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     store
         .save_config(&LocusConfig {
             budget: BudgetConfig {
@@ -113,8 +112,7 @@ fn config_round_trips_and_defaults_to_off() {
 
 #[test]
 fn zero_caps_are_unset_and_do_not_disable_a_nonzero_cap() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let b = binding();
     let cfg = LocusConfig::parse("[budget]\nmax_actions = 0\nmax_minutes = 0\n").unwrap();
     assert!(!cfg.budget.is_enabled());
@@ -152,8 +150,7 @@ fn enable_action_cap(store: &Store, cap: u64) {
 
 #[test]
 fn zero_caps_bypass_an_existing_stop_without_changing_budget_state() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let cfg = caps(Some(1), None);
     let now = chrono::Utc::now();
     assert_eq!(
@@ -188,8 +185,7 @@ fn zero_caps_bypass_an_existing_stop_without_changing_budget_state() {
 
 #[test]
 fn invalid_session_ids_are_refused_before_any_budget_io() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     enable_action_cap(&store, 1);
     let b = binding();
     for id in ["", "../escape", "a/b", "ses a", "séance", &"a".repeat(81)] {
@@ -213,8 +209,7 @@ fn unreadable_budget_storage_propagates_an_error_through_the_policy_gate() {
         "invalid-json",
         "invalid-utf8",
     ] {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let (dir, store) = common::store_home();
         enable_action_cap(&store, 1);
         let budgets = dir.path().join("budgets");
         let state = budgets.join("ses_one.json");
@@ -246,8 +241,7 @@ fn unreadable_budget_storage_propagates_an_error_through_the_policy_gate() {
 #[test]
 fn denied_and_approval_pending_calls_consume_budget_without_minting_more_approvals() {
     for expected in ["denied_by_policy", "requires_approval"] {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let (_dir, store) = common::store_home();
         enable_action_cap(&store, 1);
         let mut b = binding();
         if expected == "denied_by_policy" {
@@ -269,8 +263,7 @@ fn denied_and_approval_pending_calls_consume_budget_without_minting_more_approva
 
 #[test]
 fn audit_write_failure_cannot_release_an_exhausted_session() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     enable_action_cap(&store, 1);
     let b = binding();
     assert!(call(&store, &b, "ses_one").is_none());
@@ -295,8 +288,7 @@ fn audit_write_failure_cannot_release_an_exhausted_session() {
 
 #[test]
 fn concurrent_calls_share_one_persisted_action_cap() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     let cfg = BudgetConfig {
         max_actions: Some(3),
         max_minutes: None,
@@ -338,8 +330,7 @@ fn caps(max_actions: Option<u64>, max_minutes: Option<u64>) -> BudgetConfig {
 
 #[test]
 fn session_at_its_exact_action_limit_is_allowed_then_stopped_on_the_next_call() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     enable_action_cap(&store, 3);
     let b = binding();
     for n in 1..=3 {
@@ -377,8 +368,7 @@ fn session_at_its_exact_action_limit_is_allowed_then_stopped_on_the_next_call() 
 
 #[test]
 fn raising_the_cap_does_not_revive_a_stopped_session_but_does_help_one_at_the_limit() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     let b = binding();
 
     // Session A sits exactly at the limit (not yet stopped): a higher cap lets it continue.
@@ -402,8 +392,7 @@ fn raising_the_cap_does_not_revive_a_stopped_session_but_does_help_one_at_the_li
 
 #[test]
 fn session_at_its_exact_minute_limit_is_stopped_but_one_instant_earlier_is_allowed() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     let cfg = caps(None, Some(5));
     let start = chrono::Utc::now();
     let window = chrono::Duration::minutes(5);
@@ -439,8 +428,7 @@ fn session_at_its_exact_minute_limit_is_stopped_but_one_instant_earlier_is_allow
 
 #[test]
 fn both_caps_at_their_limit_report_the_action_cap_first() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (_dir, store) = common::store_home();
     let cfg = caps(Some(1), Some(5));
     let start = chrono::Utc::now();
     assert_eq!(

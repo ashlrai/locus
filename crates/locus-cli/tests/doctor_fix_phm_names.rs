@@ -10,7 +10,7 @@
 //! - resolution and other commands never run the probe.
 #![cfg(unix)]
 
-use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
+use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -47,7 +47,7 @@ fn setup(body: &str, phantom_project: bool) -> Env {
     let home = tempfile::tempdir().unwrap();
     let proj = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     let b = Binding::from_body(BindingBody {
         id: "bnd_acme".into(),
         alias: "acme".into(),

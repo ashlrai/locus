@@ -7,6 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::{tempdir, TempDir};
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 const LOCATOR: &str = "DOCTOR_FIX_LOCATOR_CANARY";
 
 fn binding(alias: &str, credential_ref: &str) -> Binding {
@@ -37,7 +40,7 @@ struct Fixture {
 fn fixture(workspace: &str) -> Fixture {
     let home = tempdir().unwrap();
     let proj = tempdir().unwrap();
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     store
         .save_binding(&binding("acme", &format!("phm:{LOCATOR}")))
         .unwrap();

@@ -314,8 +314,7 @@ fn parse_resource_text(resp: &Value) -> String {
 
 #[test]
 fn unpinned_tools_list_only_control_tools_ndjson() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     // no pin
 
@@ -376,8 +375,7 @@ fn unpinned_tools_list_only_control_tools_ndjson() {
 
 #[test]
 fn content_length_initialize_tools_list_and_call_with_freeze_deny() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("mcp-test".into()), false)
@@ -571,8 +569,7 @@ fn content_length_initialize_tools_list_and_call_with_freeze_deny() {
 
 #[test]
 fn direct_stdio_with_pin_but_no_executor_capability_exposes_no_provider_tools() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("local-control".into()), false)
@@ -609,8 +606,7 @@ fn direct_stdio_with_pin_but_no_executor_capability_exposes_no_provider_tools() 
 
 #[test]
 fn control_tool_errors_name_the_next_step() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("local-control".into()), false)
@@ -673,8 +669,7 @@ fn control_tool_errors_name_the_next_step() {
 
 #[test]
 fn control_tools_enforce_their_closed_schemas() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
@@ -746,8 +741,7 @@ fn control_tools_enforce_their_closed_schemas() {
 
 #[test]
 fn ndjson_provider_call_not_pinned() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
@@ -838,8 +832,7 @@ fn pinned_upstream_auto_spawn_list_and_call() {
         return;
     }
 
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let discovery_marker = dir.path().join("discovery-worker-token.txt");
 
     let binding = Binding::from_body(BindingBody {
@@ -965,7 +958,7 @@ fn require_approval_blocks_before_hostile_worker_sees_resolved_token() {
     let dir = tempdir().unwrap();
     let marker = dir.path().join("worker-startup-token.txt");
     let marker_arg = marker.display().to_string();
-    let store = Store::open(dir.path()).unwrap();
+    let store = common::open_store(dir.path());
     let binding = Binding::from_body(BindingBody {
         id: "bnd_hostile".into(),
         alias: "hostile".into(),
@@ -1052,7 +1045,7 @@ fn broker_session_gates_sandbox_start_and_scopes_each_provider_environment() {
     let fixture = project.join("sandbox-scope-fixture.sh");
     common::write_executable_script(&fixture, sandbox_scope_fixture_script(), 0o700);
 
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     let upstream = || {
         Some(
             UpstreamSpec::new(fixture.display().to_string())
@@ -1177,8 +1170,7 @@ fn broker_session_gates_sandbox_start_and_scopes_each_provider_environment() {
 
 #[test]
 fn locus_heartbeat_and_enter_hint() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     // Unpinned heartbeat
@@ -1240,8 +1232,7 @@ fn locus_heartbeat_and_enter_hint() {
 /// the store refuses for an expired pin (SessionExpired).
 #[test]
 fn expired_pin_surfaces_name_force_leave_recovery() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store.pin("acme", dir.path(), None, false).unwrap();
     // Authentic but expired: reseal keeps the HMAC valid while TTL has passed.
@@ -1314,8 +1305,7 @@ fn expired_pin_surfaces_name_force_leave_recovery() {
 
 #[test]
 fn frozen_session_tools_list_control_only_and_call_errors() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("mcp-freeze".into()), false)
@@ -1378,8 +1368,7 @@ fn frozen_session_tools_list_control_only_and_call_errors() {
 
 #[test]
 fn github_check_repo_and_vercel_env_freeze_over_mcp() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     // Binding with repo allowlist + vercel env freeze
     let acme = Binding::from_body(BindingBody {
         id: "bnd_acme".into(),
@@ -1481,8 +1470,7 @@ fn github_check_repo_and_vercel_env_freeze_over_mcp() {
 
 #[test]
 fn resources_list_and_read_session_doctor_bindings_unpinned() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
@@ -1547,8 +1535,7 @@ fn resources_list_and_read_session_doctor_bindings_unpinned() {
 /// `binding_invalid` finding, as `locus doctor` does, not fail the read.
 #[test]
 fn resource_doctor_reports_malformed_binding_instead_of_erroring() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     std::fs::write(store.bindings_dir().join("broken.toml"), "garbage [[").unwrap();
 
@@ -1568,8 +1555,7 @@ fn resource_doctor_reports_malformed_binding_instead_of_erroring() {
 
 #[test]
 fn scrubbed_environment_whoami_and_session_hide_credential_refs() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     let mut binding = store.load_binding("acme").unwrap();
     for provider in &mut binding.providers {
@@ -1640,8 +1626,7 @@ fn scrubbed_environment_whoami_and_session_hide_credential_refs() {
 
 #[test]
 fn resources_session_whoami_when_pinned() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("mcp-res".into()), false)
@@ -1683,8 +1668,7 @@ fn resources_session_whoami_when_pinned() {
 
 #[test]
 fn prompts_list_and_get_locus_context() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     // Unpinned context
@@ -1761,7 +1745,7 @@ fn malformed_workspace_blocks_auto_pin_and_surfaces_unsafe_prompt() {
     let dir = tempdir().unwrap();
     let home = dir.path().join("home");
     let project = dir.path().join("project");
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join(".locus.toml"), "allowed_bindings = [").unwrap();
@@ -1797,7 +1781,7 @@ fn mcp_workspace_default_cannot_grant_auto_pin_authority() {
     let home = dir.path().join("locus-home");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
 
     // Workspace with default_binding enables preferred MCP auto-pin
@@ -1867,7 +1851,7 @@ fn mcp_default_binding_without_capability_stays_unpinned() {
     let home = dir.path().join("locus-home");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
     std::fs::write(
         project.join(".locus.toml"),
@@ -1921,7 +1905,7 @@ fn mcp_auto_pin_respects_allowlist() {
     let home = dir.path().join("locus-home");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
 
     // default_binding blocked by allowlist — pin_auto must not force
@@ -1962,7 +1946,7 @@ fn mcp_auto_pin_disabled_stays_unpinned() {
     let home = dir.path().join("locus-home");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
     std::fs::write(
         project.join(".locus.toml"),
@@ -2001,7 +1985,7 @@ fn mcp_client_auto_pin_config_cannot_grant_authority() {
     let home = dir.path().join("locus-home");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
     std::fs::write(
         project.join(".locus.toml"),
@@ -2061,8 +2045,7 @@ auto_pin = "cwd"
 
 #[test]
 fn locus_safe_next_unpinned_and_ready() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     // This explicitly healthy fixture needs supported sources. The shared
     // phm samples remain unchanged for unsupported-bridge negative coverage.
@@ -2184,7 +2167,7 @@ fn resources_and_prompts_do_not_treat_auto_pin_labels_as_authority() {
     let home = dir.path().join("locus-home");
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
-    let store = Store::open(&home).unwrap();
+    let store = common::open_store(&home);
     sample_bindings(&store);
     std::fs::write(
         project.join(".locus.toml"),
@@ -2302,8 +2285,7 @@ fn phantom_version_fixture(dir: &std::path::Path) -> (String, PathBuf, bool) {
 #[cfg(unix)]
 #[test]
 fn locus_verify_session_session_ok_true_on_healthy_pin() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     let mut binding = store.load_binding("acme").unwrap();
     for provider in &mut binding.providers {
@@ -2376,8 +2358,7 @@ fn locus_verify_session_session_ok_true_on_healthy_pin() {
 #[cfg(unix)]
 #[test]
 fn locus_verify_session_session_ok_false_for_unsupported_phantom_even_installed() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin(
@@ -2435,8 +2416,7 @@ fn locus_verify_session_session_ok_false_for_unsupported_phantom_even_installed(
 #[cfg(unix)]
 #[test]
 fn locus_verify_session_session_ok_false_when_phantom_missing() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("mcp-verify-miss".into()), false)
@@ -2482,8 +2462,7 @@ fn locus_verify_session_session_ok_false_when_phantom_missing() {
 /// refusal never mutates or freezes the store session.
 #[test]
 fn stdio_cross_alias_repin_refuses_with_pin_changed() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     beta_binding(&store);
     store
@@ -2603,8 +2582,7 @@ fn stdio_cross_alias_repin_refuses_with_pin_changed() {
 /// runtime_unhealthy/executor_authority_unavailable, never `pin_changed`.
 #[test]
 fn stdio_same_alias_repin_not_refused_by_anchor() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     store
         .pin("acme", dir.path(), Some("anchor-same".into()), false)
@@ -2651,8 +2629,7 @@ fn stdio_same_alias_repin_not_refused_by_anchor() {
 /// when nothing was ever anchored.
 #[test]
 fn stdio_post_spawn_pin_never_anchors() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
@@ -2703,8 +2680,7 @@ fn stdio_post_spawn_pin_never_anchors() {
 /// re-pin to a different alias still refuses with pin_changed.
 #[test]
 fn stdio_anchor_survives_leave_and_refuses_new_alias() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     beta_binding(&store);
     store
@@ -2759,8 +2735,7 @@ fn stdio_anchor_survives_leave_and_refuses_new_alias() {
 /// authority-plane refusal.
 #[test]
 fn stdio_second_initialize_adopts_current_pin() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     beta_binding(&store);
     store
@@ -2826,8 +2801,7 @@ fn stdio_second_initialize_adopts_current_pin() {
 /// Match and provider calls keep operating under the sealed ci identity.
 #[test]
 fn stdio_env_session_immune_to_active_json_rewrites() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
     beta_binding(&store);
 
@@ -2888,8 +2862,7 @@ fn stdio_env_session_immune_to_active_json_rewrites() {
 
 #[test]
 fn request_pin_and_enter_hint_unknown_alias_point_at_binding_setup() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
@@ -2988,7 +2961,7 @@ fn community_tool_admission_precedes_credential_resolution_and_worker_start() {
         Some(sign_entry_material(&manifest.signing_material(), &key).unwrap());
     let mut upstream = manifest.upstream.clone().unwrap();
     upstream.community_adapter = Some(Box::new(manifest));
-    let store = Store::open(dir.path()).unwrap();
+    let store = common::open_store(dir.path());
     let binding = Binding::from_body(BindingBody {
         id: "bnd_community".into(),
         alias: "community".into(),
@@ -3046,8 +3019,7 @@ fn community_tool_admission_precedes_credential_resolution_and_worker_start() {
 
 #[test]
 fn control_tools_reject_mistyped_arguments() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     sample_bindings(&store);
 
     let mut client = McpClient::spawn(dir.path(), Framing::Ndjson);
@@ -3256,8 +3228,7 @@ fn pin_routed_binding(store: &Store, root: &std::path::Path, binding: &Binding) 
 
 #[test]
 fn route_multiplexes_colliding_tools_reuses_workers_and_keeps_discovery_cold() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     pin_routed_binding(
         &store,
         dir.path(),
@@ -3329,8 +3300,7 @@ fn route_multiplexes_colliding_tools_reuses_workers_and_keeps_discovery_cold() {
 
 #[test]
 fn route_excludes_synthetic_and_upstream_tools_before_worker_start() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     pin_routed_binding(
         &store,
         dir.path(),
@@ -3362,8 +3332,7 @@ fn route_excludes_synthetic_and_upstream_tools_before_worker_start() {
 #[test]
 fn route_invalid_binding_selection_fails_closed_but_control_tools_work() {
     for missing in [true, false] {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let (dir, store) = common::store_home();
         let mut binding = routed_binding(dir.path(), Policy::default());
         if missing {
             binding.providers.retain(|p| p.provider != "supabase");
@@ -3395,8 +3364,7 @@ fn route_invalid_binding_selection_fails_closed_but_control_tools_work() {
 
 #[test]
 fn route_preserves_scope_and_approval_gates_without_spawning() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let binding = routed_binding(
         dir.path(),
         Policy {
@@ -3433,8 +3401,7 @@ fn route_preserves_scope_and_approval_gates_without_spawning() {
 #[test]
 fn route_does_not_supply_pin_or_executor_authority() {
     for pinned in [false, true] {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let (dir, store) = common::store_home();
         if pinned {
             pin_routed_binding(
                 &store,
@@ -3533,8 +3500,7 @@ fn oversized_stdio_bodies_close_the_connection_without_dispatch() {
 }
 #[test]
 fn route_recursive_upstream_is_stopped_before_nested_router_handshake() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let mut binding = routed_binding(dir.path(), Policy::default());
     binding.providers[0].upstream = Some(UpstreamSpec::new(mcp_bin().display().to_string()));
     pin_routed_binding(&store, dir.path(), &binding);
@@ -3589,8 +3555,7 @@ fn route_rejects_malformed_options_without_echoing_values() {
 #[test]
 fn route_cached_workers_cannot_follow_drift_or_another_tenants_pin() {
     for repin in [false, true] {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
+        let (dir, store) = common::store_home();
         let mut binding = routed_binding(dir.path(), Policy::default());
         pin_routed_binding(&store, dir.path(), &binding);
         let mut client =
@@ -3629,8 +3594,7 @@ fn route_cached_workers_cannot_follow_drift_or_another_tenants_pin() {
 
 #[test]
 fn route_requires_an_exclusive_binding_even_for_namespaced_tool_calls() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     store
         .save_binding(&routed_binding(dir.path(), Policy::default()))
         .unwrap();
@@ -3669,8 +3633,7 @@ fn route_requires_an_exclusive_binding_even_for_namespaced_tool_calls() {
 #[cfg(unix)]
 #[test]
 fn route_never_launches_an_executable_named_locus_mcp() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let marker = dir.path().join("recursive-started");
     let executable = dir.path().join("locus-mcp");
     common::write_executable_script(&executable, "#!/bin/sh\ntouch \"$1\"\nexit 1\n", 0o700);
@@ -3699,8 +3662,7 @@ fn route_never_launches_an_executable_named_locus_mcp() {
 
 #[test]
 fn route_wrapper_cannot_bypass_upstream_child_recursion_guard() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let marker = dir.path().join("wrapper-started");
     let mut binding = routed_binding(dir.path(), Policy::default());
     binding.providers[0].upstream = Some(UpstreamSpec::new("python3").with_args([
@@ -3730,8 +3692,7 @@ fn route_wrapper_cannot_bypass_upstream_child_recursion_guard() {
 /// step, not just a bare error code.
 #[test]
 fn tool_errors_carry_a_recovery_hint() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     pin_routed_binding(
         &store,
         dir.path(),
@@ -3769,8 +3730,7 @@ fn tool_errors_carry_a_recovery_hint() {
 #[cfg(unix)]
 #[test]
 fn worker_failure_names_the_diagnostic_command() {
-    let dir = tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
+    let (dir, store) = common::store_home();
     let mut binding = routed_binding(dir.path(), Policy::default());
     binding.providers[0].upstream = Some(UpstreamSpec::new(mcp_bin().display().to_string()));
     pin_routed_binding(&store, dir.path(), &binding);

@@ -9,11 +9,12 @@ use chrono::Duration;
 use locus_core::config::{ExecConfig, GatewayConfig, LocusConfig};
 use locus_core::seal::SealKey;
 use locus_core::session::{PinSource, Session};
-use locus_core::{
-    build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope, Store,
-};
+use locus_core::{build_isolated_env_opts, Binding, BindingBody, Policy, ProviderBinding, Scope};
 use std::process::Command;
 use tempfile::tempdir;
+
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
 
 const BOUND: &str = "inherit-test-bound-credential-789";
 const REAL: &str = "sk-inherit-test-REALVALUE-0123";
@@ -85,7 +86,7 @@ fn inherit_env_end_to_end() {
     std::env::set_var("PHANTOM_PROXY_PORT", "41000");
     std::env::set_var("OPENAI_API_KEY", REAL);
     std::env::set_var("SUPABASE_ACCESS_TOKEN", "phm_parentsupabase");
-    let store = Store::open(home.path()).unwrap();
+    let store = common::open_store(home.path());
     let b = binding();
     let s = session(&b);
 

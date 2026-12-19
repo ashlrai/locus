@@ -29,7 +29,7 @@ fn observe(store: &Store, report: &mut Preflight) {
     report.human_command = Some(recovery::stale_pin_recovery(None));
     let resolved = match store.resolve_active_session() {
         Ok(Some(resolved)) => resolved,
-        Ok(None) if !super::exact_session_selected() => {
+        Ok(None) if !locus_core::explicit_session_selected() => {
             report.reason = "unpinned";
             report.human_command = Some(format!(
                 "{}; locus enter",

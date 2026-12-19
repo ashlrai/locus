@@ -138,10 +138,11 @@ pub use session::{
     SessionMode,
 };
 pub use store::{
-    approvals_dir, audit_events_path, bindings_dir, cwd, is_safe_mcp_grant_id, list_approvals_in,
-    locus_home, parse_mcp_grant_token, renew_bounds, renew_identity_check, scan_audit_ops,
-    seal_key_path, sessions_dir, AuditEvent, CredentialRefMigration, McpGrant, McpGrantAuthError,
-    PinnedBindings, ResolvedSession, RuntimeDrift, Store, Whoami,
+    approvals_dir, audit_events_path, bindings_dir, cwd, env_selected_session_id,
+    explicit_session_selected, is_safe_mcp_grant_id, list_approvals_in, locus_home,
+    parse_mcp_grant_token, renew_bounds, renew_identity_check, scan_audit_ops, seal_key_path,
+    sessions_dir, AuditEvent, CredentialRefMigration, McpGrant, McpGrantAuthError, PinnedBindings,
+    ResolvedSession, RuntimeDrift, Store, Whoami,
 };
 pub use swarm::SwarmGraph;
 pub use verify::verify_claim;

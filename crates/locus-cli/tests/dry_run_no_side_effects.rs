@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 #[derive(PartialEq)]
 struct Entry {
     contents: Vec<u8>,
@@ -113,7 +116,7 @@ fn previews_preserve_missing_and_initialized_homes() {
         fs::create_dir(root.join("user")).unwrap();
         fs::create_dir(root.join("project")).unwrap();
         if initialized {
-            let store = locus_core::Store::open(root.join("locus")).unwrap();
+            let store = common::open_store(&root.join("locus"));
             // Write directly so fixture setup cannot hide creation of a lock.
             fs::write(
                 store.bindings_dir().join("acme.toml"),
