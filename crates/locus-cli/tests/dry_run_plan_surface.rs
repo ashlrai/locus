@@ -120,6 +120,20 @@ fn targets(plan: &Value) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn normalized_target_handles_windows_separators_for_exact_and_suffix_checks() {
+    let win_out = r"C:\Users\RUNNER~1\AppData\Local\Temp\.tmpXYZ\project\team-graph.enc";
+    let plan = json!({
+        "changes": [
+            { "target": win_out },
+            { "target": r"\\?\C:\Users\runneradmin\AppData\Local\Temp\.tmpXYZ\locus\bindings\client.toml" },
+        ]
+    });
+    let t = targets(&plan);
+    assert_eq!(t[0], normalized_target(win_out));
+    assert!(t[1].ends_with("bindings/client.toml"), "{t:?}");
+}
+
 // --------------------------------------------------------------- bootstrap
 
 #[test]
@@ -342,7 +356,7 @@ fn graph_export_to_a_path_plans_a_file_write_instead_of_stdout() {
     let p = plan(root, &["graph", "export", "--out", &out_str]);
     assert_eq!(p["command"], "locus graph export");
     assert_eq!(actions(&p), ["create"]);
-    assert_eq!(targets(&p), [out_str.as_str()]);
+    assert_eq!(targets(&p), [normalized_target(&out_str)]);
     let detail = p["changes"][0]["detail"].as_str().unwrap();
     assert!(detail.contains("encrypted"), "{detail}");
     assert!(detail.contains("no secrets"), "{detail}");
