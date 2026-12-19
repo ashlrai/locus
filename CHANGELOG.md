@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Back-to-back provider tool calls through `locus mcp --supervised` are about
+  4 to 7 times faster on macOS (about 3.5 ms to 0.5 ms per call). Each call's
+  audit line was already synced to disk on a background thread, but the next
+  call's append had to wait for that sync to finish. The background thread now
+  paces its syncs and one sync covers every line appended before it starts.
+  Each line is still written before the call returns; during a burst its sync
+  to disk follows within about 30 ms instead of about 8 ms. A single call
+  after an idle period is synced at once, as before.
 - A pin forced past a workspace `allowed_bindings` list (`--force`) is now
   marked in the audit log: its `session.pin` event carries
   `workspace_override: true`. The docs already called the override audited,

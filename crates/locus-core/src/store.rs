@@ -32,7 +32,6 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
 /// Home directory permissions (unix): [`Store::open`] creates a missing
@@ -3253,10 +3252,13 @@ impl Store {
     /// is still appended under the audit file lock before returning — the
     /// same ack point [`Store::audit_via_broker`] uses — but the durability
     /// `sync_all` runs on a dedicated flusher thread instead of the request
-    /// path. A crash between append and fsync can lose the line, the same
-    /// window the broker path already accepts; the write ordering and the
-    /// record are unchanged. If the flusher is busy or unavailable, the
-    /// caller syncs inline. Short-lived CLI calls also keep the inline fsync.
+    /// path. An OS crash or power loss between append and fsync can lose the
+    /// line (a process crash cannot: the write has already reached the
+    /// kernel); the write ordering and the record are unchanged. During a
+    /// burst the flusher paces itself and appends share one sync, so that
+    /// window is bounded by `AUDIT_SYNC_MAX_REST` plus one sync. If the
+    /// flusher is unavailable, the caller syncs inline. Short-lived CLI
+    /// calls also keep the inline fsync.
     pub fn audit_deferred(
         &self,
         op: &str,
@@ -3272,7 +3274,7 @@ impl Store {
             file.sync_all()?;
             return Ok(());
         }
-        sync_or_defer(file, audit_sync_queue())?;
+        sync_or_defer(file, audit_sync_slot())?;
         Ok(())
     }
 
@@ -3754,30 +3756,112 @@ pub(crate) fn append_audit_line(home: &Path, line: &str) -> Result<fs::File> {
     Ok(f)
 }
 
-/// Process-wide fsync worker for [`Store::audit_deferred`]: receives each
-/// appended (and unlocked) audit file and `sync_all`s it off the request
-/// path. At most one file waits behind the sync in progress.
-fn audit_sync_queue() -> &'static mpsc::SyncSender<fs::File> {
-    static QUEUE: std::sync::OnceLock<mpsc::SyncSender<fs::File>> = std::sync::OnceLock::new();
-    QUEUE.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel::<fs::File>(1);
-        // If spawning fails, dropping the receiver selects the inline fallback.
-        let _ = std::thread::Builder::new()
+/// An appended audit file and its [`file_identity`].
+type PendingAuditSync = (fs::File, Option<(u64, u64)>);
+
+/// One-slot handoff to the fsync worker behind [`Store::audit_deferred`].
+/// `pending` is a file whose sync has not started yet, with its identity.
+#[derive(Default)]
+struct AuditSyncSlot {
+    pending: Mutex<Option<PendingAuditSync>>,
+    ready: std::sync::Condvar,
+}
+
+impl AuditSyncSlot {
+    fn pending(&self) -> std::sync::MutexGuard<'_, Option<PendingAuditSync>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Worker loop. An fsync blocks every concurrent append to the same file
+    /// for its whole duration (about 4 ms for a macOS full flush), so syncing
+    /// after each line makes a burst of requests pay one fsync per request
+    /// even though none of them calls it. After a sync the worker therefore
+    /// rests for four times as long as that sync took, capped at
+    /// [`AUDIT_SYNC_MAX_REST`]: at most a fifth of the time is spent holding
+    /// appends up. The file stays in the slot while the worker rests, so
+    /// appends that arrive meanwhile share its sync. A request after an idle
+    /// period is still synced at once.
+    fn run(&self) -> ! {
+        let mut rest_until = std::time::Instant::now();
+        loop {
+            let mut pending = self.pending();
+            while pending.is_none() {
+                pending = self
+                    .ready
+                    .wait(pending)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            drop(pending);
+            std::thread::sleep(rest_until.saturating_duration_since(std::time::Instant::now()));
+            // Only this thread empties the slot, so the file is still there.
+            let Some((file, _)) = self.pending().take() else {
+                continue;
+            };
+            let started = std::time::Instant::now();
+            let _ = file.sync_all();
+            let finished = std::time::Instant::now();
+            rest_until = finished + ((finished - started) * 4).min(AUDIT_SYNC_MAX_REST);
+        }
+    }
+}
+
+/// Longest the fsync worker rests between two syncs, and so (plus one sync)
+/// the longest an appended audit line waits for its fsync during a burst.
+const AUDIT_SYNC_MAX_REST: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Process-wide fsync worker for [`Store::audit_deferred`], or `None` when
+/// its thread could not be spawned (callers then sync inline).
+fn audit_sync_slot() -> Option<&'static AuditSyncSlot> {
+    static SLOT: OnceLock<Option<&'static AuditSyncSlot>> = OnceLock::new();
+    *SLOT.get_or_init(|| {
+        let slot: &'static AuditSyncSlot = Box::leak(Box::default());
+        std::thread::Builder::new()
             .name("locus-audit-fsync".into())
-            .spawn(move || {
-                while let Ok(file) = rx.recv() {
-                    let _ = file.sync_all();
-                }
-            });
-        tx
+            .spawn(move || slot.run())
+            .ok()
+            .map(|_| slot)
     })
 }
 
-fn sync_or_defer(file: fs::File, queue: &mpsc::SyncSender<fs::File>) -> std::io::Result<()> {
-    use mpsc::TrySendError::{Disconnected, Full};
-    match queue.try_send(file) {
-        Ok(()) => Ok(()),
-        Err(Full(file) | Disconnected(file)) => file.sync_all(),
+/// Device and inode of an open file: two handles with the same identity are
+/// flushed by one fsync. `None` where the platform has no cheap identity.
+fn file_identity(file: &fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata().ok()?;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Hand an appended audit file to the fsync worker. A sync that is still
+/// pending for the same file starts after this append was written, so it
+/// already covers it and no second fsync is issued. A pending sync for a
+/// different file (rotation, another home), or no worker, syncs inline.
+fn sync_or_defer(file: fs::File, slot: Option<&AuditSyncSlot>) -> std::io::Result<()> {
+    let Some(slot) = slot else {
+        return file.sync_all();
+    };
+    let identity = file_identity(&file);
+    let mut pending = slot.pending();
+    match &*pending {
+        Some((_, queued)) if identity.is_some() && *queued == identity => Ok(()),
+        Some(_) => {
+            drop(pending);
+            file.sync_all()
+        }
+        None => {
+            *pending = Some((file, identity));
+            slot.ready.notify_one();
+            Ok(())
+        }
     }
 }
 
@@ -5596,18 +5680,44 @@ credential_ref = "ghp_UNSAFE/CANARY"
 
     #[cfg(unix)]
     #[test]
-    fn busy_or_disconnected_audit_flusher_propagates_inline_sync_errors() {
+    fn audit_sync_coalesces_same_file_and_syncs_other_files_inline() {
         use std::os::fd::OwnedFd;
 
-        // A pipe cannot be fsynced, so a returned error proves the caller
-        // attempted the sync rather than silently dropping its file.
+        // A pipe cannot be fsynced, so an error proves the caller attempted
+        // the sync inline and `Ok` proves it did not. No worker drains this
+        // slot, so the first file stays pending throughout.
         let (_reader, writer) = std::io::pipe().unwrap();
-        let file = fs::File::from(OwnedFd::from(writer));
-        let (tx, rx) = mpsc::sync_channel(1);
-        sync_or_defer(tempfile::tempfile().unwrap(), &tx).unwrap();
-        assert!(sync_or_defer(file.try_clone().unwrap(), &tx).is_err());
-        drop(rx);
-        assert!(sync_or_defer(file, &tx).is_err());
+        let pipe = fs::File::from(OwnedFd::from(writer));
+        let slot = AuditSyncSlot::default();
+
+        // No worker at all: sync inline.
+        assert!(sync_or_defer(pipe.try_clone().unwrap(), None).is_err());
+        // Free slot: queued for the worker.
+        sync_or_defer(pipe.try_clone().unwrap(), Some(&slot)).unwrap();
+        // Same file already pending: its sync covers this append too.
+        sync_or_defer(pipe.try_clone().unwrap(), Some(&slot)).unwrap();
+        // A different file is not covered by the pending sync.
+        let (_reader, other) = std::io::pipe().unwrap();
+        assert!(sync_or_defer(fs::File::from(OwnedFd::from(other)), Some(&slot)).is_err());
+        sync_or_defer(tempfile::tempfile().unwrap(), Some(&slot)).unwrap();
+        assert_eq!(slot.pending().as_ref().unwrap().1, file_identity(&pipe));
+    }
+
+    #[test]
+    fn audit_sync_worker_drains_the_slot() {
+        let slot: &'static AuditSyncSlot = Box::leak(Box::default());
+        std::thread::spawn(move || slot.run());
+        for _ in 0..3 {
+            sync_or_defer(tempfile::tempfile().unwrap(), Some(slot)).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while slot.pending().is_some() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "worker never took the file"
+                );
+                std::thread::yield_now();
+            }
+        }
     }
 
     #[test]
