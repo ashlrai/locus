@@ -36,12 +36,8 @@
 use crate::error::{LocusError, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use std::sync::OnceLock;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// Environment variable for process-wide adapter registry trust keys.
 pub const LOCUS_ADAPTER_TRUST_KEYS_ENV: &str = "LOCUS_ADAPTER_TRUST_KEYS";
@@ -481,10 +477,10 @@ fn parse_signature(sig: &str) -> Result<ParsedSignature> {
 /// Sign entry material with an HMAC trust key → `hmac-sha256:<hex>`.
 pub fn sign_entry_material(material: &str, key: &RegistryTrustKey) -> Result<String> {
     let secret = key.secret_bytes()?;
-    let mut mac = HmacSha256::new_from_slice(&secret).expect("HMAC accepts any key length");
-    mac.update(material.as_bytes());
-    let result = mac.finalize().into_bytes();
-    Ok(format!("{SIG_SCHEME_HMAC_SHA256}:{}", hex::encode(result)))
+    Ok(format!(
+        "{SIG_SCHEME_HMAC_SHA256}:{}",
+        crate::seal::hmac_sha256_hex(&secret, material)
+    ))
 }
 
 /// Sign entry material with an ed25519 signing key → `ed25519:<base64>`.
@@ -578,9 +574,7 @@ pub(crate) fn verify_material_signature(
                     Some("failed to compute expected signature (bad trust key)".into()),
                 );
             };
-            let mut mac = HmacSha256::new_from_slice(&secret).expect("HMAC accepts any key length");
-            mac.update(material.as_bytes());
-            if mac.verify_slice(expected).is_ok() {
+            if crate::seal::hmac_sha256_verify(&secret, material, expected) {
                 (EntryVerifyStatus::Valid, Some(key_id), None)
             } else {
                 (
