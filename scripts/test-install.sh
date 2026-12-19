@@ -66,6 +66,7 @@ case "$url" in
     "https://github.com/ashlrai/locus/releases/download/$TEST_VERSION/locus-$TEST_TARGET.tar.gz.sha256")
         [[ "${TEST_FAIL_DOWNLOAD:-}" != checksum ]] || exit 22
         cp "$TEST_CHECKSUM" "$out"
+        [[ "${TEST_UNREADABLE_CHECKSUM:-}" != yes ]] || chmod 000 "$out"
         ;;
     "https://github.com/ashlrai/locus/releases/download/$TEST_VERSION/locus-$TEST_TARGET.tar.gz")
         [[ "${TEST_FAIL_DOWNLOAD:-}" != archive ]] || exit 22
@@ -91,6 +92,12 @@ if [[ "${0##*/}" == shasum ]]; then
     [[ "$1" == -a && "$2" == 256 ]] || exit 2
     shift 2
 fi
+# The installer must hash stdin: a path argument lets GNU sha256sum escape it.
+[[ $# -eq 0 ]] || { echo 'checksum tool must read the archive from stdin' >&2; exit 2; }
+case "${TEST_HASH_MODE:-}" in
+    fail) echo 'simulated checksum tool failure' >&2; exit 1 ;;
+    garbage) printf 'not-a-digest  -\n'; exit 0 ;;
+esac
 if [[ "$TEST_REAL_HASH_KIND" == shasum ]]; then
     exec "$TEST_REAL_HASH" -a 256 "$@"
 else
@@ -112,13 +119,15 @@ new_case() {
     TEST_LATEST_URL=https://github.com/ashlrai/locus/releases/tag/v1.2.3
     TEST_FAIL_DOWNLOAD=
     TEST_FAIL_UNPACK=
+    TEST_HASH_MODE=
+    TEST_UNREADABLE_CHECKSUM=
     TEST_ARCHIVE="$TEST_CASE/release.tar.gz"
     TEST_CHECKSUM="$TEST_CASE/release.sha256"
     TEST_REAL_TAR=$REAL_TAR
     TEST_REAL_HASH=$HASH_BIN
     TEST_REAL_HASH_KIND=${HASH_BIN##*/}
     export TEST_CASE TEST_OS TEST_ARCH TEST_TARGET TEST_VERSION TEST_LATEST_URL
-    export TEST_FAIL_DOWNLOAD TEST_FAIL_UNPACK TEST_ARCHIVE TEST_CHECKSUM TEST_REAL_TAR TEST_REAL_HASH TEST_REAL_HASH_KIND
+    export TEST_FAIL_DOWNLOAD TEST_FAIL_UNPACK TEST_HASH_MODE TEST_UNREADABLE_CHECKSUM TEST_ARCHIVE TEST_CHECKSUM TEST_REAL_TAR TEST_REAL_HASH TEST_REAL_HASH_KIND
 }
 
 fixture() {
@@ -337,6 +346,42 @@ for latest in 'https://evil.invalid/releases/tag/v1.2.3' 'https://github.com/ash
     [[ ! -e "$TEST_CASE/tar-calls" ]] || fail 'invalid latest tag opened archive'
     ok 'rejects invalid latest redirect'
 done
+
+new_case; fixture
+slash_tmp="$TEST_CASE/tmp/back\\slash"
+mkdir "$slash_tmp"
+HOME="$TEST_CASE/home" TMPDIR="$slash_tmp" PATH="$TEST_CASE/bin" \
+    "$BASH_BIN" "$INSTALLER" --version v1.2.3 > "$TEST_CASE/stdout" 2> "$TEST_CASE/stderr" \
+    || fail 'installer failed with a backslash in TMPDIR'
+assert_binaries "$TEST_CASE/home/.local/bin"
+[[ -z "$(ls -A "$slash_tmp")" ]] || fail 'temporary files leaked'
+rmdir "$slash_tmp"
+ok 'verifies the checksum when TMPDIR contains a backslash'
+
+for mode in fail garbage; do
+    new_case; fixture; seed_install
+    TEST_HASH_MODE=$mode
+    rejection --version v1.2.3
+    assert_preserved
+    [[ ! -e "$TEST_CASE/tar-calls" ]] || fail 'archive opened without a computed checksum'
+    grep -Fq 'could not compute the SHA-256 checksum; nothing installed' "$TEST_CASE/stderr" \
+        || fail "missing checksum tool $mode error"
+    ok "rejects a checksum tool that returns $mode output"
+done
+
+if [[ $EUID -ne 0 ]]; then
+    new_case; fixture; seed_install
+    TEST_UNREADABLE_CHECKSUM=yes
+    rejection --version v1.2.3
+    assert_preserved
+    [[ ! -e "$TEST_CASE/tar-calls" ]] || fail 'archive opened with an unreadable checksum'
+    grep -Fq 'checksum sidecar is unreadable; nothing installed' "$TEST_CASE/stderr" \
+        || fail 'missing unreadable checksum error'
+    ok 'rejects an unreadable checksum sidecar'
+else
+    # root reads mode-000 files, so this case cannot fail closed as root.
+    printf 'skip - unreadable checksum sidecar (running as root)\n'
+fi
 
 for sidecar in empty malformed wrong-name duplicate mismatch; do
     new_case; fixture; seed_install

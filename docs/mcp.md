@@ -401,14 +401,33 @@ export LOCUS_GROK_MCP_CONFIG=/path/to/config   # JSON mcpServers or TOML [mcp_se
 
 ## Any other stdio MCP client (generic)
 
-For clients without a known on-disk config path, emit the canonical stdio
-server entry (JSON **and** TOML shapes) and paste it into the client's MCP
-settings — nothing is written:
+Use one command:
 
 ```bash
 locus setup --client generic
+```
+
+Locus does not guess a config file for unknown clients. Instead, `generic`
+prints the exact MCP entry to paste and writes nothing.
+
+That one command gives you both common shapes:
+
+- `entry` — JSON `mcpServers` for JSON-based clients
+- `entry_toml` — TOML `[mcp_servers.locus]` for TOML-based clients
+
+For scripts or agents, ask for the same result as typed JSON:
+
+```bash
+locus --json setup --client generic
+```
+
+If you want the agent-setup preview path instead, this stays print-only too:
+
+```bash
 locus agent setup --dry-run --client generic
 ```
+
+All three forms write nothing.
 
 With the global `--json`, `locus setup` prints one JSON object instead,
 starting with `"schema": "locus.setup.v1"`:
