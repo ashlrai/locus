@@ -497,6 +497,7 @@ fn setup_docs_name_generic_without_adding_it_to_default_all() {
         "docs/dogfood-multi-account.md",
         "docs/phantom-enrolled-repos.md",
         "docs/firm-mode.md",
+        "docs/onboarding.md",
     ] {
         let doc = read_doc(rel);
         assert!(
@@ -506,6 +507,11 @@ fn setup_docs_name_generic_without_adding_it_to_default_all() {
         assert!(
             doc.contains("print") && (doc.contains("writes nothing") || doc.contains("print-only")),
             "{rel} must explain that generic prints a paste-ready entry instead of writing a client config"
+        );
+        assert!(
+            doc.contains("locus --json setup --client generic")
+                || doc.contains("locus setup --client generic"),
+            "{rel} must show the generic setup CLI path"
         );
     }
 
