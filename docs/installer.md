@@ -54,7 +54,9 @@ HTTPS access to `github.com` and a writable destination.
 1. Downloads the archive and its `.sha256` sidecar over HTTPS only, ignoring
    `~/.curlrc`.
 2. Requires the sidecar to hold exactly one record naming that archive, then
-   compares the SHA-256.
+   compares the SHA-256. The archive is hashed from stdin, so the temporary
+   path never changes the digest, and a missing, unreadable, malformed or
+   mismatched checksum stops the install.
 3. Lists the archive and requires `locus` and `locus-mcp` exactly once each,
    as regular files. Only those two members are unpacked.
 4. Refuses a destination that is a symlink or a directory.
@@ -80,6 +82,8 @@ removes its temporary files. Ctrl-C exits 130.
 | `archive download failed; nothing installed` | The release has no archive for this target, or the download failed. |
 | `checksum download failed; nothing installed` | The `.sha256` sidecar is missing or the download failed. |
 | `invalid checksum sidecar; nothing installed` | The sidecar is malformed or names another file. |
+| `checksum sidecar is unreadable; nothing installed` | The downloaded sidecar could not be read. |
+| `could not compute the SHA-256 checksum; nothing installed` | `sha256sum` or `shasum` failed or printed something other than a digest. |
 | `SHA-256 checksum mismatch; nothing installed` | The archive does not match its sidecar. |
 | `archive must contain locus and locus-mcp` | The archive is corrupt or incomplete. |
 | `refusing symlink or directory destination: <path>` | `<bin-dir>/locus` or `<bin-dir>/locus-mcp` is not a regular file. |
