@@ -87,6 +87,7 @@ fn run_smoke(tmpdir: Option<&Path>, fixture_root: &Path) -> Run {
 
     let mut cmd = Command::new("bash");
     cmd.arg(root.join("scripts/hub-smoke.sh"))
+        .current_dir(fixture_root)
         .env("STUB_LOG", &log)
         .env("STUB_MARKER", &marker)
         .env("HOME", &home)
@@ -167,6 +168,24 @@ fn hub_smoke_allocates_and_cleans_temp_paths_under_tmpdir_with_dollar_sign() {
     let run = run_smoke(Some(&tmpdir), &fixture_root);
     assert_under_and_cleaned(&run, &tmpdir);
     assert_eq!(std::fs::read_dir(&tmpdir).unwrap().count(), 0);
+}
+
+#[test]
+fn hub_smoke_treats_shell_metacharacters_in_tmpdir_as_literal_parent_path() {
+    let fixture = tempfile::tempdir().unwrap();
+    let fixture_root = fixture.path().canonicalize().unwrap();
+    let marker = fixture_root.join("metachar-ran");
+    let trap_name = "tmp ' \" ; $(touch metachar-ran) ; [*] ? & |";
+    let tmpdir = fixture_root.join(trap_name).join("nested ; $(echo nope)");
+    std::fs::create_dir_all(&tmpdir).unwrap();
+
+    let run = run_smoke(Some(&tmpdir), &fixture_root);
+    assert_under_and_cleaned(&run, &tmpdir);
+    assert_eq!(std::fs::read_dir(&tmpdir).unwrap().count(), 0);
+    assert!(
+        !marker.exists(),
+        "shell metacharacters in TMPDIR must stay literal, not execute commands"
+    );
 }
 
 #[test]

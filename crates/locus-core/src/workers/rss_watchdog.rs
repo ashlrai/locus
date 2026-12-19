@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn fake_allocator() {
-        if std::env::var("LOCUS_FAKE_ALLOCATOR").as_deref() != Ok("1") {
+        if !crate::config::env_truthy("LOCUS_FAKE_ALLOCATOR") {
             return;
         }
         let memory = vec![42u8; 64 * 1024 * 1024];

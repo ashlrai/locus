@@ -186,7 +186,7 @@ locus agent report --json
 # exit: 0 ready | 1 protected | 2 unsafe
 ```
 
-**Required top-level keys** (`AGENT_REPORT_JSON_KEYS` in
+**Required top-level keys** (`AgentReport` in
 `crates/locus-core/src/agent_report.rs`): `version`, `ready`, `status`,
 `mcp_registered`, `doctor`, `commands`, `exit_code`, `status_oneline`, `home`,
 `required_servers`, `mcp_command`. The others below are omitted when empty.

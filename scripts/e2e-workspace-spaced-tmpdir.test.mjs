@@ -10,7 +10,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -28,11 +27,13 @@ function lifecycle() {
 // The temporary root starts with the word "workspace" followed by a doubled
 // space, so a sibling named "workspace" is exactly where an unquoted expansion
 // of the workspace path would strike first.
-function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'locus-ws-space-test-'));
+function fixture(t, scratchName = 'workspace  ws tmp root') {
+  // Keep the deliberate word-splitting regression confined to our fixture,
+  // even if the caller's own TMPDIR contains spaces.
+  const root = mkdtempSync('/tmp/locus-ws-space-test-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const decoy = join(root, 'workspace');
-  const scratch = join(root, 'workspace  ws tmp root');
+  const scratch = join(root, scratchName);
   const observed = join(root, 'workspace-path');
   const mode = join(root, 'mode');
   const argc = join(root, 'mktemp-argc');
@@ -63,7 +64,7 @@ function probe(f, body, { buggy = false, shim = '' } = {}) {
   const override = buggy
     ? 'e2e_cleanup() { rm -rf "$LOCUS_HOME" ${WS_DIR:-} "${GRAPH_HOME:-}" "${SECURITY_HOME:-}" "${SECURITY_WS:-}"; }'
     : '';
-  return spawnSync('bash', ['-c', `set -euo pipefail
+  return spawnSync('/bin/bash', ['-c', `set -euo pipefail
 ${cleanup}
 ${create}
 ${override}
@@ -78,7 +79,8 @@ ${body}
 `, 'workspace-spaced-tmpdir', f.scratch], {
     cwd: f.root,
     env: {
-      ...process.env,
+      HOME: f.root,
+      PATH: '/usr/bin:/bin',
       TMPDIR: f.scratch,
       OBSERVED: f.observed,
       MODE_RECORD: f.mode,
@@ -86,6 +88,7 @@ ${body}
       MKTEMP_ARGS: f.args,
     },
     encoding: 'utf8',
+    timeout: 5_000,
   });
 }
 
@@ -93,7 +96,7 @@ test('the allocated workspace is usable and removed on exit beneath a spaced TMP
   const f = fixture(t);
   const result = probe(f, `[[ -d "$WS_DIR" && "\${WS_DIR%/*}" == "$TMPDIR" && \\
   "\${WS_DIR##*/}" == locus-ws.* ]] || exit 71
-{ stat -f %Lp "$WS_DIR" 2>/dev/null || stat -c %a "$WS_DIR"; } > "$MODE_RECORD"
+{ stat -c %a "$WS_DIR" 2>/dev/null || stat -f %Lp "$WS_DIR"; } > "$MODE_RECORD"
 # Usable, not just present: nested spaced paths round-trip, the allowlist
 # lands inside it (as the real probes require), and entering it resolves to
 # one physical path beneath the spaced root.
@@ -140,6 +143,32 @@ touch "$WS_DIR/cleanup-sentinel"
   assert.ok(workspace.includes(' '), 'the allocated path must contain spaces for this test to mean anything');
   assert.throws(() => lstatSync(workspace), { code: 'ENOENT' }, 'the workspace must be removed on exit');
   assert.deepEqual(readdirSync(f.scratch).sort(), ['keep'], 'the supplied TMPDIR keeps only its own entries');
+  assert.equal(readFileSync(join(f.decoy, 'decoy-sentinel'), 'utf8'), 'decoy');
+});
+
+test('allocation and cleanup receive the same literal workspace path with spaces and glob characters', (t) => {
+  const f = fixture(t, 'workspace  [literal] * root');
+  const result = probe(f, `cd "$WS_DIR"
+printf 'payload' > cleanup-sentinel
+printf '%s' "$PWD" > "$OBSERVED"
+`, { shim: `${mktempRecorder}
+rm() {
+  printf '%s\\0' "$@" > "$OBSERVED.rm"
+  command rm "$@"
+}
+` });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(f.args, 'utf8').split('\n'),
+    ['-d', `${f.scratch}/locus-ws.XXXXXX`, '']);
+  const workspace = readFileSync(f.observed, 'utf8');
+  assert.equal(dirname(workspace), f.scratch);
+  assert.ok(readFileSync(`${f.observed}.rm`, 'utf8').split('\0').includes(workspace),
+    'cleanup must receive the complete literal workspace path as one argument');
+  assert.throws(() => lstatSync(workspace), { code: 'ENOENT' });
+  assert.deepEqual(readdirSync(f.scratch), ['keep']);
   assert.equal(readFileSync(join(f.decoy, 'decoy-sentinel'), 'utf8'), 'decoy');
 });
 
@@ -237,7 +266,7 @@ exit 1
 }
 
 function rehearse2d(t, { buggy = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'locus-ws-2d-test-'));
+  const root = mkdtempSync('/tmp/locus-ws-2d-test-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // A space-free suite home: the first space in WS_DIR is then the one in
   // "workspace  ws temp root", so an unquoted cleanup strikes the decoy first.
@@ -248,7 +277,7 @@ function rehearse2d(t, { buggy = false } = {}) {
   const override = buggy
     ? 'e2e_cleanup() { rm -rf "$LOCUS_HOME" ${WS_DIR:-} "${GRAPH_HOME:-}" "${SECURITY_HOME:-}" "${SECURITY_WS:-}"; }'
     : '';
-  const result = spawnSync('bash', ['-c', `set -euo pipefail
+  const result = spawnSync('/bin/bash', ['-c', `set -euo pipefail
 ${cleanup}
 ${create}
 ${override}
@@ -260,8 +289,9 @@ WS_DIR="" GRAPH_HOME="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_P
 ${section2d()}
 `, 'workspace-2d', home], {
     cwd: root,
-    env: { ...process.env, LOCUS_BIN: locus },
+    env: { HOME: root, PATH: '/usr/bin:/bin', LOCUS_BIN: locus },
     encoding: 'utf8',
+    timeout: 5_000,
   });
   return { result, home, root };
 }

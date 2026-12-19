@@ -272,3 +272,84 @@ printf '%s' "$imported" > "$TEST_PHASE_COMPLETE"
   assert.throws(() => lstatSync(imported), { code: 'ENOENT' });
   assert.deepEqual(readdirSync(scratch), [], 'cleanup must preserve the temporary root');
 });
+
+test('graph import fallback removes its recorded temporary allocation immediately after success', (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'locus-graph-recorded-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const scratch = join(fixture, 'temp with spaces');
+  const mainHome = join(fixture, 'main-home');
+  const allocatedHome = join(fixture, 'allocated-home');
+  const importedHome = join(fixture, 'imported-home');
+  mkdirSync(scratch);
+  mkdirSync(mainHome);
+  writeFileSync(join(scratch, 'keep'), 'unrelated');
+  writeFileSync(join(mainHome, 'keep'), 'source home');
+  const repeatedStart = graph.indexOf('\n# Repeated graph-home creation');
+  assert.ok(repeatedStart > 0, 'missing repeated graph-home block');
+  const harness = `#!/bin/bash
+set -euo pipefail
+export LOCUS_HOME="$TEST_MAIN_HOME"
+GRAPH_HOME="" GRAPH_HOMES="" WS_DIR="" SECURITY_HOME="" SECURITY_WS="" HTTP_MCP_PID="" MT_MCP_PID=""
+log() { :; }
+ok() { :; }
+skip() { exit 90; }
+die() { printf '%s\\n' "$*" >&2; exit 1; }
+has_cmd() { return 0; }
+mktemp() {
+  local allocated
+  allocated="$(command mktemp "$@")" || return 1
+  if [[ ! -e "$TEST_ALLOCATED_HOME" ]]; then
+    printf '%s' "$allocated" > "$TEST_ALLOCATED_HOME"
+  fi
+  printf '%s\\n' "$allocated"
+}
+locus() {
+  case "$1:\${2:-}" in
+    graph:export) printf 'LOCUSGRAPH00' > "$4" ;;
+    graph:import)
+      if [[ "$LOCUS_HOME" == "$TEST_MAIN_HOME" ]]; then
+        return 1
+      fi
+      [[ -d "$LOCUS_HOME" ]] || return 1
+      printf '%s' "$LOCUS_HOME" > "$TEST_IMPORTED_HOME"
+      touch "$LOCUS_HOME/import-sentinel" ;;
+    init:*) [[ -d "$LOCUS_HOME" ]] ;;
+    *) return 0 ;;
+  esac
+}
+${cleanup}
+${createGraphHome}
+${installTraps}
+e2e_install_traps
+${graph.slice(0, repeatedStart)}
+# Check before later allocations or the EXIT trap can mask a cleanup failure.
+allocated="$(cat "$TEST_ALLOCATED_HOME")"
+imported="$(cat "$TEST_IMPORTED_HOME")"
+[[ "$allocated" == "$imported" ]] || exit 94
+[[ ! -e "$allocated" && ! -L "$allocated" ]] || exit 95
+[[ -f "$TEST_MAIN_HOME/keep" && -f "$TMPDIR/keep" ]] || exit 96
+${graph.slice(repeatedStart)}
+`;
+  const result = spawnSync('bash', ['-c', harness], {
+    env: { HOME: fixture, PATH: '/usr/bin:/bin', TMPDIR: scratch, TEST_MAIN_HOME: mainHome,
+      TEST_ALLOCATED_HOME: allocatedHome, TEST_IMPORTED_HOME: importedHome,
+      LOCUS_GRAPH_PASSPHRASE: 'graph-test' },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, result.stderr);
+  const allocated = readFileSync(allocatedHome, 'utf8');
+  assert.equal(readFileSync(importedHome, 'utf8'), allocated,
+    'the fresh graph import must use the recorded temporary allocation');
+  assert.equal(dirname(allocated), scratch,
+    'the recorded graph import home must be created directly beneath TMPDIR');
+  assert.match(allocated, /\/locus-graph-imp\.[^/]+$/,
+    'the recorded graph import home must use the locus-graph-imp prefix');
+  assert.throws(() => lstatSync(allocated), { code: 'ENOENT' },
+    'phase cleanup must remove the recorded graph import home');
+  assert.deepEqual(readdirSync(scratch), ['keep'], 'cleanup must preserve unrelated files');
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+});

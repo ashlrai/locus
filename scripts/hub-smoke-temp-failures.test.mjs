@@ -1,6 +1,6 @@
 // Run: node --test scripts/hub-smoke-temp-failures.test.mjs
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -37,6 +37,57 @@ test('failure guide tracks allocation order, diagnostics and cleanup', () => {
     }
     assert.ok(rows[index].endsWith('| None |'));
   }
+});
+
+test('an unwritable temporary parent stops before any smoke commands', (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'hub-smoke-unwritable-'));
+  const scratch = join(fixture, 'unwritable parent');
+  mkdirSync(scratch);
+  t.after(() => {
+    if (existsSync(scratch)) chmodSync(scratch, 0o700);
+    rmSync(fixture, { recursive: true, force: true });
+  });
+  const record = join(fixture, 'attempts');
+  const marker = join(fixture, 'smoke-command-ran');
+  const hook = join(fixture, 'guard.sh');
+  writeFileSync(join(scratch, 'keep'), 'sentinel');
+  chmodSync(scratch, 0o500);
+  writeFileSync(hook, `mktemp() {
+  printf '%s\\n' "$@" >> "$ATTEMPTS"
+  # Privileged runners can write despite the directory mode. Simulate the
+  # same permission failure for the requested parent in that case.
+  if [[ "\${!#}" == "$TMPDIR"/* && -w "$TMPDIR" ]]; then
+    printf 'mktemp: Permission denied\\n' >&2
+    return 1
+  fi
+  command mktemp "$@"
+}
+locus() { : > "$SMOKE_MARKER"; return 1; }
+cargo() { : > "$SMOKE_MARKER"; return 1; }
+jq() { : > "$SMOKE_MARKER"; return 1; }
+od() { : > "$SMOKE_MARKER"; return 1; }
+tr() { : > "$SMOKE_MARKER"; return 1; }
+`);
+
+  const result = spawnSync('bash', [script], {
+    env: { HOME: fixture, PATH: process.env.PATH, BASH_ENV: hook, TMPDIR: scratch,
+      LC_ALL: 'C', ATTEMPTS: record, SMOKE_MARKER: marker },
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /mktemp:.*Permission denied/);
+  assert.ok(result.stderr.split('\n').includes(failureCases[0][2]));
+  assert.deepEqual(readFileSync(record, 'utf8').trim().split('\n'), [
+    '-d', join(scratch, failureCases[0][1]),
+  ]);
+  assert.equal(existsSync(marker), false, 'smoke commands must not run');
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'sentinel');
 });
 
 for (const [index, [variable, , diagnostic]] of failureCases.entries()) {

@@ -30,6 +30,7 @@ pub mod error;
 pub mod events;
 pub mod forensics;
 pub mod fs_atomic;
+pub mod fs_scan;
 pub mod gateway;
 pub mod graph;
 pub mod http_sessions;
@@ -50,6 +51,7 @@ pub mod siem_export;
 pub mod store;
 pub mod swarm;
 pub mod ticket;
+pub mod time;
 pub mod verify;
 pub mod workers;
 pub mod workspace;
@@ -88,8 +90,7 @@ pub use agent_report::{
     agent_md_content, agent_md_path, agent_report_from_doctor, client_mcp_config,
     compute_safe_next, mcp_agent_env, probe_agent_options, probe_mcp_registered, verify_session,
     workspace_stub_toml, AgentCommands, AgentReport, AgentReportOptions, AgentStatus,
-    ClaudeMcpScope, ClientMcpConfig, McpRegistered, SessionVerificationPack,
-    AGENT_REPORT_JSON_KEYS, REQUIRED_SERVERS,
+    ClaudeMcpScope, ClientMcpConfig, McpRegistered, SessionVerificationPack, REQUIRED_SERVERS,
 };
 pub use approval::notifications_enabled;
 pub use approval::{

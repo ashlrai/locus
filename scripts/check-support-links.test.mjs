@@ -40,12 +40,21 @@ test('repository SUPPORT.md is linked from the README docs table', async () => {
   assert.match(readme, /\[SUPPORT\.md\]\(\.\/SUPPORT\.md\)/);
 });
 
-test('SUPPORT.md routes usage questions to Locus Discussions and shows the generic setup path', async () => {
+test('SUPPORT.md routes usage questions to Locus Discussions and gives one obvious generic setup path', async () => {
   const support = await readFile(SUPPORT, 'utf8');
   assert.match(support, /\bQuestions about using Locus\b[^\n]+\]\(https:\/\/github\.com\/ashlrai\/locus\/discussions\)/);
   assert.match(support, /\]\(https:\/\/docs\.github\.com\/en\/graphql\/guides\/using-the-graphql-api-for-discussions\)/);
+  assert.match(support, /### MCP client setup: one path/);
+  assert.match(support, /1\. If Locus already knows your client, run `locus setup --client <name>`\./);
+  assert.match(support, /2\. If your client is not listed, run `locus setup --client generic`\./);
+  assert.match(support, /3\. Paste the printed block into that client's MCP settings\. Locus writes nothing in generic mode\./);
+  assert.match(support, /locus setup --client claude/);
+  assert.match(support, /locus setup --client cursor/);
+  assert.match(support, /locus setup --client codex/);
+  assert.match(support, /locus setup --client gemini/);
+  assert.match(support, /locus setup --client grok/);
   assert.match(support, /locus setup --client generic/);
-  assert.match(support, /any other stdio MCP client/);
+  assert.match(support, /For machine-readable output, add `--json`/);
 });
 
 test('SUPPORT.md names the security policy, contributing guide and code of conduct', async () => {

@@ -16,12 +16,90 @@ function functionSource(name) {
   return match[0];
 }
 
-for (const [outcome, status] of [['success', 0], ['command failure', 73]]) {
-  test(`offline main workspace is removed on ${outcome}`, (t) => {
+test('offline temporary directory lifecycle preserves paths beneath a parent containing a single quote', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'locus-quoted-tmp-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scratch = join(root, "caller's temp root");
+  const allocations = join(root, 'allocation-args');
+  const created = join(root, 'allocated-paths');
+  const removals = join(root, 'cleanup-args');
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, 'keep'), 'unrelated');
+
+  // Run the script's allocation helpers and real EXIT trap. NUL-delimited
+  // records preserve argument boundaries, including the literal apostrophe.
+  const result = spawnSync('/bin/bash', ['-c', `set -euo pipefail
+die() { printf '%s\\n' "$*" >&2; exit 1; }
+mktemp() {
+  printf '%s\\0' "$@" >> "$ALLOCATIONS"
+  local path
+  path="$(command mktemp "$@")" || return
+  [[ -d "$path" ]] || return 71
+  printf '%s\\0' "$path" >> "$CREATED"
+  printf '%s\\n' "$path"
+}
+rm() {
+  printf '%s\\0' "$@" >> "$REMOVALS"
+  command rm "$@"
+}
+${functionSource('create_locus_home')}
+${functionSource('create_workspace')}
+${functionSource('create_security_home')}
+${functionSource('create_security_workspace')}
+${functionSource('create_graph_home')}
+${functionSource('e2e_cleanup')}
+${functionSource('e2e_install_traps')}
+create_locus_home
+e2e_install_traps
+create_workspace
+create_security_home
+create_security_workspace
+create_graph_home
+for path in "$LOCUS_HOME" "$WS_DIR" "$SECURITY_HOME" "$SECURITY_WS" "$GRAPH_HOME"; do
+  [[ -d "$path" ]] || exit 72
+  touch "$path/cleanup-sentinel"
+done
+`], {
+    env: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch,
+      ALLOCATIONS: allocations, CREATED: created, REMOVALS: removals },
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, result.stderr);
+  const prefixes = ['locus-e2e', 'locus-ws', 'locus-security-e2e', 'locus-security-ws', 'locus-graph-imp'];
+  assert.deepEqual(readFileSync(allocations, 'utf8').split('\0'),
+    [...prefixes.flatMap(prefix => ['-d', `${scratch}/${prefix}.XXXXXX`]), ''],
+    'each complete template must reach mktemp as one argument');
+  const paths = readFileSync(created, 'utf8').split('\0').slice(0, -1);
+  assert.equal(new Set(paths).size, prefixes.length);
+  const cleanupArgs = readFileSync(removals, 'utf8').split('\0');
+  for (const path of paths) {
+    assert.equal(dirname(path), scratch);
+    assert.ok(cleanupArgs.includes(path), 'rm must receive the complete allocated path as one argument');
+    assert.throws(() => lstatSync(path), { code: 'ENOENT' }, 'allocated directory survived shell exit');
+  }
+  assert.deepEqual(readdirSync(scratch), ['keep']);
+  assert.equal(readFileSync(join(scratch, 'keep'), 'utf8'), 'unrelated');
+});
+
+for (const [outcome, status, failAllocation] of [
+  ['success', 0, false],
+  ['command failure', 73, false],
+  ['allocation failure', 73, true],
+]) {
+  const title = failAllocation
+    ? 'offline main workspace allocation failure removes the earlier home'
+    : `offline main workspace is removed on ${outcome}`;
+  test(title, (t) => {
     const root = mkdtempSync(join(tmpdir(), 'locus-ws-exit-test-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const scratch = join(root, 'scratch  with spaces');
     const record = join(root, 'workspace-used');
+    const homeRecord = join(root, 'home-at-allocation');
+    const allocations = join(root, 'allocation-args');
     const sibling = join(scratch, 'locus-ws.unrelated');
     mkdirSync(sibling, { recursive: true });
     writeFileSync(join(sibling, 'keep'), 'unrelated');
@@ -39,6 +117,19 @@ for (const [outcome, status] of [['success', 0], ['command failure', 73]]) {
 log() { :; }
 ok() { :; }
 die() { printf '%s\\n' "$*" >&2; exit 1; }
+mktemp() {
+  printf '%s\\0' "$#" "$@" >> "$ALLOCATIONS" || return
+  if [[ "$#" == 2 && "$1" == -d && "$2" == "$TMPDIR/locus-ws.XXXXXX" ]]; then
+    [[ -d "$LOCUS_HOME" && "\${LOCUS_HOME%/*}" == "$TMPDIR" &&
+       -f "$LOCUS_HOME/cleanup-sentinel" ]] || return 76
+    printf '%s' "$LOCUS_HOME" > "$HOME_RECORD" || return 76
+    if [[ "$FAIL_ALLOCATION" == true ]]; then
+      printf 'injected main workspace allocation failure\\n' >&2
+      return 73
+    fi
+  fi
+  command mktemp "$@"
+}
 locus() {
   case "$*" in
     'workspace --default acme --allow acme,acme-ro --require-pin --force')
@@ -53,10 +144,12 @@ locus() {
 }
 ${source.slice(startup, startupEnd)}
 ${functionSource('create_workspace')}
+touch "$LOCUS_HOME/cleanup-sentinel"
 ${source.slice(workspace, workspaceEnd)}
 `], {
       env: { HOME: root, PATH: '/usr/bin:/bin', TMPDIR: scratch,
-        WORKSPACE_RECORD: record, WORKSPACE_STATUS: String(status) },
+        HOME_RECORD: homeRecord, FAIL_ALLOCATION: String(failAllocation),
+        WORKSPACE_RECORD: record, WORKSPACE_STATUS: String(status), ALLOCATIONS: allocations },
       encoding: 'utf8',
       timeout: 5_000,
     });
@@ -64,9 +157,22 @@ ${source.slice(workspace, workspaceEnd)}
     assert.ifError(result.error);
     assert.equal(result.signal, null);
     assert.equal(result.status, status, result.stderr);
-    const used = readFileSync(record, 'utf8');
-    assert.equal(dirname(used), scratch);
-    assert.throws(() => lstatSync(used), { code: 'ENOENT' }, 'workspace survived shell exit');
+    assert.deepEqual(readFileSync(allocations, 'utf8').split('\0'), [
+      '2', '-d', `${scratch}/locus-e2e.XXXXXX`,
+      '2', '-d', `${scratch}/locus-ws.XXXXXX`, '',
+    ], 'the main home and workspace must request distinct templates under the supplied TMPDIR');
+    const home = readFileSync(homeRecord, 'utf8');
+    assert.equal(dirname(home), scratch);
+    assert.match(home, /\/locus-e2e\.[^/]+$/);
+    assert.throws(() => lstatSync(home), { code: 'ENOENT' }, 'home survived shell exit');
+    if (failAllocation) {
+      assert.match(result.stderr, /injected main workspace allocation failure/);
+      assert.throws(() => lstatSync(record), { code: 'ENOENT' }, 'workspace setup ran after allocation failed');
+    } else {
+      const used = readFileSync(record, 'utf8');
+      assert.equal(dirname(used), scratch);
+      assert.throws(() => lstatSync(used), { code: 'ENOENT' }, 'workspace survived shell exit');
+    }
     assert.deepEqual(readdirSync(scratch), ['locus-ws.unrelated']);
     assert.equal(readFileSync(join(sibling, 'keep'), 'utf8'), 'unrelated');
   });

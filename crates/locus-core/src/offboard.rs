@@ -150,30 +150,18 @@ pub fn inventory(store: &Store, alias: &str) -> Result<OffboardInventory> {
     // record whose id does not match its filename is still removed.
     let mut approvals = Vec::new();
     let approvals_dir = store.approvals_dir();
-    if approvals_dir.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&approvals_dir)?
-            .filter_map(|e| e.ok())
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(rec) = serde_json::from_str::<crate::approval::ApprovalRecord>(&raw) else {
-                continue;
-            };
-            if rec.binding == alias {
-                approvals.push(OffboardApproval {
-                    id: rec.id,
-                    tool: rec.tool,
-                    status: rec.status.as_str().to_string(),
-                    path,
-                });
-            }
+    for (path, raw) in crate::fs_scan::list_files_text(&approvals_dir, "json")? {
+        let Ok(raw) = raw else { continue };
+        let Ok(rec) = serde_json::from_str::<crate::approval::ApprovalRecord>(&raw) else {
+            continue;
+        };
+        if rec.binding == alias {
+            approvals.push(OffboardApproval {
+                id: rec.id,
+                tool: rec.tool,
+                status: rec.status.as_str().to_string(),
+                path,
+            });
         }
     }
 
@@ -192,38 +180,26 @@ pub fn inventory(store: &Store, alias: &str) -> Result<OffboardInventory> {
     let mut sessions = Vec::new();
     let mut active_pin = false;
     let sessions_dir = crate::store::sessions_dir(home);
-    if sessions_dir.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&sessions_dir)?
-            .filter_map(|e| e.ok())
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(session) = serde_json::from_str::<crate::session::Session>(&raw) else {
-                continue;
-            };
-            // Sessions are sealed to exactly one binding: `binding_alias`
-            // ownership only. A namespace alias inside another client's
-            // namespaced session must not drag that session into this
-            // offboard.
-            if session.binding_alias != alias {
-                continue;
-            }
-            if path.file_name().and_then(|n| n.to_str()) == Some("active.json") {
-                active_pin = true;
-            } else {
-                sessions.push(OffboardSession {
-                    session_id: session.session_id,
-                    worker_home: session.worker_home,
-                    path,
-                });
-            }
+    for (path, raw) in crate::fs_scan::list_files_text(&sessions_dir, "json")? {
+        let Ok(raw) = raw else { continue };
+        let Ok(session) = serde_json::from_str::<crate::session::Session>(&raw) else {
+            continue;
+        };
+        // Sessions are sealed to exactly one binding: `binding_alias`
+        // ownership only. A namespace alias inside another client's
+        // namespaced session must not drag that session into this
+        // offboard.
+        if session.binding_alias != alias {
+            continue;
+        }
+        if path.file_name().and_then(|n| n.to_str()) == Some("active.json") {
+            active_pin = true;
+        } else {
+            sessions.push(OffboardSession {
+                session_id: session.session_id,
+                worker_home: session.worker_home,
+                path,
+            });
         }
     }
 
@@ -252,20 +228,13 @@ pub fn inventory(store: &Store, alias: &str) -> Result<OffboardInventory> {
 
     let mut kept_archives = Vec::new();
     let archives_dir = store.archives_dir();
-    if archives_dir.is_dir() {
-        let mut entries: Vec<_> = fs::read_dir(&archives_dir)?
-            .filter_map(|e| e.ok())
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-        for ent in entries {
-            let path = ent.path();
-            let matches = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| is_archive_for(n, alias));
-            if matches {
-                kept_archives.push(path);
-            }
+    for path in crate::fs_scan::list_files(&archives_dir, "jsonl")? {
+        let matches = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| is_archive_for(n, alias));
+        if matches {
+            kept_archives.push(path);
         }
     }
 
@@ -499,7 +468,7 @@ mod tests {
             "session_id": "ses_gone",
             "binding_alias": alias,
             "tenant": format!("{alias}-co"),
-            "created_at": Utc::now().to_rfc3339(),
+            "created_at": crate::time::now_rfc3339(),
             "expires_at": Utc::now() + chrono::Duration::hours(1),
             "revoked": false,
         });
