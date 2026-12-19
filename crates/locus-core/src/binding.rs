@@ -5,6 +5,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Fix shared by community-adapter contract errors: rebuild the binding from
+/// the installed, currently trusted envelope.
+const COMMUNITY_REBIND: &str = "re-create the binding from the installed adapter with `locus binding add <alias> --from-adapter <adapter-id> --force`";
+
 /// Least-privilege scope for a single provider account.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Scope {
@@ -272,11 +276,13 @@ impl ProviderBinding {
         manifest: crate::marketplace::CommunityAdapterManifest,
     ) -> crate::error::Result<Self> {
         let mut upstream = manifest.upstream.clone().ok_or_else(|| {
-            crate::error::LocusError::msg("community adapter has no executable upstream")
+            crate::error::LocusError::msg(
+                "community adapter has no executable upstream, so there is nothing for Locus to run; reinstall it with `locus adapter install <adapter-id>` or pick another with `locus adapter search`",
+            )
         })?;
         if upstream.community_adapter.is_some() {
             return Err(crate::error::LocusError::msg(
-                "nested community adapter contracts are refused",
+                "nested community adapter contracts are refused: the adapter's upstream already carries another adapter envelope; ask the publisher for a flat manifest, then reinstall with `locus adapter install <adapter-id>`",
             ));
         }
         upstream.community_adapter = Some(Box::new(manifest));
@@ -304,12 +310,16 @@ impl ProviderBinding {
             .iter()
             .any(|provider| provider.id.eq_ignore_ascii_case(&self.provider))
         {
-            return Err(crate::error::LocusError::msg(
-                "community adapters cannot replace a built-in provider",
-            ));
+            return Err(crate::error::LocusError::msg(format!(
+                "community adapters cannot replace a built-in provider: `{0}` is built in (see `locus adapter list`); create the binding with `locus binding add <alias> --provider {0}` instead of --from-adapter",
+                self.provider
+            )));
         }
         let expected = manifest.upstream.as_ref().ok_or_else(|| {
-            crate::error::LocusError::msg("community adapter lacks signed upstream")
+            crate::error::LocusError::msg(format!(
+                "community adapter lacks signed upstream: the envelope stored in this binding has no executable; reinstall with `locus adapter install {}`, then {COMMUNITY_REBIND}",
+                self.provider
+            ))
         })?;
         let mut actual = upstream.clone();
         actual.community_adapter = None;
@@ -317,9 +327,10 @@ impl ProviderBinding {
             || actual != *expected
             || self.provider != manifest.entry.id
         {
-            return Err(crate::error::LocusError::msg(
-                "community adapter executable or provider differs from signed contract",
-            ));
+            return Err(crate::error::LocusError::msg(format!(
+                "community adapter executable or provider differs from signed contract: provider `{}` no longer matches the envelope signed for `{}` (the binding file was edited, or the adapter was updated); {COMMUNITY_REBIND}",
+                self.provider, manifest.entry.id
+            )));
         }
         Ok(Some(manifest))
     }
@@ -338,9 +349,10 @@ impl ProviderBinding {
                 .get(key)
                 .filter(|v| v.is_string() || v.is_boolean() || v.is_number())
                 .ok_or_else(|| {
-                    crate::error::LocusError::msg(
-                        "community adapter frozen selector needs a concrete scalar binding scope",
-                    )
+                    crate::error::LocusError::msg(format!(
+                        "community adapter frozen selector `{key}` needs a concrete scalar binding scope: the binding does not set it, so the tool would run on an unqualified target; set it with `locus binding add <alias> --from-adapter {} --scope {key}=<value> --force` (built-in selectors such as project_ref use their own flag, see `locus binding add --help`)",
+                        self.provider
+                    ))
                 })?;
             values.insert(key.clone(), value.clone());
         }
@@ -358,9 +370,22 @@ impl ProviderBinding {
             return Ok(args.clone());
         };
         if !manifest.entry.tools.iter().any(|name| name == tool) {
-            return Err(crate::error::LocusError::msg(
-                "tool is outside the signed community adapter surface",
-            ));
+            // Bounded: a signed surface can list hundreds of tools.
+            let mut signed = manifest
+                .entry
+                .tools
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>();
+            if manifest.entry.tools.len() > signed.len() {
+                signed.push("…".to_string());
+            }
+            return Err(crate::error::LocusError::msg(format!(
+                "tool `{tool}` is outside the signed community adapter surface: adapter `{0}` signs only {1}; call one of those, or install a version that signs it with `locus adapter install {0}`",
+                self.provider,
+                signed.join(", ")
+            )));
         }
         if self.scope.read_only == Some(true)
             && manifest
@@ -369,14 +394,15 @@ impl ProviderBinding {
                 .iter()
                 .any(|name| name == tool)
         {
-            return Err(crate::error::LocusError::msg(
-                "community adapter destructive tool denied by read_only scope",
-            ));
+            return Err(crate::error::LocusError::msg(format!(
+                "community adapter destructive tool `{tool}` denied by read_only scope: this binding pins `{0}` read-only; use a non-destructive tool, or have a human re-create the binding without --read-only (`locus binding add <alias> --from-adapter {0} --force`)",
+                self.provider
+            )));
         }
         if crate::policy::evaluate(policy, tool).decision != crate::policy::Decision::Allow {
-            return Err(crate::error::LocusError::msg(
-                "community adapter tool requires closed policy authorization",
-            ));
+            return Err(crate::error::LocusError::msg(format!(
+                "community adapter tool `{tool}` requires closed policy authorization: the binding policy does not resolve it to allow, and community tools have no approval path; a human can add a `[[binding.policy.rules]]` entry with `match = \"{tool}\"` and `action = \"allow\"` to the binding file (inspect it with `locus binding show <alias>`)"
+            )));
         }
         let frozen = self.community_frozen_values()?;
         fn scan(
@@ -386,16 +412,16 @@ impl ProviderBinding {
         ) -> crate::error::Result<()> {
             if depth > 32 {
                 return Err(crate::error::LocusError::msg(
-                    "community adapter arguments exceed bounded freeze depth",
+                    "community adapter arguments exceed bounded freeze depth: they nest deeper than 32 levels, so frozen selectors cannot be checked; flatten the arguments and call the tool again",
                 ));
             }
             match value {
                 serde_json::Value::Object(object) => {
                     for (key, value) in object {
                         if frozen.get(key).is_some_and(|expected| expected != value) {
-                            return Err(crate::error::LocusError::msg(
-                                "community adapter frozen selector override refused",
-                            ));
+                            return Err(crate::error::LocusError::msg(format!(
+                                "community adapter frozen selector override refused: argument `{key}` differs from the value pinned by the binding scope; omit `{key}` (Locus injects the pinned value), or have a human pin a binding for the other target with `locus switch <alias>`"
+                            )));
                         }
                         scan(value, frozen, depth + 1)?;
                     }
@@ -412,7 +438,9 @@ impl ProviderBinding {
         scan(args, &frozen, 0)?;
         let mut result = args.clone();
         let object = result.as_object_mut().ok_or_else(|| {
-            crate::error::LocusError::msg("community adapter arguments must be an object")
+            crate::error::LocusError::msg(
+                "community adapter arguments must be an object: pass a JSON object (`{}` when the tool takes no arguments) so Locus can inject the frozen selectors",
+            )
         })?;
         for (key, value) in frozen {
             object.entry(key).or_insert(value);
