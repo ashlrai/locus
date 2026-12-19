@@ -68,6 +68,8 @@ mod fleet_feed_q8;
 mod fleet_outcomes_q8;
 #[path = "fleet_preflight_q8.rs"]
 mod fleet_preflight_q8;
+#[path = "goal_status.rs"]
+mod goal_status;
 #[path = "graph_trust_verify_contracts.rs"]
 mod graph_trust_verify_contracts;
 #[path = "handshake_conformance.rs"]
@@ -86,6 +88,8 @@ mod json_tty;
 mod mcp_grant_lifecycle;
 #[path = "mcp_supervised.rs"]
 mod mcp_supervised;
+#[path = "notify_toggle.rs"]
+mod notify_toggle;
 #[path = "offboard_cmd.rs"]
 mod offboard_cmd;
 #[path = "onboard_marketplace.rs"]

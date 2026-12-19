@@ -117,7 +117,9 @@ impl RegistryTrustKey {
             SIG_SCHEME_ED25519 => "public_key_b64",
             SIG_SCHEME_HMAC_SHA256 => "secret_hex",
             other => return Err(LocusError::msg(format!(
-                "trust key `{id}`: unknown scheme `{other}` (want `{SIG_SCHEME_ED25519}` or `{SIG_SCHEME_HMAC_SHA256}`)"
+                "trust key `{id}`: unknown scheme `{}` (want `{SIG_SCHEME_ED25519}` or `{SIG_SCHEME_HMAC_SHA256}`)",
+                // A swapped field can put key material here; show only scheme-shaped text.
+                if other.len() <= 16 && other.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !other.bytes().all(|b| b.is_ascii_hexdigit()) { other } else { "<withheld>" }
             ))),
         };
         if material.is_empty() {
@@ -219,9 +221,10 @@ pub fn parse_trust_keys_env(raw: &str) -> Result<Vec<RegistryTrustKey>> {
         }
         // id:scheme:material — material may contain ':' in theory; split carefully.
         let (id, rest) = part.split_once(':').ok_or_else(|| {
-            LocusError::msg(format!(
-                "trust key entry must be `id:scheme:material`, got `{part}`"
-            ))
+            // Never echo `part`: a mistyped entry may hold an HMAC secret.
+            LocusError::msg(
+                "trust key entry must be `id:scheme:material` (entry text withheld: it may hold a secret)",
+            )
         })?;
         let id = id.trim();
         if id.is_empty() {
@@ -229,7 +232,7 @@ pub fn parse_trust_keys_env(raw: &str) -> Result<Vec<RegistryTrustKey>> {
         }
         let (scheme, material) = rest.split_once(':').ok_or_else(|| {
             LocusError::msg(format!(
-                "trust key `{id}` must be `id:scheme:material`, got `{part}`"
+                "trust key `{id}` must be `id:scheme:material` (entry text withheld: it may hold a secret)"
             ))
         })?;
         let scheme = scheme.trim().to_ascii_lowercase();
