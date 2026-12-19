@@ -2203,3 +2203,59 @@ fn damaged_state_files_stale_session_env_and_bad_inputs_name_the_fix() {
     );
     assert!(!err.contains("json:"), "{err}");
 }
+
+#[test]
+fn renew_of_a_selected_session_and_blank_approval_principal_name_exact_fix_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let cap = init_samples(home.path(), cwd.path());
+
+    // `locus renew` extends the `locus enter` pin, never a CI / run session.
+    let renew = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("LOCUS_SESSION_ID", "ses_ci")],
+        &["renew"],
+    ));
+    assert!(
+        renew.contains("cannot renew: LOCUS_SESSION_ID selects a CI or run session"),
+        "{renew}"
+    );
+    assert!(
+        renew.contains("`unset LOCUS_SESSION_ID`, then `locus renew`"),
+        "{renew}"
+    );
+
+    // A blank `--as` label is refused before the approval record is touched.
+    let approvals = home.path().join("approvals");
+    std::fs::create_dir_all(&approvals).unwrap();
+    let record = serde_json::json!({
+        "id": "appr_pending",
+        "tool": "github.delete_repo",
+        "binding": "personal",
+        "args_digest": "00".repeat(32),
+        "created_at": "2024-01-01T00:00:00Z",
+        "status": "pending",
+        "session_id": "ses_fixture",
+    })
+    .to_string();
+    let path = approvals.join("appr_pending.json");
+    std::fs::write(&path, &record).unwrap();
+    let blank = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["approve", "grant", "appr_pending", "--as", " "],
+    ));
+    assert!(
+        blank.contains("principal is required: the approval label is blank"),
+        "{blank}"
+    );
+    assert!(
+        blank.contains("`locus approve grant <id> --as <name>`"),
+        "{blank}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+}

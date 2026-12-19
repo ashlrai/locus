@@ -698,8 +698,10 @@ impl Store {
         authority_anchor::authorize_control(&self.home)?;
         if explicit_session_selected() {
             return Err(LocusError::msg(
-                "locus renew only renews the active.json pin; unset LOCUS_SESSION_ID \
-                 (CI and run sessions are re-minted, not renewed)",
+                "cannot renew: LOCUS_SESSION_ID selects a CI or run session, and `locus renew` \
+                 only extends the pin made by `locus enter` — run `unset LOCUS_SESSION_ID`, then \
+                 `locus renew` (CI and run sessions are re-minted by `locus ci run` / `locus run`, \
+                 not renewed)",
             ));
         }
         let Some(mut session) = self.read_active_session_file()? else {
@@ -846,9 +848,11 @@ impl Store {
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(LocusError::msg(format!(
-                    "binding '{}' is a symlink ({}); refusing to write through it — \
-                     remove it and rerun",
+                    "binding '{}' is a symlink ({}); refusing to write through it because the \
+                     write would land in the link's target — remove the link (`rm {}`), then \
+                     re-run the command",
                     binding.alias,
+                    path.display(),
                     path.display()
                 )));
             }
@@ -3495,7 +3499,9 @@ impl Store {
         let principal = principal.trim();
         if principal.is_empty() {
             return Err(LocusError::msg(
-                "principal is required (pass --as <name>, LOCUS_PRINCIPAL, or $USER)",
+                "principal is required: the approval label is blank, so the record would not \
+                 say who reviewed it — pass a name, for example \
+                 `locus approve grant <id> --as <name>`",
             ));
         }
         // Principals become path/audit labels — constrain charset (no injection)
@@ -3954,7 +3960,16 @@ fn ensure_under_dir(base: &Path, path: &Path) -> Result<()> {
 
 /// Ensure `path` resolves under `base`, reporting `label` in refusal errors.
 pub(crate) fn ensure_under_dir_labeled(base: &Path, path: &Path, label: &str) -> Result<()> {
-    let refused = || LocusError::msg(format!("refusing path outside {label}: {}", path.display()));
+    let refused = || {
+        LocusError::msg(format!(
+            "refusing path outside {label}: {} resolves outside {} (a `..` component or a \
+             symlink points elsewhere) — Locus only reads and writes inside its own store; \
+             use a plain name without `/` or `..`, and inspect links with `ls -la {}`",
+            path.display(),
+            base.display(),
+            base.display()
+        ))
+    };
     // Lexical check: no parent components after join
     if path
         .components()
@@ -4526,7 +4541,11 @@ fn apply_target(cwd: &Path) -> Result<PathBuf> {
     let root_c = fs::canonicalize(&root)?;
     if !fs::canonicalize(cwd)?.starts_with(&root_c) {
         return Err(LocusError::msg(
-            "git toplevel does not contain the current directory; refusing to write .locus.toml. cd into the repository root and re-run, or write the file by hand",
+            "git toplevel does not contain the current directory (GIT_WORK_TREE or \
+             `core.worktree` points at another checkout); refusing to write .locus.toml there. \
+             Run `cd \"$(git rev-parse --show-toplevel)\"` and re-run \
+             `locus autopin suggest --apply`, or set the default by hand with \
+             `locus workspace --default <alias>`",
         ));
     }
     match find_workspace(cwd)? {
@@ -4789,8 +4808,14 @@ mod tests {
         assert!(check(&base.join("inner/new.toml")).is_ok());
         // Missing base: nothing to compare against.
         assert!(super::ensure_under_dir_labeled(&d.path().join("nope"), &base, "store").is_ok());
-        // Lexical traversal.
-        assert!(check(&base.join("../outside")).is_err());
+        // Lexical traversal. The refusal names both paths, why, and a check.
+        let err = check(&base.join("../outside")).unwrap_err().to_string();
+        assert!(err.starts_with("refusing path outside store: "), "{err}");
+        assert!(err.contains("resolves outside"), "{err}");
+        assert!(
+            err.contains(&format!("`ls -la {}`", base.display())),
+            "{err}"
+        );
         // A path (or only its parent) outside the base is refused.
         assert!(check(&outside).is_err());
         assert!(check(&outside.join("new.toml")).is_err());
@@ -4946,6 +4971,63 @@ mod tests {
             .to_string();
         assert!(err.contains("ghost"), "{err}");
         assert!(!s.active_session_path().exists());
+    }
+
+    #[test]
+    fn default_binding_writer_names_a_malformed_policy_and_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        let broken = "default_binding = \n";
+        fs::write(&file, broken).unwrap();
+        let binding = sample_binding("acme", "acme-corp", "proj_acme");
+        let err = super::write_default_binding(&file, &binding)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with(&format!(
+                "workspace policy malformed at {}: ",
+                file.display()
+            )),
+            "{err}"
+        );
+        assert!(err.contains("nothing was written"), "{err}");
+        assert!(
+            err.contains("`locus workspace --default <alias> --force`"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    #[test]
+    fn autopin_apply_refuses_a_git_worktree_elsewhere_with_the_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, other) = (dir.path().join("repo"), dir.path().join("other"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.worktree", other.to_str().unwrap()]);
+        let err = super::apply_target(&repo).unwrap_err().to_string();
+        assert!(
+            err.contains("git toplevel does not contain the current directory"),
+            "{err}"
+        );
+        assert!(err.contains("`core.worktree`"), "{err}");
+        assert!(
+            err.contains("`locus autopin suggest --apply`")
+                && err.contains("`locus workspace --default <alias>`"),
+            "{err}"
+        );
+        assert!(!repo.join(".locus.toml").exists());
+        assert!(!other.join(".locus.toml").exists());
     }
 
     #[test]
@@ -7102,6 +7184,9 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let b = sample_binding("acme", "acme-corp", "p1");
         let err = store.save_binding(&b).unwrap_err().to_string();
         assert!(err.contains("symlink"), "{err}");
+        assert!(err.contains("would land in the link's target"), "{err}");
+        let link = store.bindings_dir().join("acme.toml");
+        assert!(err.contains(&format!("`rm {}`", link.display())), "{err}");
         assert!(!victim.exists(), "nothing written outside the store");
         let err = store
             .create_binding_with_outcome(&b, true)
