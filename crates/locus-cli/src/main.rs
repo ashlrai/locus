@@ -10371,8 +10371,9 @@ fn cmd_events(last: usize, op: Option<String>, binding: Option<String>, json: bo
         // A filter that matches nothing is usually a typo (`--op pinn`,
         // `--binding acmee`): name what the log does hold so the next query
         // can be right without reading the raw file.
-        // Only this empty-result path needs the whole log.
-        let all = s.read_audit_events()?;
+        // Only this empty-result path needs the whole log, and only its
+        // op/binding names: skip building each event's detail tree.
+        let all = s.read_audit_events_light(0)?;
         if let Some(hint) = events_filter_hint(&all, op.as_deref(), binding.as_deref()) {
             println!("   {hint}");
         }
@@ -10436,7 +10437,14 @@ fn cmd_events_export(args: EventsExportArgs, json: bool, dry_run: bool) -> Resul
     } else {
         store()?
     };
-    let all = s.read_audit_events()?;
+    // Without `--since` the export keeps only the last `last` matching events,
+    // so stream the log and parse just those; `--since` filters on the whole
+    // log first and still needs every event.
+    let all = if since.is_none() {
+        s.tail_audit_events(last.max(1), op.as_deref(), binding.as_deref())?
+    } else {
+        s.read_audit_events()?
+    };
     let format = format.unwrap_or(if otlp {
         EventsExportFormat::Otlp
     } else {

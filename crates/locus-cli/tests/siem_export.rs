@@ -333,3 +333,24 @@ fn since_compares_instants_before_limiting_events() {
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert_eq!(ops(&parsed_lines(&out)), vec!["boundary"]);
 }
+
+#[test]
+fn export_without_since_keeps_the_last_matching_events_in_order() {
+    let env = Env::new();
+    env.seed(&sample());
+    let out = env.run(&["events", "export", "--last", "2"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let lines = parsed_lines(&out);
+    assert_eq!(ops(&lines), vec!["mcp.scope_freeze", "binding.save"]);
+    // `detail` survives for the retained tail; null detail stays absent.
+    assert_eq!(lines[0]["detail"]["tool"], "supabase.scope");
+    assert!(lines[1].get("detail").is_none_or(Value::is_null));
+
+    let out = env.run(&["events", "export", "--binding", "acme", "--last", "1"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert_eq!(ops(&parsed_lines(&out)), vec!["mcp.scope_freeze"]);
+
+    // Substring op filter, as in `locus events --op`.
+    let out = env.run(&["events", "export", "--op", "scope"]);
+    assert_eq!(ops(&parsed_lines(&out)), vec!["mcp.scope_freeze"]);
+}

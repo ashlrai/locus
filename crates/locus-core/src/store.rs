@@ -3347,10 +3347,16 @@ impl Store {
             let matches = op_substr.is_none_or(|o| light.op.contains(o))
                 && binding.is_none_or(|b| light.binding == b);
             if matches && last > 0 {
-                if keep.len() == last {
-                    keep.pop_front();
-                }
-                keep.push_back(line.to_owned());
+                // Recycle the evicted line's buffer rather than allocating per
+                // matching line of a large log.
+                let mut slot = if keep.len() == last {
+                    keep.pop_front().unwrap_or_default()
+                } else {
+                    String::with_capacity(line.len())
+                };
+                slot.clear();
+                slot.push_str(line);
+                keep.push_back(slot);
             }
             Some(std::ops::ControlFlow::Continue(()))
         })?;
