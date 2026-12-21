@@ -81,7 +81,6 @@ fn unsupported_phantom_run_and_ci_run_fail_before_child_or_session_effects() {
     }
 }
 
-#[cfg(unix)]
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
 
