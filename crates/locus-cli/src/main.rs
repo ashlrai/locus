@@ -8403,7 +8403,7 @@ fn cmd_verify_claim(text: &str, json: bool) -> Result<()> {
 fn cmd_verify_session(json: bool) -> Result<()> {
     let s = store()?;
     let cwd = cwd();
-    let external = gather_doctor_external(&s, cwd.clone())?;
+    let external = locus_core::gather_doctor_external(cwd.clone());
     let mut pack = verify_session(&s, &cwd, external)?;
     // Same finding pack as `locus doctor` / `locus watch`: hub consumers treat
     // `verify session --json` and `watch --once --json` as interchangeable
@@ -8416,7 +8416,9 @@ fn cmd_verify_session(json: bool) -> Result<()> {
         .as_ref()
         .map(|w| w.binding_alias.as_str())
         .unwrap_or("-");
-    let _ = s.audit(
+    // Through the broker when one is live, like `session.exec`: the same
+    // record, with its fsync off this probe's exit path.
+    let _ = s.audit_via_broker(
         "verify.session",
         binding,
         Some(json!({
@@ -8719,7 +8721,7 @@ fn embedded_goal_milestones() -> Vec<GoalMilestone> {
 }
 
 fn gather_doctor_report(s: &Store) -> Result<locus_core::DoctorReport> {
-    let mut report = build_doctor_report(s, gather_doctor_external(s, cwd())?)?;
+    let mut report = build_doctor_report(s, locus_core::gather_doctor_external(cwd()))?;
     // Operator-shell control capability readiness. CLI-only by design:
     // locus-mcp runs executor-restricted and legitimately lacks the control
     // capability, so these findings never attach to MCP doctor surfaces.
@@ -8750,27 +8752,6 @@ fn attach_control_capability_findings(
         pack.doctor.push_finding(f.severity, &f.code, f.message);
     }
     pack.session_ok = pack.doctor.ok && pack.safe_next.ready;
-}
-
-fn gather_doctor_external(s: &Store, cwd: PathBuf) -> Result<DoctorExternal> {
-    // phantom --version is process-cached (locus_core::phantom_on_path).
-    gather_doctor_external_with_phantom_status(s, cwd, phantom_on_path())
-}
-
-fn gather_doctor_external_with_phantom_status(
-    s: &Store,
-    cwd: PathBuf,
-    phantom: bool,
-) -> Result<DoctorExternal> {
-    // An invalid binding file is reported by build_doctor_report as an
-    // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
-    // The scan fails only when the binding store cannot be listed.
-    let unresolved_phm = locus_core::collect_unresolved_phm_refs(s).unwrap_or_default();
-    Ok(DoctorExternal {
-        phantom_on_path: phantom,
-        unresolved_phm,
-        cwd: Some(cwd),
-    })
 }
 
 fn build_hub_agent_report(s: &Store) -> Result<locus_core::AgentReport> {
@@ -9508,7 +9489,7 @@ fn cmd_watch(interval: &str, once: bool, require_ok: bool, json: bool) -> Result
     let cwd = cwd();
 
     loop {
-        let external = gather_doctor_external(&s, cwd.clone())?;
+        let external = locus_core::gather_doctor_external(cwd.clone());
         let mut pack = verify_session(&s, &cwd, external)?;
         // Same finding pack as `locus doctor`: operator-shell control
         // capability readiness must reach hub heartbeat consumers too.
@@ -9518,7 +9499,7 @@ fn cmd_watch(interval: &str, once: bool, require_ok: bool, json: bool) -> Result
         let pin_expected = hb.pinned || hb.frozen;
 
         let binding = hb.whoami.as_deref().unwrap_or("-");
-        let _ = s.audit(
+        let _ = s.audit_via_broker(
             "watch.tick",
             binding,
             Some(json!({
@@ -10621,16 +10602,13 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
             } else {
                 store()?
             };
-            let phantom = phantom_on_path();
-            let unresolved = locus_core::collect_unresolved_phm_refs(&s).unwrap_or_default();
             let pack = export_forensics_pack(
                 &s,
                 ForensicsExportOptions {
                     binding: binding.clone(),
                     audit_last: Some(last),
                     doctor_external: Some(DoctorExternal {
-                        phantom_on_path: phantom,
-                        unresolved_phm: unresolved,
+                        phantom_on_path: phantom_on_path(),
                         cwd: std::env::current_dir().ok(),
                     }),
                 },
@@ -12681,7 +12659,7 @@ upstream = { command = "credential-free-worker", resolve_secrets = false }
 
 #[cfg(test)]
 mod verify_session_tests {
-    use super::{gather_doctor_external_with_phantom_status, verify_session_exit};
+    use super::{verify_session_exit, DoctorExternal};
     use locus_core::{verify_session, Binding, Store};
     use tempfile::tempdir;
 
@@ -12708,11 +12686,12 @@ credential_ref = "phm:VERIFY_SESSION_MISSING"
             .pin("verify", dir.path(), Some("test".into()), false)
             .unwrap();
 
-        let external =
-            gather_doctor_external_with_phantom_status(&store, dir.path().to_path_buf(), false)
-                .unwrap();
-        assert_eq!(external.unresolved_phm.len(), 1);
+        let external = DoctorExternal {
+            phantom_on_path: false,
+            cwd: Some(dir.path().to_path_buf()),
+        };
         let pack = verify_session(&store, dir.path(), external).unwrap();
+        assert_eq!(pack.doctor.unresolved_phm.len(), 1);
         assert!(!pack.session_ok);
         assert!(pack
             .doctor
@@ -12731,9 +12710,8 @@ credential_ref = "phm:VERIFY_SESSION_MISSING"
 #[cfg(test)]
 mod watch_heartbeat_tests {
     use super::{
-        attach_control_capability_findings, gather_doctor_external_with_phantom_status,
-        parse_watch_interval, watch_not_ok_reason, watch_pin_label, watch_should_fail,
-        WatchHeartbeat,
+        attach_control_capability_findings, parse_watch_interval, watch_not_ok_reason,
+        watch_pin_label, watch_should_fail, DoctorExternal, WatchHeartbeat,
     };
     use locus_core::{verify_session, Binding, Store};
     use std::time::Duration;
@@ -12866,9 +12844,10 @@ mod watch_heartbeat_tests {
     fn watch_not_ok_reason_names_doctor_findings_when_next_is_ready() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path().join("locus-home")).unwrap();
-        let external =
-            gather_doctor_external_with_phantom_status(&store, dir.path().to_path_buf(), true)
-                .unwrap();
+        let external = DoctorExternal {
+            phantom_on_path: true,
+            cwd: Some(dir.path().to_path_buf()),
+        };
         let mut pack = verify_session(&store, dir.path(), external).unwrap();
         // Unpinned: safe_next already explains the failure.
         assert!(!pack.safe_next.ready);
@@ -12911,9 +12890,10 @@ credential_ref = "env:GH_TOKEN"
             )
             .unwrap();
 
-        let external =
-            gather_doctor_external_with_phantom_status(&store, dir.path().to_path_buf(), true)
-                .unwrap();
+        let external = DoctorExternal {
+            phantom_on_path: true,
+            cwd: Some(dir.path().to_path_buf()),
+        };
         let pack = verify_session(&store, dir.path(), external).unwrap();
         let hb = WatchHeartbeat::from_pack(&pack);
 
@@ -12999,9 +12979,10 @@ credential_ref = "env:GH_TOKEN"
     fn watch_pack_attaches_control_capability_findings() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path().join("locus-home")).unwrap();
-        let external =
-            gather_doctor_external_with_phantom_status(&store, dir.path().to_path_buf(), true)
-                .unwrap();
+        let external = DoctorExternal {
+            phantom_on_path: true,
+            cwd: Some(dir.path().to_path_buf()),
+        };
         let mut pack = verify_session(&store, dir.path(), external).unwrap();
 
         // Deterministic status (no ambient env reads): capability entirely
@@ -13032,9 +13013,10 @@ credential_ref = "env:GH_TOKEN"
         assert!(!hb.session_ok);
 
         // Satisfied capability attaches nothing and keeps the pack unchanged.
-        let external =
-            gather_doctor_external_with_phantom_status(&store, dir.path().to_path_buf(), true)
-                .unwrap();
+        let external = DoctorExternal {
+            phantom_on_path: true,
+            cwd: Some(dir.path().to_path_buf()),
+        };
         let mut ok_pack = verify_session(&store, dir.path(), external).unwrap();
         let before = ok_pack.doctor.findings.len();
         let satisfied = locus_core::ControlCapabilityStatus {
@@ -13078,9 +13060,10 @@ credential_ref = "env:GH_TOKEN"
             .pin("watchpin", dir.path(), Some("test".into()), false)
             .unwrap();
 
-        let external =
-            gather_doctor_external_with_phantom_status(&store, dir.path().to_path_buf(), true)
-                .unwrap();
+        let external = DoctorExternal {
+            phantom_on_path: true,
+            cwd: Some(dir.path().to_path_buf()),
+        };
         let pack = verify_session(&store, dir.path(), external).unwrap();
         let hb = WatchHeartbeat::from_pack(&pack);
 

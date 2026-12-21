@@ -199,7 +199,6 @@ fn event_in_near_miss_window(ts: &str, cutoff: DateTime<Utc>) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct DoctorExternal {
     pub phantom_on_path: bool,
-    pub unresolved_phm: Vec<CredentialResolutionIssue>,
     /// Working directory for workspace walk (defaults applied by caller).
     pub cwd: Option<std::path::PathBuf>,
 }
@@ -259,25 +258,17 @@ pub struct McpMultiTenantHealth {
     pub grants_by_binding: std::collections::BTreeMap<String, usize>,
 }
 
-/// Gather real external facts: Phantom PATH probe + unresolved `phm:` refs.
+/// Gather real external facts: the Phantom PATH probe.
 ///
 /// Shared by CLI and MCP surfaces so doctor verdicts and `session_ok` agree
 /// across transports (`locus verify session --json` == `locus_verify_session`).
-pub fn gather_doctor_external(
-    store: &Store,
-    cwd: std::path::PathBuf,
-) -> crate::Result<DoctorExternal> {
-    let phantom = crate::credential::phantom_on_path();
-    // An invalid binding file is reported by build_doctor_report as an UNSAFE
-    // `binding_invalid` finding; do not abort the diagnostic here (the MCP
-    // `locus_doctor` tool reaches doctor through this helper).
-    // The scan fails only when the binding store cannot be listed.
-    let unresolved_phm = crate::credential::collect_unresolved_phm_refs(store).unwrap_or_default();
-    Ok(DoctorExternal {
-        phantom_on_path: phantom,
-        unresolved_phm,
+/// Reads no bindings: [`build_doctor_report`] derives the unresolved `phm:`
+/// inventory from its own single pass over the binding store.
+pub fn gather_doctor_external(cwd: std::path::PathBuf) -> DoctorExternal {
+    DoctorExternal {
+        phantom_on_path: crate::credential::phantom_on_path(),
         cwd: Some(cwd),
-    })
+    }
 }
 
 impl DoctorReport {
@@ -436,16 +427,30 @@ fn anchor_unverified_due_to_absent_capability(
 
 /// Build a complete doctor report from the store + external facts.
 pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Result<DoctorReport> {
+    build_doctor_report_with_bindings(store, external, store.load_bindings())
+}
+
+/// [`build_doctor_report`] over an already-loaded binding store, so a caller
+/// that must fail on an unreadable store (`safe_next`) and doctor share one
+/// read + parse of every binding file.
+pub(crate) fn build_doctor_report_with_bindings(
+    store: &Store,
+    external: DoctorExternal,
+    loaded_bindings: crate::Result<Vec<crate::binding::Binding>>,
+) -> crate::Result<DoctorReport> {
     let home = store.home().display().to_string();
     let seal_ok = store.seal_key().is_ok();
-    // A malformed or unreadable binding file makes `list_bindings` fail
+    // A malformed or unreadable binding file makes `load_bindings` fail
     // closed. Doctor is the tool an operator reaches for in exactly that
     // state, so report it as an UNSAFE finding instead of aborting.
-    let (binding_summaries, binding_store_error) = match store.list_bindings() {
+    let (loaded_bindings, binding_store_error) = match loaded_bindings {
         Ok(list) => (list, None),
         Err(err) => (Vec::new(), Some(err)),
     };
-    let bindings = binding_summaries.len();
+    let bindings = loaded_bindings.len();
+    // Unsupported `phm:` references, from the same pass (empty when the
+    // store could not be read; `binding_invalid` covers that case).
+    let unresolved_phm = crate::credential::unresolved_phm_refs(&loaded_bindings);
     // Freeze on drift first so findings reflect the frozen session state.
     //
     // A wedged active session (corrupt/unreadable file, invalid backing, seal
@@ -747,14 +752,13 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
             "phantom not on PATH (install Phantom Secrets for Phantom credential references)",
         ));
     }
-    if !external.unresolved_phm.is_empty() {
+    if !unresolved_phm.is_empty() {
         findings.push(issue(
             IssueSeverity::Warn,
             "unresolved_phm",
             format!(
                 "unavailable credentials: {}",
-                external
-                    .unresolved_phm
+                unresolved_phm
                     .iter()
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
@@ -788,15 +792,15 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
     // the MCP gate never routes `locus*__tool` names, so such a binding is
     // silently unreachable from agents. New saves are rejected; flag legacy
     // files created by hand.
-    for summary in &binding_summaries {
-        if summary.alias.starts_with("locus") {
+    for binding in &loaded_bindings {
+        if binding.alias.starts_with("locus") {
             findings.push(issue(
                 IssueSeverity::Warn,
                 "reserved_alias",
                 format!(
                     "binding alias '{}' starts with reserved prefix 'locus' — its tools cannot be \
                      routed through the MCP gate; rename the binding file under bindings/",
-                    summary.alias
+                    binding.alias
                 ),
             ));
         }
@@ -957,7 +961,7 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
         pending_approvals,
         dual_control_waiting,
         phantom_on_path: external.phantom_on_path,
-        unresolved_phm: external.unresolved_phm,
+        unresolved_phm,
         autopin,
         workspace,
         audit,
@@ -1179,7 +1183,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1206,7 +1209,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1376,7 +1378,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1400,7 +1401,6 @@ mod tests {
             .unwrap();
         let external = || DoctorExternal {
             phantom_on_path: true,
-            unresolved_phm: Vec::new(),
             cwd: Some(dir.path().to_path_buf()),
         };
 
@@ -1455,7 +1455,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1483,7 +1482,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1533,7 +1531,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1574,7 +1571,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1633,7 +1629,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1680,7 +1675,6 @@ mod tests {
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1716,7 +1710,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1739,11 +1732,52 @@ require_pin = true
             .unwrap();
         std::fs::write(store.bindings_dir().join("broken.toml"), "garbage [[").unwrap();
 
-        let external = gather_doctor_external(&store, dir.path().to_path_buf())
-            .expect("gathering external facts must not abort on a malformed binding");
+        let external = gather_doctor_external(dir.path().to_path_buf());
         let report = build_doctor_report(&store, external).unwrap();
         assert_eq!(report.verdict, DoctorVerdict::Unsafe);
         assert!(report.findings.iter().any(|f| f.code == "binding_invalid"));
+    }
+
+    /// The unresolved `phm:` inventory comes from doctor's own pass over the
+    /// binding store, so every surface (CLI, MCP, dashboard, forensics)
+    /// reports it without a second read of the bindings.
+    #[test]
+    fn doctor_derives_unresolved_phm_from_its_own_binding_pass() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for alias in ["acme", "beta"] {
+            let mut binding = sample_binding(alias, "acme-corp");
+            binding.providers[0].credential_ref = "phm:DOCTOR_PHM_CANARY".into();
+            store.save_binding(&binding).unwrap();
+        }
+        store
+            .save_binding(&sample_binding("plain", "acme-corp"))
+            .unwrap();
+
+        let report = build_doctor_report(
+            &store,
+            DoctorExternal {
+                phantom_on_path: true,
+                cwd: Some(dir.path().to_path_buf()),
+            },
+        )
+        .unwrap();
+        assert_eq!(report.bindings, 3);
+        // One issue per provider label, however many bindings reference it.
+        assert_eq!(
+            report.unresolved_phm.len(),
+            1,
+            "{:?}",
+            report.unresolved_phm
+        );
+        assert_eq!(report.unresolved_phm[0].provider, "github");
+        assert_eq!(
+            report.unresolved_phm,
+            crate::credential::collect_unresolved_phm_refs(&store).unwrap()
+        );
+        assert!(report.findings.iter().any(|f| f.code == "unresolved_phm"));
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("DOCTOR_PHM_CANARY"), "{json}");
     }
 
     #[test]
@@ -1759,7 +1793,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1796,7 +1829,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1829,7 +1861,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(project),
             },
         )
@@ -1865,7 +1896,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1894,7 +1924,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1951,7 +1980,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1983,7 +2011,6 @@ require_pin = true
         store.pin("acme", dir.path(), None, false).unwrap();
         let external = || DoctorExternal {
             phantom_on_path: true,
-            unresolved_phm: Vec::new(),
             cwd: Some(dir.path().to_path_buf()),
         };
 
@@ -2093,7 +2120,6 @@ require_pin = true
             .unwrap();
         let external = || DoctorExternal {
             phantom_on_path: true,
-            unresolved_phm: Vec::new(),
             cwd: Some(dir.path().to_path_buf()),
         };
         let report = build_doctor_report(&store, external()).unwrap();
@@ -2135,7 +2161,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -2173,7 +2198,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -2198,7 +2222,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -2235,7 +2258,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -2308,7 +2330,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -2370,7 +2391,6 @@ require_pin = true
             &store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )

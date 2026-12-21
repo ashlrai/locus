@@ -2057,11 +2057,9 @@ fn http_session_tick(tenant: Option<&TenantCtx>) -> Value {
         });
     }
     let pack = match store() {
-        // Real external facts (Phantom PATH probe + unresolved phm refs) so the
-        // tick matches `locus verify session --json`; gather failure ⇒ fail closed.
-        Ok(s) => gather_doctor_external(&s, cwd())
-            .ok()
-            .and_then(|external| verify_session(&s, &cwd(), external).ok()),
+        // Real external facts (Phantom PATH probe) so the tick matches
+        // `locus verify session --json`; verify failure ⇒ fail closed.
+        Ok(s) => verify_session(&s, &cwd(), gather_doctor_external(cwd())).ok(),
         Err(_) => None,
     };
 
@@ -3274,9 +3272,8 @@ fn resource_doctor_json(scope: &RequestScope) -> std::result::Result<Value, Valu
     }
     // Full structured report with real external facts (Phantom PATH probe +
     // unresolved phm refs) so it matches `locus doctor --json`. Never secrets.
-    let external =
-        gather_doctor_external(&s, cwd()).map_err(|e| rpc_error(-32000, e.to_string()))?;
-    let report = build_doctor_report(&s, external).map_err(|e| rpc_error(-32000, e.to_string()))?;
+    let report = build_doctor_report(&s, gather_doctor_external(cwd()))
+        .map_err(|e| rpc_error(-32000, e.to_string()))?;
     Ok(serde_json::to_value(report).unwrap_or(json!({})))
 }
 
@@ -4809,9 +4806,7 @@ fn call_control(
             }
             // Same pack as `locus verify session --json`. Available unpinned.
             // isError only on hard store failures — agents/hub gate on session_ok.
-            let external =
-                gather_doctor_external(&s, cwd()).map_err(|e| rpc_error(-32000, e.to_string()))?;
-            let pack = verify_session(&s, &cwd(), external)
+            let pack = verify_session(&s, &cwd(), gather_doctor_external(cwd()))
                 .map_err(|e| rpc_error(-32000, e.to_string()))?;
             let binding = pack
                 .whoami

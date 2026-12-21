@@ -165,7 +165,6 @@ pub fn export_forensics_pack(
 
     let external = opts.doctor_external.unwrap_or(DoctorExternal {
         phantom_on_path: false,
-        unresolved_phm: Vec::new(),
         cwd: None,
     });
     let mut doctor = build_doctor_report(store, external)?;
@@ -375,7 +374,6 @@ mod tests {
                 audit_last: Some(50),
                 doctor_external: Some(DoctorExternal {
                     phantom_on_path: false,
-                    unresolved_phm: Vec::new(),
                     cwd: Some(dir.path().to_path_buf()),
                 }),
             },
@@ -442,7 +440,6 @@ mod tests {
                 audit_last: Some(100),
                 doctor_external: Some(DoctorExternal {
                     phantom_on_path: true,
-                    unresolved_phm: Vec::new(),
                     cwd: Some(dir.path().to_path_buf()),
                 }),
             },
