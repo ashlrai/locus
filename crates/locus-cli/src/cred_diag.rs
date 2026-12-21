@@ -17,6 +17,9 @@ pub(crate) const REVEAL_FAILED: &str = "reveal-failed";
 /// `phantom reveal` outlived the core deadline and was killed.
 pub(crate) const REVEAL_TIMEOUT: &str = "reveal-timeout";
 
+/// An unset `env:` credential: names where to export it and what to run next.
+const ENV_UNSET: &str = "environment variable not set; export one of the env= variables in the shell that launches locus (never in a file or agent context), then re-run; `locus doctor` shows what is still missing";
+
 /// Human cause for one issue. `phantom_on_path` disambiguates the generic
 /// `unavailable` code that the `phantom list` check and exec resolution share.
 pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) -> &'static str {
@@ -32,7 +35,7 @@ pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) ->
         ("phantom", "unsupported-integration") => {
             "Phantom credential integration unsupported; use an explicit env:VAR reference and supply its value"
         }
-        ("environment", "unavailable") => "environment variable not set; supply the value for the env:VAR reference",
+        ("environment", "unavailable") => ENV_UNSET,
         (_, "unsupported-mapping") => "no env var mapping for this provider",
         (_, "invalid-adapter-contract") => "community adapter contract rejected",
         _ => "credential unavailable",
@@ -133,7 +136,7 @@ mod tests {
         assert!(cause(&issue("github", "phantom", "unavailable"), true).contains("phantom list"));
         assert_eq!(
             cause(&issue("github", "environment", "unavailable"), true),
-            "environment variable not set; supply the value for the env:VAR reference"
+            ENV_UNSET
         );
     }
 
@@ -208,7 +211,9 @@ credential_ref = "env:GH_ACME"
             "{}",
             lines[0]
         );
-        assert!(lines[0].ends_with("supply the value for the env:VAR reference"));
+        assert!(lines[0].ends_with(ENV_UNSET));
+        assert!(lines[0].contains("export one of the env= variables"));
+        assert!(lines[0].contains("`locus doctor`"));
     }
 
     #[test]

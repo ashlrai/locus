@@ -2307,3 +2307,46 @@ fn renew_of_a_selected_session_and_blank_approval_principal_name_exact_fix_comma
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
 }
+
+#[test]
+fn missing_capability_does_not_send_control_commands_to_exec_and_unset_env_names_the_fix() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    init_samples(home.path(), cwd.path());
+
+    // `leave` needs the operator capability; the error already carries its fix.
+    // The generic "use a supervised `locus exec`" tail is wrong advice here.
+    for args in [&["leave"][..], &["renew"], &["enter", "personal"]] {
+        let err = stderr_str(&run_locus(home.path(), cwd.path(), None, &[], args));
+        assert!(err.contains("fix (fresh setup): locus quickstart"), "{err}");
+        assert!(
+            !err.contains("explicit supervised"),
+            "{args:?} must not be told to use `locus exec`:\n{err}"
+        );
+    }
+
+    // An unset env: credential names the shell, the variable list and the next command.
+    let cap = common::read_cap(home.path()).trim().to_string();
+    let out = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["enter", "personal"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let out = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[("GH_TOKEN", ""), ("VERCEL_TOKEN", "")],
+        &["exec", "--", "true"],
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("export one of the env= variables in the shell that launches locus")
+            && err.contains("`locus doctor`"),
+        "{err}"
+    );
+    assert!(!err.contains("supply the value"), "{err}");
+}

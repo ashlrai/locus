@@ -370,11 +370,12 @@ fn authorize_control_teardown_with(
                 // is authoritative and teardown fails closed — exactly like
                 // normal `locus leave` against the same broker.
                 if platform::connect(&endpoint, IO_TIMEOUT).is_ok() {
-                    return Err(LocusError::ExecutorAuthorityUnavailable(
+                    return Err(LocusError::ExecutorAuthorityUnavailable(format!(
                         "a live authority broker answered but refused this control capability — \
-                         refusing forced session teardown"
-                            .into(),
-                    ));
+                         refusing forced session teardown; check `locus capability status`, \
+                         then run `{}` to reload the operator capability and re-run",
+                        crate::recovery::user_hook_eval_command()
+                    )));
                 }
                 // Endpoint recorded but nothing answers: the broker is gone;
                 // fall through to the persisted-capability verifier.
@@ -385,11 +386,12 @@ fn authorize_control_teardown_with(
         Some(persisted) => {
             let persisted_key = decode_capability(&persisted, "persisted control")?;
             if !crate::seal::constant_time_eq(&auth.key, &persisted_key) {
-                return Err(LocusError::ExecutorAuthorityUnavailable(
+                return Err(LocusError::ExecutorAuthorityUnavailable(format!(
                     "control capability does not match the persisted operator capability — \
-                     refusing forced session teardown"
-                        .into(),
-                ));
+                     refusing forced session teardown; check `locus capability status`, then \
+                     run `{}` to reload the persisted one",
+                    crate::recovery::user_hook_eval_command()
+                )));
             }
             Ok(())
         }

@@ -2,6 +2,17 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+/// The generic "use a supervised boundary" advice only fits messages that name
+/// no command of their own; control-plane refusals (`leave`, `renew`, `enter`)
+/// already carry their fix and must not be sent to `locus exec`.
+fn executor_fix_suffix(msg: &str) -> &'static str {
+    if msg.contains("`locus ") || msg.contains("locus quickstart") {
+        ""
+    } else {
+        "; use an explicit supervised `locus exec`, `locus run`, or `locus ci run` boundary"
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum LocusError {
     #[error("{}", CHILD_RSS_STOPPED_MSG)]
@@ -41,7 +52,7 @@ pub enum LocusError {
     #[error("session authority generation is stale or unknown (the shell that pinned exited or the pin was replaced); human re-pin required: {fix}", fix = REPIN_FIX)]
     AuthorityAnchorMismatch,
 
-    #[error("executor authority unavailable: {0}; use an explicit supervised `locus exec`, `locus run`, or `locus ci run` boundary")]
+    #[error("executor authority unavailable: {0}{suffix}", suffix = executor_fix_suffix(.0))]
     ExecutorAuthorityUnavailable(String),
 
     #[error(
@@ -334,5 +345,21 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(graph.contains("LOCUS_GRAPH_PASSPHRASE"), "{graph}");
+    }
+}
+
+#[cfg(test)]
+mod executor_fix_suffix_tests {
+    use super::LocusError;
+
+    #[test]
+    fn generic_boundary_advice_only_when_the_message_names_no_command() {
+        let bare = LocusError::ExecutorAuthorityUnavailable("no executor".into()).to_string();
+        assert!(bare.ends_with("`locus ci run` boundary"), "{bare}");
+        let own_fix = LocusError::ExecutorAuthorityUnavailable(
+            "capability empty; run `locus quickstart`".into(),
+        )
+        .to_string();
+        assert!(!own_fix.contains("explicit supervised"), "{own_fix}");
     }
 }
