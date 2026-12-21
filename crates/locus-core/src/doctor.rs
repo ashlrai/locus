@@ -518,9 +518,7 @@ pub fn build_doctor_report(store: &Store, external: DoctorExternal) -> crate::Re
     };
     let autopin = AutopinStatus::from_config(&config_path, cfg_opt.as_ref());
 
-    let cwd = external.cwd.clone().unwrap_or_else(|| {
-        std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf())
-    });
+    let cwd = external.cwd.clone().unwrap_or_else(crate::store::cwd);
     let workspace = workspace_status(
         store,
         &cwd,

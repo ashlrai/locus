@@ -8,3 +8,33 @@
 pub fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339()
 }
+
+/// Whole Unix seconds for `t`; `0` for a time before the epoch.
+pub fn system_time_to_unix(t: std::time::SystemTime) -> u64 {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Inverse of [`system_time_to_unix`]; `None` when `secs` overflows `SystemTime`.
+pub fn unix_to_system_time(secs: u64) -> Option<std::time::SystemTime> {
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn unix_seconds_round_trip_and_clamp_pre_epoch_to_zero() {
+        let t = UNIX_EPOCH + Duration::from_millis(1_700_000_000_999);
+        assert_eq!(system_time_to_unix(t), 1_700_000_000);
+        assert_eq!(
+            unix_to_system_time(1_700_000_000),
+            Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        );
+        assert_eq!(system_time_to_unix(UNIX_EPOCH - Duration::from_secs(5)), 0);
+        assert_eq!(unix_to_system_time(u64::MAX), None);
+    }
+}

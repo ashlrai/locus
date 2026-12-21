@@ -5,12 +5,13 @@
 //! summary. **Never** tokens, credential refs, or resolved secrets.
 
 use crate::anchor::{self, AnchorDecision, SessionAnchor};
+use locus_core::time::{system_time_to_unix, unix_to_system_time};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 /// On-disk record schema version (bump only with a reader migration).
 pub const HTTP_SESSION_DISK_VERSION: u32 = 1;
@@ -632,14 +633,6 @@ fn is_expired(last_seen: SystemTime, now: SystemTime, ttl: Duration) -> bool {
         // Clock skew: treat as not expired so a brief jump back doesn't wipe state.
         Err(_) => false,
     }
-}
-
-pub fn system_time_to_unix(t: SystemTime) -> u64 {
-    t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-}
-
-pub fn unix_to_system_time(secs: u64) -> Option<SystemTime> {
-    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 /// Count non-expired disk session files (best-effort).

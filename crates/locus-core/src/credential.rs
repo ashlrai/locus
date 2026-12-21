@@ -99,7 +99,7 @@ impl CredentialRef {
         let parsed = Self::parse(raw);
         match &parsed {
             Self::Phantom { name } if valid_phantom_name(name) => Ok(parsed),
-            Self::Env { var } if valid_env_name(var) => Ok(parsed),
+            Self::Env { var } if is_env_var_name(var) => Ok(parsed),
             Self::Test { value } if value.is_empty() => Err(invalid_ref()),
             Self::Test { .. } if cfg!(test) => Ok(parsed),
             _ => Err(invalid_ref()),
@@ -207,10 +207,12 @@ pub fn valid_phantom_name(name: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
 }
 
-fn valid_env_name(var: &str) -> bool {
-    let mut chars = var.chars();
-    matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+/// Environment variable name grammar `[A-Za-z_][A-Za-z0-9_]*`, no length cap.
+/// The one implementation; callers that bound the length add their own cap.
+pub(crate) fn is_env_var_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    matches!(b.first(), Some(c) if *c == b'_' || c.is_ascii_alphabetic())
+        && b.iter().all(|c| *c == b'_' || c.is_ascii_alphanumeric())
 }
 
 fn invalid_ref() -> LocusError {
@@ -321,7 +323,7 @@ pub fn inject_keys_for_binding_provider(
             crate::adapter_registry::LOCUS_ADAPTER_TRUST_KEYS_ENV,
             "LOCUS_REGISTRY_SIGNING_KEY",
         ].iter().any(|reserved| var.eq_ignore_ascii_case(reserved)));
-    if !valid_env_name(key)
+    if !is_env_var_name(key)
         || key != key.to_ascii_uppercase()
         || !matches!(suffix, "API_KEY" | "TOKEN" | "ACCESS_TOKEN" | "SECRET_KEY")
         || key.starts_with("LOCUS_")
@@ -589,6 +591,19 @@ pub fn resolve_binding_secrets(binding: &crate::binding::Binding) -> ResolvedBin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn env_var_name_grammar_is_uncapped_ascii_identifier() {
+        for ok in ["A", "_", "_1", "a1", "GH_TOKEN", &"A".repeat(256)] {
+            assert!(is_env_var_name(ok), "{ok}");
+        }
+        for bad in ["", "1A", "A-B", "A B", "A=B", "A*", "\u{e9}", "A\u{e9}"] {
+            assert!(!is_env_var_name(bad), "{bad}");
+        }
+        // Callers bound the length themselves: inherit-env at 64 bytes.
+        assert!(crate::inherit_env::is_exact_name(&"A".repeat(64)));
+        assert!(!crate::inherit_env::is_exact_name(&"A".repeat(65)));
+    }
 
     #[test]
     fn phantom_names_match_vault_grammar_and_migration() {

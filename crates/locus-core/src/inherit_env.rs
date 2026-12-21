@@ -67,11 +67,7 @@ const RESERVED: [&str; 5] = [
 /// An exact environment variable name: `[A-Za-z_][A-Za-z0-9_]*`, at most 64
 /// bytes. No globs, prefixes or patterns.
 pub fn is_exact_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    name.len() <= 64 && crate::credential::is_env_var_name(name)
 }
 
 /// True when the name looks like it holds a key, token or password.
