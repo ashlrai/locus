@@ -13,7 +13,7 @@
 //! never freezes the store session, and never carries secrets — aliases,
 //! tenants, binding ids and session ids only.
 
-use crate::http_session::system_time_to_unix;
+use locus_core::time::system_time_to_unix;
 use locus_core::{Binding, RuntimeDrift, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

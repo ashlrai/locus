@@ -143,12 +143,10 @@ fn sensitive_key(key: &str) -> bool {
     k == "key" || k.ends_with("_key") || SENSITIVE_KEY_MARKERS.iter().any(|m| k.contains(m))
 }
 
-/// Credential locator prefixes — same rule as the store's write-time
-/// sanitizer, applied again at export so raw seeded lines cannot leak refs.
-const LOCATOR_PREFIXES: &[&str] = &["phm:", "env:", "test:"];
-
+/// Same locator rule as the store's write-time sanitizer, applied again at
+/// export so raw seeded lines cannot leak refs.
 fn redact_string(s: &str) -> bool {
-    if LOCATOR_PREFIXES.iter().any(|p| s.contains(p)) || s.contains("AKIA") {
+    if crate::store::contains_credential_locator(s) || s.contains("AKIA") {
         return true;
     }
     let lower = s.to_ascii_lowercase();

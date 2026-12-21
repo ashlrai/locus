@@ -3865,6 +3865,15 @@ fn sync_or_defer(file: fs::File, slot: Option<&AuditSyncSlot>) -> std::io::Resul
     }
 }
 
+/// True when `s` carries a credential locator (`phm:`, `env:` or `test:`)
+/// anywhere. The one rule behind the audit write-time sanitizer and the SIEM
+/// export redactor.
+pub(crate) fn contains_credential_locator(s: &str) -> bool {
+    ["phm:", "env:", "test:"]
+        .iter()
+        .any(|prefix| s.contains(prefix))
+}
+
 fn sanitize_audit_value(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(object) => serde_json::Value::Object(
@@ -3883,11 +3892,7 @@ fn sanitize_audit_value(value: serde_json::Value) -> serde_json::Value {
         serde_json::Value::Array(values) => {
             serde_json::Value::Array(values.into_iter().map(sanitize_audit_value).collect())
         }
-        serde_json::Value::String(value)
-            if ["phm:", "env:", "test:"]
-                .iter()
-                .any(|prefix| value.contains(prefix)) =>
-        {
+        serde_json::Value::String(value) if contains_credential_locator(&value) => {
             let source = if value.starts_with("phm:") {
                 "phantom"
             } else if value.starts_with("env:") {

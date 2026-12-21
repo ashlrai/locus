@@ -8415,7 +8415,7 @@ fn cmd_verify_claim(text: &str, json: bool) -> Result<()> {
 
 fn cmd_verify_session(json: bool) -> Result<()> {
     let s = store()?;
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = cwd();
     let external = gather_doctor_external(&s, cwd.clone())?;
     let mut pack = verify_session(&s, &cwd, external)?;
     // Same finding pack as `locus doctor` / `locus watch`: hub consumers treat
@@ -9518,7 +9518,7 @@ fn watch_should_fail(session_ok: bool, pin_expected: bool, require_ok: bool) -> 
 fn cmd_watch(interval: &str, once: bool, require_ok: bool, json: bool) -> Result<()> {
     let s = store()?;
     let sleep_dur = parse_watch_interval(interval)?;
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = cwd();
 
     loop {
         let external = gather_doctor_external(&s, cwd.clone())?;

@@ -152,13 +152,7 @@ pub fn verify_community_manifest_with_keys(
         ));
     }
     if let Some(name) = manifest.credential_env.as_deref() {
-        if name.is_empty()
-            || name.len() > 128
-            || !name
-                .bytes()
-                .enumerate()
-                .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || i > 0 && b.is_ascii_digit())
-        {
+        if name.len() > 128 || !crate::credential::is_env_var_name(name) {
             return Err(LocusError::msg(
                 "invalid community credential environment key",
             ));
