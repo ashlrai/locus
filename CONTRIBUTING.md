@@ -4,7 +4,7 @@ Thanks for helping make wrong-account action mechanically impossible.
 
 ## Start here
 
-Talk with other contributors in [The Dev Shack](https://discord.gg/jBQrSU6XeD) on Discord. Conduct reports go to the contact in [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md). Security reports stay private: see [SECURITY.md](./SECURITY.md).
+Talk with other contributors in [Ashlr Engineering Lab](https://discord.gg/rtBcPuDJxG) on Discord. Conduct reports go to the contact in [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md). Security reports stay private: see [SECURITY.md](./SECURITY.md).
 
 One command prepares a checkout. It is safe to run again. It installs Rust and Node 20 when they are missing, builds the CLI, and runs `locus --version` in a temporary home.
 
