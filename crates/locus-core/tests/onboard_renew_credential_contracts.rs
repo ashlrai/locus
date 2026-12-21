@@ -11,9 +11,7 @@
 
 use chrono::{Duration, Utc};
 use locus_core::credential::valid_phantom_name;
-use locus_core::onboard::{
-    detect_ambient_candidates, detect_ambient_candidates_read_only, DetectedCandidate,
-};
+use locus_core::onboard::{detect_ambient_candidates_read_only, DetectedCandidate};
 use locus_core::{
     migrate_legacy_phantom_ref, renew_bounds, safe_provider_label, steps, Binding, CredentialRef,
     OnboardPlan, PinSource, PlannedBinding, Policy, Scope, SealKey, Session,
@@ -176,6 +174,7 @@ fn env_probe_reports_the_variable_name_and_never_its_value() {
 #[cfg(unix)]
 #[test]
 fn the_preview_detector_never_executes_the_github_cli() {
+    use locus_core::onboard::detect_ambient_candidates;
     use std::os::unix::fs::PermissionsExt;
 
     let _env = env_lock();
