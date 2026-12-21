@@ -13,15 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- `scripts/install.sh` hashes the archive from stdin. GNU `sha256sum` escapes
-  a path that holds a backslash or newline and prefixes the digest with `\`,
-  so a `TMPDIR` like that made every install fail with a false checksum
-  mismatch. A checksum tool that fails or prints something other than a
-  64-digit digest, or an unreadable sidecar, now stops the install with its
-  own message ([#169](https://github.com/ashlrai/locus/issues/169)).
-
 ### Changed
 
 - Back-to-back provider tool calls through `locus mcp --supervised` are about
@@ -39,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `scripts/install.sh` hashes the archive from stdin. GNU `sha256sum` escapes
+  a path that holds a backslash or newline and prefixes the digest with `\`,
+  so a `TMPDIR` like that made every install fail with a false checksum
+  mismatch. A checksum tool that fails or prints something other than a
+  64-digit digest, or an unreadable sidecar, now stops the install with its
+  own message ([#169](https://github.com/ashlrai/locus/issues/169)).
 - `locus onboard --yes` checks every saved draft in full before it writes
   the first binding. A draft with an empty `tenant` passed the check and was
   refused only when saved, after the drafts ahead of it had been written.
@@ -56,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `renew` plan action, the `doctor --fix` text output without a home,
   which npm wrapper links at postinstall (AGENTS.md) and which CI jobs run
   tests (CONTRIBUTING.md).
+- Docs: the README badge and community link and CONTRIBUTING.md point to the
+  Ashlr Engineering Lab Discord invite ([#1456](https://github.com/ashlrai/locus/pull/1456)).
 
 ### Removed
 
