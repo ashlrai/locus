@@ -732,7 +732,7 @@ fn inv_dual_control_requires_two_principals() {
     assert_eq!(pending.status, ApprovalStatus::Pending);
     assert!(store.tool_requires_dual_control("acme", "supabase.table.delete"));
 
-    let one = store.grant_approval(&pending.id, None, "alice").unwrap();
+    let one = store.grant_approval(&pending.id, "alice").unwrap();
     assert_eq!(
         one.status,
         ApprovalStatus::Pending,
@@ -742,15 +742,13 @@ fn inv_dual_control_requires_two_principals() {
     assert!(!one.is_valid_grant());
 
     // Same principal cannot complete dual-control
-    let err = store
-        .grant_approval(&pending.id, None, "alice")
-        .unwrap_err();
+    let err = store.grant_approval(&pending.id, "alice").unwrap_err();
     assert!(
         err.to_string().contains("already recorded") || err.to_string().contains("different"),
         "{err}"
     );
 
-    let two = store.grant_approval(&pending.id, None, "bob").unwrap();
+    let two = store.grant_approval(&pending.id, "bob").unwrap();
     assert_eq!(two.status.as_str(), "pending");
     assert_eq!(two.grants.len(), 2);
     assert!(two

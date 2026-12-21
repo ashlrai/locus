@@ -345,9 +345,7 @@ pub fn enforce_session_policy(
         })),
         Decision::RequireApproval => {
             if let Some(gate) = gate {
-                if check_require_approval(gate, &binding.alias, tool_name, args, &verdict)?
-                    .is_some()
-                {
+                if check_require_approval(gate, &binding.alias, tool_name, args)?.is_some() {
                     return Ok(None);
                 }
                 let requester = gate
@@ -807,7 +805,6 @@ fn check_require_approval(
     binding_alias: &str,
     tool_name: &str,
     args: &Value,
-    _verdict: &PolicyVerdict,
 ) -> Result<Option<()>> {
     // Path 1: matching approved grant within TTL (same tool+binding+args_digest)
     if let Some(rec) = gate

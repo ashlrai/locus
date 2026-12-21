@@ -553,7 +553,7 @@ fn content_length_initialize_tools_list_and_call_with_freeze_deny() {
         .unwrap()
         .id
         .clone();
-    store.grant_approval(&id, None, "e2e").unwrap();
+    store.grant_approval(&id, "e2e").unwrap();
     let del2 = client.request(
         "tools/call",
         json!({
@@ -2057,7 +2057,7 @@ fn locus_safe_next_unpinned_and_ready() {
         );
     }
     store.save_binding(&binding).unwrap();
-    assert!(locus_core::collect_unresolved_phm_refs(&store, false)
+    assert!(locus_core::collect_unresolved_phm_refs(&store)
         .unwrap()
         .is_empty());
     let fixture_env = [

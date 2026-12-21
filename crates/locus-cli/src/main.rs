@@ -4888,7 +4888,7 @@ fn cmd_ci(sub: CiCmd, json: bool, dry_run: bool) -> Result<()> {
             ttl,
             force,
             resolve,
-        } => cmd_ci_mint(binding, ttl, force, resolve, json),
+        } => cmd_ci_mint(binding, ttl, force, resolve),
         CiCmd::Env {
             binding,
             ttl,
@@ -4907,13 +4907,7 @@ fn cmd_ci(sub: CiCmd, json: bool, dry_run: bool) -> Result<()> {
 }
 
 /// Mint a CI session and print identity JSON (primary contract for pipelines).
-fn cmd_ci_mint(
-    binding_alias: String,
-    ttl: String,
-    force: bool,
-    resolve: bool,
-    _json: bool,
-) -> Result<()> {
+fn cmd_ci_mint(binding_alias: String, ttl: String, force: bool, resolve: bool) -> Result<()> {
     require_local_control_boundary("locus ci mint")?;
     let s = store()?;
     let ttl_dur = parse_mint_ttl(&ttl)?;
@@ -5554,8 +5548,8 @@ fn cmd_mcp_sub(sub: McpCmd, json_flag: bool, dry_run: bool) -> Result<()> {
             ttl,
             label,
             force,
-            json,
-        } => cmd_mcp_mint(binding, ttl, label, force, json || json_flag),
+            json: _,
+        } => cmd_mcp_mint(binding, ttl, label, force),
         McpCmd::List { json } => cmd_mcp_list(json || json_flag),
         McpCmd::Revoke {
             grant_id,
@@ -5628,7 +5622,6 @@ fn cmd_mcp_mint(
     ttl: String,
     label: Option<String>,
     force: bool,
-    _json: bool,
 ) -> Result<()> {
     require_local_control_boundary("locus mcp mint")?;
     let s = store()?;
@@ -8778,7 +8771,7 @@ fn gather_doctor_external_with_phantom_status(
     // An invalid binding file is reported by build_doctor_report as an
     // UNSAFE `binding_invalid` finding; do not abort the diagnostic here.
     // The scan fails only when the binding store cannot be listed.
-    let unresolved_phm = locus_core::collect_unresolved_phm_refs(s, phantom).unwrap_or_default();
+    let unresolved_phm = locus_core::collect_unresolved_phm_refs(s).unwrap_or_default();
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
@@ -10635,8 +10628,7 @@ fn cmd_forensics(sub: ForensicsCmd, json: bool, dry_run: bool) -> Result<()> {
                 store()?
             };
             let phantom = phantom_on_path();
-            let unresolved =
-                locus_core::collect_unresolved_phm_refs(&s, phantom).unwrap_or_default();
+            let unresolved = locus_core::collect_unresolved_phm_refs(&s).unwrap_or_default();
             let pack = export_forensics_pack(
                 &s,
                 ForensicsExportOptions {
@@ -10973,7 +10965,7 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                 .unwrap_or_else(|| "unknown".into());
             // Same bounds as minted sessions / MCP grants: zero, negative or
             // over-24h fails closed before the record is touched.
-            let ttl_dur = ttl.as_deref().map(parse_mint_ttl).transpose()?;
+            ttl.as_deref().map(parse_mint_ttl).transpose()?;
             if touchid && json {
                 return Err(UsageError(
                     "--json never prompts; --touchid requires an interactive invocation".into(),
@@ -10985,7 +10977,7 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                 let preview = s.load_approval(&id)?;
                 confirm_grant_touchid(&principal, &id, &preview.tool, &preview.binding)?;
             }
-            let rec = s.grant_approval(&id, ttl_dur, &principal)?;
+            let rec = s.grant_approval(&id, &principal)?;
             let dual = s.tool_requires_dual_control(&rec.binding, &rec.tool);
             let required = locus_core::required_grant_count(dual);
             if json {
@@ -10994,7 +10986,7 @@ fn cmd_approve(sub: ApproveCmd, json: bool, dry_run: bool) -> Result<()> {
                     serde_json::to_string_pretty(&approval_json(&rec, dual, required)?)?
                 );
             } else {
-                print_grant_summary(&rec, &principal, dual, required, ttl.as_deref());
+                print_grant_summary(&rec, &principal, dual, required);
             }
             Ok(())
         }
@@ -11180,7 +11172,6 @@ fn print_grant_summary(
     principal: &str,
     dual: bool,
     required: usize,
-    _ttl_flag: Option<&str>,
 ) {
     let principals: Vec<String> = rec.grants.iter().map(|g| g.principal.clone()).collect();
     let progress = locus_core::format_dual_control_progress(

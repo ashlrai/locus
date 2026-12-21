@@ -966,7 +966,7 @@ pub fn compute_safe_next(store: &Store, cwd: &Path) -> crate::Result<SafeNext> {
         store,
         DoctorExternal {
             phantom_on_path: false,
-            unresolved_phm: crate::credential::collect_unresolved_phm_refs(store, false)?,
+            unresolved_phm: crate::credential::collect_unresolved_phm_refs(store)?,
             cwd: Some(cwd.to_path_buf()),
         },
     )?;
@@ -1995,7 +1995,7 @@ require_pin = true
                 "agent",
             )
             .unwrap();
-        let rec = store.grant_approval(&rec.id, None, "alice").unwrap();
+        let rec = store.grant_approval(&rec.id, "alice").unwrap();
         assert_eq!(rec.grants.len(), 1);
         assert_eq!(rec.status, crate::ApprovalStatus::Pending);
 

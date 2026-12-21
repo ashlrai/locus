@@ -478,17 +478,18 @@ async fn api_grant(
             Json(json!({ "error": "principal is required" })),
         ));
     }
-    let ttl_dur = match body.ttl.as_deref() {
-        Some(t) if !t.trim().is_empty() => Some(parse_ttl(t).map_err(|e| {
+    // Advisory grants never expire into an approval, so the TTL is only
+    // validated: a malformed value is still a 400.
+    if let Some(t) = body.ttl.as_deref().filter(|t| !t.trim().is_empty()) {
+        parse_ttl(t).map_err(|e| {
             (
                 StatusCode::BAD_REQUEST,
                 Json(json!({ "error": e.to_string() })),
             )
-        })?),
-        _ => None,
-    };
+        })?;
+    }
 
-    let rec = s.grant_approval(&id, ttl_dur, principal).map_err(|e| {
+    let rec = s.grant_approval(&id, principal).map_err(|e| {
         let msg = e.to_string();
         let code = if msg.contains("not found") || msg.contains("NotFound") {
             StatusCode::NOT_FOUND

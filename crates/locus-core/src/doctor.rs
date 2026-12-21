@@ -272,8 +272,7 @@ pub fn gather_doctor_external(
     // `binding_invalid` finding; do not abort the diagnostic here (the MCP
     // `locus_doctor` tool reaches doctor through this helper).
     // The scan fails only when the binding store cannot be listed.
-    let unresolved_phm =
-        crate::credential::collect_unresolved_phm_refs(store, phantom).unwrap_or_default();
+    let unresolved_phm = crate::credential::collect_unresolved_phm_refs(store).unwrap_or_default();
     Ok(DoctorExternal {
         phantom_on_path: phantom,
         unresolved_phm,
@@ -2302,8 +2301,8 @@ require_pin = true
         )
         .unwrap();
         let id = blocked.content["approval_id"].as_str().unwrap();
-        store.grant_approval(id, None, "alice").unwrap();
-        store.grant_approval(id, None, "bob").unwrap();
+        store.grant_approval(id, "alice").unwrap();
+        store.grant_approval(id, "bob").unwrap();
 
         let report = build_doctor_report(
             &store,

@@ -3482,12 +3482,7 @@ impl Store {
     /// CLI, environment, Touch ID, and dashboard callers cannot establish
     /// human-principal authority. This method therefore never transitions a
     /// record to approved, regardless of the number of distinct strings.
-    pub fn grant_approval(
-        &self,
-        id: &str,
-        _ttl: Option<Duration>,
-        principal: &str,
-    ) -> Result<ApprovalRecord> {
+    pub fn grant_approval(&self, id: &str, principal: &str) -> Result<ApprovalRecord> {
         self.require_local_control("record local approval assertion")?;
         validate_approval_id(id)?;
         let principal = principal.trim();
@@ -6489,7 +6484,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         assert!(!r3.ok);
 
         // 4) A caller-controlled principal label remains advisory.
-        let granted = store.grant_approval(&approval_id, None, "alice").unwrap();
+        let granted = store.grant_approval(&approval_id, "alice").unwrap();
         assert_eq!(granted.status, ApprovalStatus::Pending);
         assert!(granted.expires_at.is_none());
         assert!(!granted.is_valid_grant());
@@ -6527,7 +6522,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         store.deny_approval(&other_id).unwrap();
         let denied = store.load_approval(&other_id).unwrap();
         assert_eq!(denied.status, ApprovalStatus::Denied);
-        assert!(store.grant_approval(&other_id, None, "alice").is_err());
+        assert!(store.grant_approval(&other_id, "alice").is_err());
 
         // 8) confirm=true + approval_id path (new grant)
         let r8 = call_tool_gated(
@@ -6543,7 +6538,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .and_then(|v| v.as_str())
             .unwrap()
             .to_string();
-        store.grant_approval(&id8, None, "alice").unwrap();
+        store.grant_approval(&id8, "alice").unwrap();
         let r8b = call_tool_gated(
             &binding,
             "supabase.table.delete",
@@ -6563,9 +6558,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
 
         // Path traversal / unsafe approval ids must never touch the filesystem
         assert!(store.load_approval("../evil").is_err());
-        assert!(store
-            .grant_approval("appr/../../../x", None, "mason")
-            .is_err());
+        assert!(store.grant_approval("appr/../../../x", "mason").is_err());
         assert!(store.load_approval("appr_foo.json").is_err());
     }
 
@@ -6661,7 +6654,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
 
         // One grant → still pending (partial notify is opt-in; LOCUS_NOTIFY off stays silent)
         std::env::set_var("LOCUS_NOTIFY", "0");
-        let partial = store.grant_approval(&id, None, "alice").unwrap();
+        let partial = store.grant_approval(&id, "alice").unwrap();
         assert_eq!(partial.status, ApprovalStatus::Pending);
         assert_eq!(partial.grants.len(), 1);
         assert!(!partial.is_valid_grant());
@@ -6720,8 +6713,8 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .unwrap()
             .to_string();
 
-        store.grant_approval(&id, None, "alice").unwrap();
-        let full = store.grant_approval(&id, None, "bob").unwrap();
+        store.grant_approval(&id, "alice").unwrap();
+        let full = store.grant_approval(&id, "bob").unwrap();
         assert_eq!(full.status, ApprovalStatus::Pending);
         assert_eq!(full.grants.len(), 2);
         assert!(!full.is_valid_grant());
@@ -6769,11 +6762,11 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .unwrap()
             .to_string();
 
-        let first = store.grant_approval(&id, None, "alice").unwrap();
+        let first = store.grant_approval(&id, "alice").unwrap();
         assert_eq!(first.status, ApprovalStatus::Pending);
         assert_eq!(first.grants.len(), 1);
 
-        let err = store.grant_approval(&id, None, "alice").unwrap_err();
+        let err = store.grant_approval(&id, "alice").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("already recorded"), "unexpected: {msg}");
 
@@ -6814,9 +6807,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
             .unwrap()
             .to_string();
         // Grant then force expires_at into the past
-        let mut rec = store
-            .grant_approval(&id, Some(Duration::minutes(15)), "alice")
-            .unwrap();
+        let mut rec = store.grant_approval(&id, "alice").unwrap();
         rec.expires_at = Some(Utc::now() - Duration::seconds(5));
         let path = store.approvals_dir().join(format!("{id}.json"));
         fs::write(&path, serde_json::to_string_pretty(&rec).unwrap()).unwrap();
@@ -6852,7 +6843,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let first = call_tool_gated(&binding, "supabase.table.delete", &args, Some(gate)).unwrap();
         let id = first.content["approval_id"].as_str().unwrap().to_string();
         for label in ["agent", "company_ceo"] {
-            let record = store.grant_approval(&id, None, label).unwrap();
+            let record = store.grant_approval(&id, label).unwrap();
             assert_eq!(record.status, ApprovalStatus::Pending);
             assert!(record.grants.iter().all(|grant| {
                 grant.authority == ApprovalAuthority::LocalAdvisory && grant.envelope_id.is_none()

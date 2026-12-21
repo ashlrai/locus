@@ -345,7 +345,6 @@ pub fn inject_keys_for_binding_provider(
 /// a scoped credential bridge is available.
 pub fn collect_unresolved_phm_refs(
     store: &crate::store::Store,
-    _phantom_on_path: bool,
 ) -> Result<Vec<CredentialResolutionIssue>> {
     let mut unresolved = Vec::new();
     for binding in store.load_bindings()? {
@@ -816,7 +815,7 @@ mod tests {
         let store = crate::store::Store::open(dir.path()).unwrap();
         write_binding_fixture(&store, &phm_binding("phm:CRED_TEST_MISSING_CANARY"));
 
-        let issues = collect_unresolved_phm_refs(&store, false).unwrap();
+        let issues = collect_unresolved_phm_refs(&store).unwrap();
         assert_eq!(issues.len(), 1, "{issues:?}");
         assert_eq!(issues[0].provider, "github");
         assert_eq!(issues[0].source, "phantom");
@@ -832,12 +831,7 @@ mod tests {
         let store = crate::store::Store::open(dir.path()).unwrap();
         write_binding_fixture(&store, &phm_binding("env:SOME_VAR"));
         // No phm refs → empty result and no `phantom list` shell-out.
-        assert!(collect_unresolved_phm_refs(&store, false)
-            .unwrap()
-            .is_empty());
-        assert!(collect_unresolved_phm_refs(&store, true)
-            .unwrap()
-            .is_empty());
+        assert!(collect_unresolved_phm_refs(&store).unwrap().is_empty());
     }
 
     #[cfg(unix)]
@@ -1006,7 +1000,7 @@ mod tests {
         let store = crate::store::Store::open(dir.path().join("store")).unwrap();
         write_binding_fixture(&store, &phm_binding("phm:REFERENCE_NAME_CANARY"));
         with_fake_phantom(&script, || {
-            let issues = collect_unresolved_phm_refs(&store, true).unwrap();
+            let issues = collect_unresolved_phm_refs(&store).unwrap();
             assert_eq!(issues.len(), 1);
             assert_eq!(issues[0].code, "unsupported-integration");
             assert!(!marker.exists());
