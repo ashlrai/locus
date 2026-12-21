@@ -48,7 +48,12 @@ pub(super) fn run(oneline: bool, json: bool) -> Result<()> {
             let session = &pin.session;
             let seal_ok = pin.seal_ok;
             let frozen = session.frozen;
-            let check = status_pin_check(session, seal_ok, pin.whoami);
+            let mut check = status_pin_check(session, seal_ok, pin.whoami);
+            if frozen && check.recovery.is_none() {
+                // A frozen pin verifies fine, so the check above names no
+                // fix; re-pinning the same aliases is the documented one.
+                check.recovery = Some(frozen_recovery(session));
+            }
             let ok = seal_ok && check.usable && !frozen && !session.is_expired();
             if json {
                 json_out::print_line(
@@ -131,4 +136,21 @@ pub(super) fn run(oneline: bool, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The re-pin that replaces a frozen session: `locus enter <alias>`, or
+/// `locus pin --ns a,b` for a namespaced pin. Aliases that are not plain
+/// names become `<alias>` so the hint never interpolates shell syntax.
+fn frozen_recovery(session: &locus_core::Session) -> String {
+    use locus_core::recovery::alias_or_placeholder;
+    if session.is_namespaced() {
+        let all = session.all_aliases();
+        let aliases: Vec<&str> = all.iter().map(|a| alias_or_placeholder(a)).collect();
+        format!("locus pin --ns {}", aliases.join(","))
+    } else {
+        format!(
+            "locus enter {}",
+            alias_or_placeholder(&session.binding_alias)
+        )
+    }
 }

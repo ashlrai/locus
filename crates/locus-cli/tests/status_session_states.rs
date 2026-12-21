@@ -91,7 +91,103 @@ fn frozen_pin_reports_frozen_everywhere_and_exits_unsafe() {
     assert!(text.contains("FROZEN"), "{text}");
     assert!(text.contains("session_frozen:"), "{text}");
     assert!(text.contains("re-pin"), "{text}");
+    assert!(text.contains("recover  locus enter personal"), "{text}");
     assert_eq!(human.status.code(), Some(2));
+
+    // The JSON names the same fix, and running it verbatim clears the freeze
+    // by pinning the binding as it is now (the drifted tenant).
+    assert_eq!(v["recovery"], "locus enter personal", "{v}");
+    assert_recovery_heals(home.path(), cwd.path(), &cap, &v, "personal:drifted");
+}
+
+/// Run the `recovery` command from `status --json` word for word, then expect
+/// a healthy pin with the given `--oneline` token.
+fn assert_recovery_heals(home: &Path, cwd: &Path, cap: &str, v: &serde_json::Value, token: &str) {
+    let recovery = v["recovery"].as_str().expect("recovery command");
+    let words: Vec<&str> = recovery.split_whitespace().collect();
+    assert_eq!(words[0], "locus", "{recovery}");
+    let fixed = locus(home, cwd, cap, &words[1..]);
+    assert!(fixed.status.success(), "{recovery}: {fixed:?}");
+    let oneline = locus(home, cwd, cap, &["status", "--oneline"]);
+    assert_eq!(stdout(&oneline).trim(), token);
+    assert!(oneline.status.success());
+}
+
+#[test]
+fn frozen_namespaced_pin_recovers_by_re_pinning_every_namespace() {
+    let (home, cwd, cap) = quickstart();
+    let pin = locus(
+        home.path(),
+        cwd.path(),
+        &cap,
+        &["pin", "--ns", "personal,acme"],
+    );
+    assert!(pin.status.success(), "pin --ns: {pin:?}");
+
+    // Drift in a secondary namespace freezes the whole pin.
+    let acme = home.path().join("bindings/acme.toml");
+    let raw = std::fs::read_to_string(&acme).unwrap();
+    assert!(raw.contains("env:LOCUS_GH_TOKEN_ACME"), "{raw}");
+    std::fs::write(
+        &acme,
+        raw.replace("env:LOCUS_GH_TOKEN_ACME", "env:DRIFTED_ACME"),
+    )
+    .unwrap();
+
+    let (v, out) = status_json(home.path(), cwd.path(), &cap);
+    assert_eq!(v["frozen"], true, "{v}");
+    assert_eq!(out.status.code(), Some(2));
+    // `locus enter personal` would silently drop the acme namespace.
+    assert_eq!(v["recovery"], "locus pin --ns personal,acme", "{v}");
+    assert_recovery_heals(home.path(), cwd.path(), &cap, &v, "personal:personal");
+    let (v, _) = status_json(home.path(), cwd.path(), &cap);
+    assert_eq!(v["namespaces"], serde_json::json!(["personal", "acme"]));
+}
+
+#[test]
+fn unpinned_status_is_a_success_in_every_format_and_names_require_pin() {
+    let (home, cwd, cap) = quickstart();
+    let leave = locus(home.path(), cwd.path(), &cap, &["leave"]);
+    assert!(leave.status.success(), "leave: {leave:?}");
+
+    for (require_pin, token, human) in [
+        (false, "unpinned", "no pin — run `locus enter <alias>`"),
+        (
+            true,
+            "require_pin",
+            "no pin — workspace requires one: `locus enter <alias>`",
+        ),
+    ] {
+        let policy = cwd.path().join(".locus.toml");
+        if require_pin {
+            std::fs::write(&policy, "version = 1\nrequire_pin = true\n").unwrap();
+        }
+        // The hook reads these tokens on every prompt: exactly one line, exit 0.
+        let oneline = locus(home.path(), cwd.path(), &cap, &["status", "--oneline"]);
+        assert_eq!(stdout(&oneline), format!("{token}\n"));
+        assert!(oneline.status.success());
+
+        let (v, out) = status_json(home.path(), cwd.path(), &cap);
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "schema": "locus.status.v1",
+                "pinned": false,
+                "require_pin": require_pin,
+            })
+        );
+        assert!(out.status.success());
+
+        let plain = locus(home.path(), cwd.path(), &cap, &["status"]);
+        assert_eq!(stdout(&plain).trim(), human);
+        assert!(plain.status.success());
+
+        // A subdirectory inherits the workspace policy.
+        let sub = cwd.path().join("nested/deeper");
+        std::fs::create_dir_all(&sub).unwrap();
+        let nested = locus(home.path(), &sub, &cap, &["status", "--oneline"]);
+        assert_eq!(stdout(&nested).trim(), token);
+    }
 }
 
 #[test]
