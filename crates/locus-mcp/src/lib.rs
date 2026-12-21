@@ -726,7 +726,7 @@ fn dispatch_rpc(msg: &Value, scope: &RequestScope) -> Option<Value> {
     let params = msg.get("params").cloned().unwrap_or(json!({}));
 
     if id.is_none() {
-        handle_notification(method, &params);
+        handle_notification(method);
         return None;
     }
 
@@ -973,7 +973,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     "Content-Length {content_length} exceeds max {HTTP_MAX_BODY_BYTES} bytes"
                 ),
             });
-            return write_http_json(&mut stream, 413, &body, None);
+            return write_http_json(&mut stream, 413, &body);
         }
         Err(HttpReadError::HeadersTooLarge) => {
             let body = json!({
@@ -982,7 +982,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     "headers exceed {HTTP_MAX_HEADER_COUNT} fields / {HTTP_MAX_HEADER_BYTES} bytes"
                 ),
             });
-            return write_http_json(&mut stream, 431, &body, None);
+            return write_http_json(&mut stream, 431, &body);
         }
         Err(HttpReadError::Fatal(e)) => return Err(e),
     };
@@ -1010,7 +1010,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                 "session": "Mcp-Session-Id header (minted on initialize)"
             },
         });
-        return write_http_json(&mut stream, 200, &body, None);
+        return write_http_json(&mut stream, 200, &body);
     }
 
     // CORS preflight is credential-less by spec (browsers strip Authorization
@@ -1042,7 +1042,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
             "error": "unauthorized",
             "hint": "set Authorization: Bearer <LOCUS_MCP_HTTP_TOKEN> or X-Locus-Token header",
         });
-        return write_http_json(&mut stream, 401, &body, Some("unauthorized"));
+        return write_http_json(&mut stream, 401, &body);
     }
 
     // Multi-tenant: EVERY /mcp surface additionally requires a verified
@@ -1054,7 +1054,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
             Ok(s) => s,
             Err(_) => {
                 let body = json!({ "error": "store_unavailable" });
-                return write_http_json(&mut stream, 500, &body, None);
+                return write_http_json(&mut stream, 500, &body);
             }
         };
         // Lazy TTL reconcile: every authenticated MT request purges expired
@@ -1075,7 +1075,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     }
                     GrantAuthError::Invalid => {}
                 }
-                return write_http_json(&mut stream, err.status(), &err.body(), None);
+                return write_http_json(&mut stream, err.status(), &err.body());
             }
         }
     } else {
@@ -1095,7 +1095,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     "error": "not_acceptable",
                     "hint": "GET /mcp/sse requires Accept: text/event-stream",
                 });
-                return write_http_json(&mut stream, 406, &body, None);
+                return write_http_json(&mut stream, 406, &body);
             }
         }
     } else if let Some(accept) = header_value(&headers, "accept") {
@@ -1104,7 +1104,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                 "error": "not_acceptable",
                 "hint": "Accept must allow application/json and/or text/event-stream (MCP streamable HTTP)",
             });
-            return write_http_json(&mut stream, 406, &body, None);
+            return write_http_json(&mut stream, 406, &body);
         }
     }
 
@@ -1120,11 +1120,11 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
             match header_value(&headers, "mcp-session-id").map(str::trim) {
                 Some("") => {
                     let (status, body) = session_error_body(&HttpSessionError::Invalid);
-                    return write_http_json(&mut stream, status, &body, None);
+                    return write_http_json(&mut stream, status, &body);
                 }
                 Some(id) => {
                     if let Some((status, body)) = verify_session_tenant(id, t) {
-                        return write_http_json(&mut stream, status, &body, None);
+                        return write_http_json(&mut stream, status, &body);
                     }
                     Some(id.to_string())
                 }
@@ -1136,7 +1136,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                 Ok(id) => id,
                 Err(err) => {
                     let (status, body) = session_error_body(&err);
-                    return write_http_json(&mut stream, status, &body, None);
+                    return write_http_json(&mut stream, status, &body);
                 }
             }
         };
@@ -1169,13 +1169,13 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     "error": "invalid_session",
                     "hint": "DELETE /mcp requires a non-empty Mcp-Session-Id header",
                 });
-                return write_http_json(&mut stream, 400, &body, None);
+                return write_http_json(&mut stream, 400, &body);
             }
             Some(id) => {
                 // MT: only the owning tenant may terminate its session.
                 if let Some(t) = tenant_ctx.as_ref() {
                     if let Some((status, body)) = verify_session_tenant(id, t) {
-                        return write_http_json(&mut stream, status, &body, None);
+                        return write_http_json(&mut stream, status, &body);
                     }
                 }
                 let removed = {
@@ -1190,7 +1190,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     return write_http_response(&mut stream, 204, "text/plain", b"", None);
                 }
                 let (status, body) = session_error_body(&HttpSessionError::Unknown);
-                return write_http_json(&mut stream, status, &body, None);
+                return write_http_json(&mut stream, status, &body);
             }
         }
     }
@@ -1204,7 +1204,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     "error": "unsupported_media_type",
                     "hint": "Content-Type must be application/json (or application/*+json)",
                 });
-                return write_http_json(&mut stream, 415, &body, None);
+                return write_http_json(&mut stream, 415, &body);
             }
         }
 
@@ -1214,7 +1214,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
         let msg: Value = match serde_json::from_slice(&body) {
             Ok(v) => v,
             Err(e) => {
-                return write_http_json(&mut stream, 400, &parse_error_response(&e), None);
+                return write_http_json(&mut stream, 400, &parse_error_response(&e));
             }
         };
         let rpc_method = msg.get("method").and_then(|m| m.as_str());
@@ -1226,7 +1226,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
             match header_value(&headers, "mcp-session-id").map(str::trim) {
                 Some("") => {
                     let (status, body) = session_error_body(&HttpSessionError::Invalid);
-                    return write_http_json(&mut stream, status, &body, None);
+                    return write_http_json(&mut stream, status, &body);
                 }
                 Some(id) => {
                     // Ownership BEFORE any TTL mutation: verify_session_tenant
@@ -1234,14 +1234,14 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     // probe (403) can never keep the victim session alive.
                     // Unknown ids still 404 exactly as before.
                     if let Some((status, body)) = verify_session_tenant(id, t) {
-                        return write_http_json(&mut stream, status, &body, None);
+                        return write_http_json(&mut stream, status, &body);
                     }
                     Some(id.to_string())
                 }
                 None if rpc_method == Some("initialize") => match mint_tenant_http_session(t) {
                     Ok(id) => Some(id),
                     Err((status, body)) => {
-                        return write_http_json(&mut stream, status, &body, None);
+                        return write_http_json(&mut stream, status, &body);
                     }
                 },
                 None => {
@@ -1251,7 +1251,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                         "error": "session_required",
                         "hint": "multi-tenant mode requires an Mcp-Session-Id (POST initialize with your tenant token first)",
                     });
-                    return write_http_json(&mut stream, 400, &body, None);
+                    return write_http_json(&mut stream, 400, &body);
                 }
             }
         } else {
@@ -1261,7 +1261,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                 Ok(id) => id,
                 Err(err) => {
                     let (status, body) = session_error_body(&err);
-                    return write_http_json(&mut stream, status, &body, None);
+                    return write_http_json(&mut stream, status, &body);
                 }
             }
         };
@@ -1284,7 +1284,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
                     "error": "session_required",
                     "hint": "LOCUS_MCP_HTTP_REQUIRE_SESSION=1: provider tools/call requires an Mcp-Session-Id (POST initialize first)",
                 });
-                return write_http_json(&mut stream, 400, &body, None);
+                return write_http_json(&mut stream, 400, &body);
             }
         }
 
@@ -1342,7 +1342,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_token: &str) -> Result
             "error": "not_found",
             "hint": "GET /health · GET /mcp (capabilities) · GET /mcp/sse (session ticks) · POST /mcp (JSON-RPC 2.0) · DELETE /mcp (session)",
         });
-        write_http_json(&mut stream, 404, &body, None)
+        write_http_json(&mut stream, 404, &body)
     }
 }
 
@@ -2236,12 +2236,7 @@ fn read_http_request<R: BufRead>(
     Ok((method, path, headers, body))
 }
 
-fn write_http_json(
-    stream: &mut TcpStream,
-    status: u16,
-    body: &Value,
-    _reason: Option<&str>,
-) -> Result<()> {
+fn write_http_json(stream: &mut TcpStream, status: u16, body: &Value) -> Result<()> {
     write_http_json_with_session(stream, status, body, None)
 }
 
@@ -2519,7 +2514,7 @@ fn write_message<W: Write>(out: &mut W, msg: &Value, framing: Framing) -> Result
 }
 
 /// Notifications never receive a JSON-RPC response.
-fn handle_notification(method: &str, _params: &Value) {
+fn handle_notification(method: &str) {
     match method {
         "notifications/initialized" | "initialized" => {
             // Client finished initialize handshake — ready for tools/list etc.

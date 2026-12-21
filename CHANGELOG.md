@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged). `docs/mcp.md` and `docs/workers.md` no longer name
   `Store::verify_capability_ticket`, which does not exist; they point at
   `locus_core::ticket::verify_ticket`.
+- Ignored parameters on `Store::grant_approval` (`ttl`) and
+  `collect_unresolved_phm_refs` (`phantom_on_path`), plus unread arguments on
+  internal CLI and MCP helpers. Behaviour is unchanged: `locus approve grant
+  --ttl` and the `serve` grant body still reject a malformed TTL.
 
 ## [0.8.0] - 2026-12-21
 

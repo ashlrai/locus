@@ -1837,15 +1837,15 @@ fn verify_request_mac(key: &[u8; 32], envelope: &AuthenticatedRequest) -> Result
         &envelope.credential,
         &envelope.request,
     )?;
-    verify_mac(key, expected.as_bytes(), envelope.mac.as_bytes())
+    verify_mac(expected.as_bytes(), envelope.mac.as_bytes())
 }
 
 fn verify_response_mac(key: &[u8; 32], envelope: &AuthenticatedResponse) -> Result<()> {
     let expected = response_mac(key, &envelope.nonce, &envelope.response)?;
-    verify_mac(key, expected.as_bytes(), envelope.mac.as_bytes())
+    verify_mac(expected.as_bytes(), envelope.mac.as_bytes())
 }
 
-fn verify_mac(_key: &[u8; 32], expected: &[u8], actual: &[u8]) -> Result<()> {
+fn verify_mac(expected: &[u8], actual: &[u8]) -> Result<()> {
     if !crate::seal::constant_time_eq(expected, actual) {
         return Err(LocusError::AuthorityAnchorUnavailable(
             "authority protocol authentication failed".into(),
