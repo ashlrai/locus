@@ -4,25 +4,27 @@ use std::path::Path;
 use std::process::Command;
 
 const GUIDE: &str = include_str!("../../../docs/registry-manifest-current-state.md");
-const SIGNING_STATUS: &str = include_str!("../../../docs/registry-signing-status.md");
 
+// This guide absorbed the former registry-signing-status.md and
+// registry-trust-ci-status.md pages; their assertions now run against it.
 #[test]
-fn signing_status_cites_sources_and_distinguishes_release_from_capability() {
+fn guide_cites_sources_and_distinguishes_release_from_capability() {
     let trust = include_str!("../../../docs/registry-trust.md");
     let changelog = include_str!("../../../CHANGELOG.md");
-    assert!(SIGNING_STATUS.contains("](./registry-trust.md#current-release-status)"));
+    assert!(GUIDE.contains("](./registry-trust.md#current-release-status)"));
     assert!(trust.contains("## Current release status"));
-    assert!(SIGNING_STATUS.contains("](../CHANGELOG.md#050--2026-08-16)"));
+    assert!(GUIDE.contains("](../CHANGELOG.md#050--2026-08-16)"));
     assert!(changelog.contains("## [0.5.0] — 2026-08-16"));
-    assert!(trust.contains("](./registry-signing-status.md)"));
+    assert!(trust.contains("](./registry-manifest-current-state.md)"));
     for phrase in [
         "**without `--sign`**",
+        "does not run `verify-manifest`",
         "**unsigned**",
         "`--allow-unsigned`",
         "optional operator-managed process",
         "**future work**",
     ] {
-        assert!(SIGNING_STATUS.contains(phrase), "missing {phrase:?}");
+        assert!(GUIDE.contains(phrase), "missing {phrase:?}");
     }
 }
 
@@ -69,21 +71,16 @@ fn documented_unsigned_check_rejects_unsigned_by_default_and_detects_drift() {
             .status
             .success()
     );
-    let examples: Vec<Vec<&str>> = [GUIDE, SIGNING_STATUS]
-        .iter()
-        .map(|guide| {
-            let example = guide
-                .split("```bash\n")
-                .nth(1)
-                .unwrap()
-                .split("\n```")
-                .next()
-                .unwrap();
-            let args: Vec<_> = example.split_whitespace().collect();
-            assert_eq!(args.first(), Some(&"locus"));
-            args
-        })
-        .collect();
+    let example = GUIDE
+        .split("```bash\n")
+        .nth(1)
+        .unwrap()
+        .split("\n```")
+        .next()
+        .unwrap();
+    let args: Vec<_> = example.split_whitespace().collect();
+    assert_eq!(args.first(), Some(&"locus"));
+    let examples = [args];
     for args in &examples {
         let output = run(&args[1..]);
         assert!(output.status.success());
