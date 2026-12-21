@@ -117,7 +117,6 @@ fn adapter_install() {
     preview(temp.path(), &["adapter", "install", "issue171"], true);
 }
 
-#[cfg(unix)]
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
 
