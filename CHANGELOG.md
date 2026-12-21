@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `locus doctor --fix` no longer empties `allowed_bindings` (which allows
+  every binding) when the only stale name is listed twice, and it edits
+  `.locus.toml` in place, keeping comments, key order and unknown keys,
+  through the same no-follow read as `locus workspace --default`.
+- `locus status --json` names the re-pin for a frozen pin in `recovery`
+  (`locus enter <alias>`, or `locus pin --ns a,b` for a namespaced pin), and
+  plain `locus status` prints it as a `recover` line.
+
 ### Removed
 
 - `McpStdioConfig::extra_env` and `UpstreamSpec::sandbox_no_network()`. The

@@ -228,12 +228,18 @@ pub fn plan_fixes(
             });
         } else {
             let known = known_names(&scanned);
-            let stale: Vec<&String> = cfg
+            // Distinct names: `["gone", "gone"]` is one stale entry, and it
+            // is still the last one (removing it empties the list).
+            let mut stale: Vec<&String> = Vec::new();
+            for entry in &cfg.allowed_bindings {
+                if !known.contains(entry.as_str()) && !stale.contains(&entry) {
+                    stale.push(entry);
+                }
+            }
+            let keeps_one = cfg
                 .allowed_bindings
                 .iter()
-                .filter(|e| !known.contains(e.as_str()))
-                .collect();
-            let keeps_one = stale.len() < cfg.allowed_bindings.len();
+                .any(|e| known.contains(e.as_str()));
             for (i, entry) in stale.iter().enumerate() {
                 if !keeps_one && i == stale.len() - 1 {
                     plan.report_only.push(ReportOnly {
@@ -380,30 +386,32 @@ fn apply_workspace_file(
     ts: &str,
 ) -> Vec<AppliedFix> {
     let all_failed = |msg: &str| fixes.iter().map(|f| failed(f, msg)).collect::<Vec<_>>();
-    match fs::symlink_metadata(file) {
-        Ok(m) if m.file_type().is_symlink() => {
+    // One O_NOFOLLOW read (shared with `locus workspace --default`), so a
+    // symlink swapped in after the plan is never read or written through.
+    let raw = match crate::autopin_write::read_locus_toml_nofollow(file) {
+        Ok(Some((raw, _))) => raw,
+        Ok(None) => return all_failed("workspace file is gone"),
+        Err(_) if fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_symlink()) => {
             return all_failed("workspace file is a symlink; edit it by hand")
         }
-        Ok(_) => {}
-        Err(_) => return all_failed("workspace file is gone"),
-    }
-    let Ok(raw) = fs::read_to_string(file) else {
-        return all_failed("workspace file is unreadable");
+        Err(_) => return all_failed("workspace file is unreadable"),
     };
-    // A generic table keeps keys this version does not know about.
-    let Ok(mut table) = raw.parse::<toml::Table>() else {
+    // Edit in place: a hand-written (usually committed) `.locus.toml` keeps
+    // its comments, key order and keys this version does not know about.
+    let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() else {
         return all_failed("workspace file does not parse");
     };
-    let mut allowed: Vec<String> = match table.get("allowed_bindings") {
+    let mut allowed: Vec<String> = match doc.get("allowed_bindings") {
         None => Vec::new(),
-        Some(toml::Value::Array(a)) => {
-            let v: Option<Vec<String>> = a.iter().map(|x| x.as_str().map(str::to_string)).collect();
-            match v {
+        Some(item) => {
+            let names: Option<Vec<String>> = item
+                .as_array()
+                .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect());
+            match names {
                 Some(v) => v,
                 None => return all_failed("allowed_bindings is not a list of names"),
             }
         }
-        Some(_) => return all_failed("allowed_bindings is not a list of names"),
     };
     let mut results = Vec::new();
     let mut changed = false;
@@ -414,10 +422,18 @@ fn apply_workspace_file(
                     results.push(failed(fix, "the binding exists now; entry kept"));
                 } else if !allowed.contains(entry) {
                     results.push(failed(fix, "entry is no longer in the file"));
-                } else if allowed.len() == 1 {
+                } else if !allowed.iter().any(|e| e != entry) {
+                    // Every copy goes at once, so count other names, not
+                    // slots: `["gone", "gone"]` must not become `[]`.
                     results.push(failed(fix, LAST_ENTRY_MESSAGE));
                 } else {
                     allowed.retain(|e| e != entry);
+                    if let Some(arr) = doc
+                        .get_mut("allowed_bindings")
+                        .and_then(toml_edit::Item::as_array_mut)
+                    {
+                        remove_name(arr, entry);
+                    }
                     changed = true;
                     results.push(AppliedFix {
                         fix: (*fix).clone(),
@@ -428,13 +444,13 @@ fn apply_workspace_file(
                 }
             }
             PlannedFix::StaleDefaultBinding { entry, .. } => {
-                let current = table.get("default_binding").and_then(|v| v.as_str());
+                let current = doc.get("default_binding").and_then(|v| v.as_str());
                 if known.contains(entry) {
                     results.push(failed(fix, "the binding exists now; default kept"));
                 } else if current != Some(entry.as_str()) {
                     results.push(failed(fix, "default_binding changed since the plan"));
                 } else {
-                    table.remove("default_binding");
+                    doc.remove("default_binding");
                     changed = true;
                     results.push(AppliedFix {
                         fix: (*fix).clone(),
@@ -450,12 +466,6 @@ fn apply_workspace_file(
     if !changed {
         return results;
     }
-    if table.contains_key("allowed_bindings") {
-        table.insert(
-            "allowed_bindings".into(),
-            toml::Value::Array(allowed.into_iter().map(toml::Value::String).collect()),
-        );
-    }
     let backup = unique_path(PathBuf::from(format!("{}.bak-{ts}", file.display())));
     let fail_all = |results: Vec<AppliedFix>, msg: &str| {
         results
@@ -466,12 +476,7 @@ fn apply_workspace_file(
     if backup_copy(file, &backup).is_err() {
         return fail_all(results, "backup could not be written; file not changed");
     }
-    let Ok(text) = toml::to_string_pretty(&table) else {
-        return fail_all(
-            results,
-            "could not serialize the workspace file; not changed",
-        );
-    };
+    let text = doc.to_string();
     let written = crate::workspace::stage_file_replace(file, text.as_bytes())
         .and_then(|staged| staged.commit());
     if written.is_err() {
@@ -486,6 +491,17 @@ fn apply_workspace_file(
             r
         })
         .collect()
+}
+
+/// Drop every `entry` from a TOML array, keeping the remaining items' layout.
+/// The first item's leading whitespace moves to the new first item, so
+/// `["gone", "acme"]` becomes `["acme"]`, not `[ "acme"]`.
+fn remove_name(arr: &mut toml_edit::Array, entry: &str) {
+    let first_prefix = arr.get(0).and_then(|v| v.decor().prefix().cloned());
+    arr.retain(|v| v.as_str() != Some(entry));
+    if let (Some(prefix), Some(first)) = (first_prefix, arr.get_mut(0)) {
+        first.decor_mut().set_prefix(prefix);
+    }
 }
 
 fn apply_legacy(store: &Store, fix: &PlannedFix, alias: &str, ts: &str) -> AppliedFix {

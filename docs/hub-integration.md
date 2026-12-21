@@ -308,7 +308,8 @@ unfrozen, unexpired pin. `authority_verified` is `false` when the authority
 anchor could not be checked (no `LOCUS_CONTROL_CAPABILITY` in that shell);
 `ok` can still be true then, and `error` / `recovery` name the gap. When the
 pin is unusable, `error` says why and `recovery` (if set) is the command a
-human should run.
+human should run (for a frozen pin, the re-pin: `locus enter <alias>`, or
+`locus pin --ns a,b` for a namespaced pin).
 
 `expires_at` is RFC 3339 UTC and `expires_in_secs` is clamped at 0 (the same
 field `locus enter --json` returns). Plain `locus status` prints the remaining

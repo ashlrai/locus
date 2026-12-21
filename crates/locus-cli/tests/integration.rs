@@ -156,6 +156,8 @@ mod status_require_pin;
 mod status_session_states;
 #[path = "stdout_closed.rs"]
 mod stdout_closed;
+#[path = "swarm_serve_cli.rs"]
+mod swarm_serve_cli;
 #[path = "switch_events_forensics.rs"]
 mod switch_events_forensics;
 #[path = "upstream_completion_renew.rs"]
