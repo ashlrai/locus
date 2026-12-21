@@ -109,8 +109,8 @@ pub use credential::{
     resolve, safe_provider_label, CredentialRef, CredentialResolutionIssue,
 };
 pub use doctor::{
-    build_doctor_report, control_capability_findings, filter_audit_events, gather_doctor_external,
-    DoctorExternal, DoctorReport, DoctorVerdict, IssueSeverity,
+    build_doctor_report, control_capability_findings, gather_doctor_external, DoctorExternal,
+    DoctorReport, DoctorVerdict, IssueSeverity,
 };
 pub use error::{LocusError, Result};
 pub use events::{
@@ -134,8 +134,7 @@ pub use onboard::{detect_ambient_candidates, OnboardPlan, PlannedBinding};
 pub use recipes::{all_recipes, recipe_toml_snippet, suggest_for_provider};
 pub use seal::{constant_time_eq, SealKey};
 pub use session::{
-    parse_ttl, split_namespaced_tool, PinSource, Session, SessionAuthority, SessionBackingType,
-    SessionMode,
+    parse_ttl, split_namespaced_tool, PinSource, Session, SessionAuthority, SessionMode,
 };
 pub use store::{
     approvals_dir, audit_events_path, bindings_dir, cwd, env_selected_session_id,

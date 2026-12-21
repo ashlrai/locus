@@ -499,8 +499,9 @@ pub fn sign_entry_material_ed25519(material: &str, signing_key: &SigningKey) -> 
     format!("{SIG_SCHEME_ED25519}:{}", B64.encode(signature.to_bytes()))
 }
 
-/// Sign a full entry with an ed25519 signing key.
-pub fn sign_entry_ed25519(entry: &AdapterManifestEntry, signing_key: &SigningKey) -> String {
+/// Sign a full entry with an ed25519 signing key (test fixtures only).
+#[cfg(test)]
+pub(crate) fn sign_entry_ed25519(entry: &AdapterManifestEntry, signing_key: &SigningKey) -> String {
     sign_entry_material_ed25519(&canonical_entry_material(entry), signing_key)
 }
 

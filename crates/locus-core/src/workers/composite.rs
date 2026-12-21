@@ -1114,7 +1114,7 @@ for line in sys.stdin:
         assert_eq!(cfg.command, "npx");
         assert_eq!(cfg.args, vec!["-y", "@pkg"]);
         // sandbox may be true if LOCUS_WORKER_SANDBOX is set in the process env
-        assert_eq!(cfg.sandbox, crate::workers::sandbox_from_env());
+        assert_eq!(cfg.sandbox, crate::workers::sandbox::sandbox_from_env());
     }
 
     #[test]

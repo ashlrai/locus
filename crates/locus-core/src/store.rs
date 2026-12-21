@@ -3331,7 +3331,7 @@ impl Store {
 
     /// The last `last` audit events matching the `locus events` filters (`op`
     /// exact-or-substring, `binding` exact), oldest first — same result as
-    /// [`crate::filter_audit_events`] over [`Store::read_audit_events`], but
+    /// [`crate::doctor::filter_audit_events`] over [`Store::read_audit_events`], but
     /// streamed: only `ts`/`op`/`binding` are read per line, and only the
     /// `last` surviving lines are parsed in full, so a 200k-line log costs one
     /// light pass instead of a JSON tree per event.
@@ -5880,7 +5880,7 @@ credential_ref = "ghp_UNSAFE/CANARY"
         ] {
             assert_eq!(
                 store.tail_audit_events(last, op, binding).unwrap(),
-                crate::filter_audit_events(&all, last, op, binding),
+                crate::doctor::filter_audit_events(&all, last, op, binding),
                 "last={last} op={op:?} binding={binding:?}"
             );
         }
