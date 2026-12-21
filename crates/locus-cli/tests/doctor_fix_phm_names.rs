@@ -207,6 +207,12 @@ fn every_bad_answer_fails_closed_with_its_reason() {
         ("printf '{}'", true, "bad_output"),
         (r#"printf '[{"name":"lower_case"}]'"#, true, "bad_output"),
         ("sleep 6", true, "timeout"),
+        // A valid-looking list larger than the 1 MiB stdout cap is refused.
+        (
+            "printf '['; head -c 1200000 /dev/zero | tr '\\0' ' '; printf ']'",
+            true,
+            "bad_output",
+        ),
     ];
     for (body, project, reason) in cases {
         let e = setup(body, *project);
