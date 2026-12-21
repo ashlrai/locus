@@ -1459,6 +1459,10 @@ fn usage_errors_end_with_a_hint_naming_the_command_to_type() {
         (&["workspace", "init"], "locus workspace --default <alias>"),
         (&["binding", "show"], "locus binding show <alias>"),
         (&["bogus"], "locus --help"),
+        (&["graph", "show"], "locus graph list | export --out <file>"),
+        (&["agent", "list"], "locus agent doctor"),
+        (&["verify", "claim"], "locus verify claim --text"),
+        (&["ci", "mint"], "locus ci mint --binding <alias>"),
         (&["renew", "--ttl", "2h"], "locus enter <alias> --ttl 2h"),
         (
             &["adapter", "trust", "add", "zz"],
