@@ -185,8 +185,7 @@ When `locus-mcp` is pinned:
 
 Worker children start from a positive runtime environment allowlist. Locus then
 adds frozen binding metadata and only the provider credential keys resolved for
-that provider. `McpStdioConfig::extra_env` remains for source compatibility but
-is intentionally ignored. The only parent-side additions are the operator's
+that provider. The only parent-side additions are the operator's
 opt-in `config.toml` settings: the `[gateway]` base URL (from config, never the
 parent env; an invalid block refuses credential resolution) and the exact names
 listed in `[exec] inherit_env`, applied last. Nothing else from the caller or
@@ -211,7 +210,6 @@ let backend = McpStdioBackend::new(McpStdioConfig {
     args: vec!["-y".into(), "@modelcontextprotocol/server-everything".into()],
     spawn: true,
     resolve_secrets: true,
-    extra_env: Default::default(),
     sandbox: false, // or true / LOCUS_WORKER_SANDBOX=1
     sandbox_no_network: false, // or true / LOCUS_WORKER_SANDBOX_NO_NETWORK=1
     sandbox_incompatibility: None, // recipe readiness detail, set by mcp_config_from_upstream
@@ -248,7 +246,7 @@ Before provider fan-out, the multiplexor mints an HMAC capability ticket
 
 ```rust
 let t = store.mint_capability_ticket(&session.session_id, &binding.id, "github.scope")?;
-store.verify_capability_ticket(&t)?;
+locus_core::ticket::verify_ticket(&store.seal_key()?, &t)?;
 ```
 
 ## Tests

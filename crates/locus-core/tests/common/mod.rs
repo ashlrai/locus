@@ -13,7 +13,7 @@ pub static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// Restores each mutated variable (including prior values) on drop, in
 /// reverse order of mutation.
 pub struct EnvGuard {
-    _lock: Option<MutexGuard<'static, ()>>,
+    _lock: MutexGuard<'static, ()>,
     saved: Vec<(String, Option<OsString>)>,
 }
 
@@ -21,16 +21,7 @@ impl EnvGuard {
     /// Take `ENV_LOCK`, then mutate away.
     pub fn acquire() -> Self {
         Self {
-            _lock: Some(ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())),
-            saved: Vec::new(),
-        }
-    }
-
-    /// Guarded mutation without the lock — for code that already runs under
-    /// `ENV_LOCK` (or a single-threaded test) and still wants restoration.
-    pub fn unlocked() -> Self {
-        Self {
-            _lock: None,
+            _lock: ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
             saved: Vec::new(),
         }
     }

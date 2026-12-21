@@ -41,14 +41,6 @@ pub fn open_store(path: &Path) -> locus_core::Store {
     locus_core::Store::open(path).unwrap()
 }
 
-/// Fresh temp `LOCUS_HOME` plus an open store inside it. Keep the `TempDir`
-/// alive for the test's scope — dropping it removes the home.
-pub fn store_home() -> (tempfile::TempDir, locus_core::Store) {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open_store(dir.path());
-    (dir, store)
-}
-
 /// Contents of the persisted control capability under `home` (the 0600 file
 /// `locus init`/`quickstart` writes). Panics when it cannot be read.
 pub fn read_cap(home: impl AsRef<Path>) -> String {

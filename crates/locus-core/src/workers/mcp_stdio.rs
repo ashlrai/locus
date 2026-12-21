@@ -81,9 +81,6 @@ pub struct McpStdioConfig {
     pub spawn: bool,
     /// Resolve credentials into provider-standard child env keys when spawning.
     pub resolve_secrets: bool,
-    /// Deprecated compatibility field. Arbitrary env is never forwarded; use
-    /// binding scope metadata or provider credential resolution instead.
-    pub extra_env: BTreeMap<String, String>,
     /// Require sandbox wrapping. Backend tag is recorded in
     /// `LOCUS_WORKER_SANDBOX_BACKEND` (`sandbox-exec` / `bwrap` / `path`).
     /// The `path` backend is best-effort only (not kernel isolation).

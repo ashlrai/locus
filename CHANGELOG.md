@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- `McpStdioConfig::extra_env` and `UpstreamSpec::sandbox_no_network()`. The
+  field was documented as ignored and nothing read it; the builder had no
+  caller outside one test (the `sandbox_no_network` field and TOML key are
+  unchanged). `docs/mcp.md` and `docs/workers.md` no longer name
+  `Store::verify_capability_ticket`, which does not exist; they point at
+  `locus_core::ticket::verify_ticket`.
+
 ## [0.8.0] - 2026-12-21
 
 Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.

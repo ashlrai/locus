@@ -58,7 +58,6 @@ fn mcp_config_from_upstream_with_env(
         args: expanded.args,
         spawn: true,
         resolve_secrets: expanded.resolve_secrets,
-        extra_env: BTreeMap::new(),
         sandbox: sandbox_enabled_with_env(expanded.sandbox.unwrap_or(false), env_sandbox),
         sandbox_no_network: sandbox_no_network_enabled_with_env(
             expanded.sandbox_no_network,
@@ -1145,9 +1144,9 @@ for line in sys.stdin:
         let cfg = mcp_config_from_upstream_with_env(&base, false, false).unwrap();
         assert!(!cfg.sandbox_no_network);
 
-        let cfg_spec =
-            mcp_config_from_upstream_with_env(&base.clone().sandbox_no_network(true), false, false)
-                .unwrap();
+        let mut no_network = base.clone();
+        no_network.sandbox_no_network = true;
+        let cfg_spec = mcp_config_from_upstream_with_env(&no_network, false, false).unwrap();
         assert!(cfg_spec.sandbox_no_network);
 
         let cfg_env = mcp_config_from_upstream_with_env(&base, false, true).unwrap();

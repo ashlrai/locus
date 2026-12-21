@@ -707,7 +707,7 @@ TTL       = 30s (default)
 ```
 
 - `ticket_id` is written to the audit event `mcp.tools_call` — it is **not** a secret and is safe in logs.
-- Verify with the store: `Store::verify_capability_ticket` / `verify_capability_ticket_parts` (same daemon key under `LOCUS_HOME`).
+- Verify with `locus_core::ticket::verify_ticket` and the store's seal key (same daemon key under `LOCUS_HOME`).
 - Tickets do not replace the seal or policy; they correlate a call for forensics / future worker side-channels.
 
 See also [docs/workers.md](./workers.md) for worker pool reuse and idle teardown.
