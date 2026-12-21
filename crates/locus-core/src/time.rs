@@ -43,4 +43,18 @@ mod tests {
         assert!(now_unix() > 1_700_000_000);
         assert_eq!(unix_to_system_time(u64::MAX), None);
     }
+
+    /// Audit, export and record consumers parse this field: it must be valid
+    /// RFC 3339, in UTC with an explicit `+00:00` offset, and the current time.
+    #[test]
+    fn now_rfc3339_is_the_current_utc_time_with_an_explicit_offset() {
+        let before = now_unix();
+        let stamp = now_rfc3339();
+        let after = now_unix();
+        assert!(stamp.ends_with("+00:00"), "{stamp}");
+        let parsed = chrono::DateTime::parse_from_rfc3339(&stamp).unwrap();
+        assert_eq!(parsed.offset().local_minus_utc(), 0);
+        let secs = u64::try_from(parsed.timestamp()).unwrap();
+        assert!((before..=after).contains(&secs), "{stamp}");
+    }
 }

@@ -77,4 +77,63 @@ mod tests {
             }
         }
     }
+
+    /// Only an absent directory scans as empty. Anything else in its place
+    /// is an error, so a caller never mistakes a broken home for "no records".
+    #[test]
+    fn a_file_where_the_directory_should_be_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sessions");
+        fs::write(&file, "not a directory").unwrap();
+        assert!(list_files(&file, "json").is_err());
+        assert!(list_files_text(&file, "json").is_err());
+    }
+
+    #[test]
+    fn only_the_exact_final_extension_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "keep.json",
+            "two.part.json",
+            "upper.JSON",
+            "backup.json.bak",
+            "archive.jsonl",
+            "json",
+            "noext",
+        ] {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+        let names: Vec<_> = list_files(dir.path(), "json")
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["keep.json", "two.part.json"]);
+    }
+
+    /// One unreadable record must not hide its neighbours: its error travels
+    /// with its own path and every other file still comes back, in order.
+    #[test]
+    fn an_unreadable_file_reports_its_own_error_and_keeps_its_neighbours() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.toml"), "first").unwrap();
+        fs::write(dir.path().join("b.toml"), [0xff, 0xfe]).unwrap();
+        fs::write(dir.path().join("c.toml"), "third").unwrap();
+        let text = list_files_text(dir.path(), "toml").unwrap();
+        let seen: Vec<_> = text
+            .iter()
+            .map(|(path, raw)| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                (name, raw.as_deref().ok())
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("a.toml", Some("first")),
+                ("b.toml", None),
+                ("c.toml", Some("third"))
+            ]
+        );
+    }
 }

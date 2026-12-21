@@ -256,12 +256,12 @@ fn readme_for_agents_read_only_commands_run_as_written() {
             );
         }
         // Fleet exit zero certifies an observation, even when execution is
-        // blocked. Only fleet-feed opens (and initializes) the store.
+        // blocked. No fleet observation initializes the store.
         match args[0] {
             "fleet-feed" => {
                 assert_eq!(value["state"], "unpinned");
                 assert_eq!(value["session_ok"], false);
-                assert!(home.path().join(".locus").exists());
+                assert!(!home.path().join(".locus").exists());
             }
             "fleet-preflight" => {
                 assert_eq!(value["exec_ready"], false);
