@@ -1,5 +1,5 @@
 //! Opt-in Phantom agent preflight for `locus doctor`, following phantom-secrets
-//! docs/agent-preflight-contract.md (schema_version 1). Runs
+//! `docs/agent-preflight-contract.md` (in that repo; schema_version 1). Runs
 //! `phantom agent doctor --json --strict`, which reads only project files and
 //! environment variables (no vault, no keychain). `--strict` exits 0 ready,
 //! 2 degraded, 1 blocked, 3 could not evaluate.
