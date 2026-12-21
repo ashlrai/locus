@@ -3341,23 +3341,30 @@ impl Store {
         op_substr: Option<&str>,
         binding: Option<&str>,
     ) -> Result<Vec<AuditEvent>> {
-        let mut keep: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-        for_each_audit_line(&self.audit_path(), |_, line| {
+        if last == 0 {
+            return Ok(Vec::new());
+        }
+        // Newest-first from the end of the file: stop after `last` matches, so
+        // cost tracks the tail, not the log size.
+        let mut keep: Vec<AuditEvent> = Vec::with_capacity(last.min(1024));
+        for_each_audit_line_rev(&self.audit_path(), |line| {
             let light = serde_json::from_str::<AuditLineLight>(line).ok()?;
             let matches = op_substr.is_none_or(|o| light.op.contains(o))
                 && binding.is_none_or(|b| light.binding == b);
-            if matches && last > 0 {
-                if keep.len() == last {
-                    keep.pop_front();
+            if matches {
+                // A line the light parse accepts always parses in full
+                // (same required fields; `detail` is any JSON value).
+                if let Ok(ev) = serde_json::from_str::<AuditEvent>(line) {
+                    keep.push(ev);
                 }
-                keep.push_back(line.to_owned());
+                if keep.len() == last {
+                    return Some(std::ops::ControlFlow::Break(()));
+                }
             }
             Some(std::ops::ControlFlow::Continue(()))
         })?;
-        Ok(keep
-            .iter()
-            .filter_map(|l| serde_json::from_str::<AuditEvent>(l).ok())
-            .collect())
+        keep.reverse();
+        Ok(keep)
     }
 
     // ── Approvals ─────────────────────────────────────────────────────────
@@ -4764,6 +4771,59 @@ fn for_each_audit_line(
     Ok(Some(parsed))
 }
 
+/// [`for_each_audit_line`] from the end of the file: lines arrive newest
+/// first, read in 64 KiB chunks backwards, so a tail query touches only the
+/// tail. Blank lines are skipped; a line that is not valid UTF-8 is treated
+/// like a corrupt line (skipped) rather than failing the whole read. `each`
+/// returns `None` for a corrupt line or `Some(flow)`; `Break` stops the scan.
+fn for_each_audit_line_rev(
+    path: &Path,
+    mut each: impl FnMut(&str) -> Option<std::ops::ControlFlow<()>>,
+) -> std::io::Result<()> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    const CHUNK: u64 = 64 * 1024;
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut pos = file.metadata()?.len();
+    // Bytes of the line that continues past the start of the last chunk read.
+    let mut carry: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; CHUNK as usize];
+    let mut visit = |bytes: &[u8]| -> bool {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        let line = text.trim();
+        !line.is_empty() && matches!(each(line), Some(std::ops::ControlFlow::Break(())))
+    };
+    while pos > 0 {
+        let len = pos.min(CHUNK);
+        pos -= len;
+        file.seek(SeekFrom::Start(pos))?;
+        let buf = &mut chunk[..len as usize];
+        file.read_exact(buf)?;
+        // `buf` + `carry` is one contiguous region; every `\n` in `buf` ends a
+        // line whose tail may sit in `carry`.
+        let mut end = buf.len();
+        let mut region_carry = std::mem::take(&mut carry);
+        while let Some(nl) = buf[..end].iter().rposition(|&b| b == b'\n') {
+            let mut line = buf[nl + 1..end].to_vec();
+            line.append(&mut region_carry);
+            if visit(&line) {
+                return Ok(());
+            }
+            end = nl;
+        }
+        let mut head = buf[..end].to_vec();
+        head.append(&mut region_carry);
+        carry = head;
+    }
+    visit(&carry);
+    Ok(())
+}
+
 /// Read all valid [`ApprovalRecord`] files under `dir`, sorted by file name.
 /// Returns an empty list if `dir` does not exist; skips corrupt/unreadable entries.
 pub fn list_approvals_in(dir: &Path) -> std::io::Result<Vec<ApprovalRecord>> {
@@ -5891,6 +5951,48 @@ credential_ref = "ghp_UNSAFE/CANARY"
         }
         let empty = Store::open(tempdir().unwrap().path()).unwrap();
         assert!(empty.tail_audit_events(5, None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn tail_audit_events_reverse_reader_crosses_chunk_boundaries() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut raw = String::new();
+        for i in 0..1500 {
+            let op = if i % 7 == 0 { "scope_freeze" } else { "pin" };
+            // Multi-byte text makes a chunk edge land inside a character.
+            raw.push_str(&format!(
+                "{{\"ts\":\"t{i}\",\"op\":\"{op}\",\"binding\":\"b{}\",\"detail\":{{\"n\":\"é€😀{i}\"}}}}\n",
+                i % 3
+            ));
+            if i == 700 {
+                // One line longer than a whole 64 KiB chunk, plus junk lines.
+                raw.push_str(&format!(
+                    "{{\"ts\":\"big\",\"op\":\"pin\",\"binding\":\"b0\",\"detail\":\"{}\"}}\n",
+                    "x".repeat(150_000)
+                ));
+                raw.push_str("not json\n\n");
+            }
+        }
+        // Last line has no trailing newline.
+        raw.pop();
+        fs::write(store.audit_path(), raw).unwrap();
+
+        let all = store.read_audit_events().unwrap();
+        for (last, op, binding) in [
+            (1, None, None),
+            (100, None, None),
+            (5000, None, None),
+            (30, Some("freeze"), None),
+            (400, Some("pin"), Some("b0")),
+            (3, None, Some("b2")),
+        ] {
+            assert_eq!(
+                store.tail_audit_events(last, op, binding).unwrap(),
+                crate::filter_audit_events(&all, last, op, binding),
+                "last={last} op={op:?} binding={binding:?}"
+            );
+        }
     }
 
     #[test]
