@@ -692,6 +692,7 @@ pub fn resolve_http_session_dir_mt() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use locus_core::time::now_unix;
 
     fn sample_anchor(alias: &str, binding_id: &str, session_id: &str) -> SessionAnchor {
         SessionAnchor {
@@ -866,8 +867,8 @@ mod tests {
         let bad = HttpSessionDiskRecord {
             v: HTTP_SESSION_DISK_VERSION,
             id: "dddddddddddddddddddddddddddddddd".into(),
-            created_at_unix: system_time_to_unix(SystemTime::now()),
-            last_seen_unix: system_time_to_unix(SystemTime::now()),
+            created_at_unix: now_unix(),
+            last_seen_unix: now_unix(),
             pin: None,
             anchor: None,
             tenant: None,
@@ -1068,7 +1069,7 @@ mod tests {
     fn legacy_record_without_anchor_loads_as_none() {
         let dir = tempfile::tempdir().unwrap();
         let id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-        let now = system_time_to_unix(SystemTime::now());
+        let now = now_unix();
         // Hand-written v1 record predating the anchor field.
         let legacy = format!(
             "{{\"v\":1,\"id\":\"{id}\",\"created_at_unix\":{now},\"last_seen_unix\":{now}}}"

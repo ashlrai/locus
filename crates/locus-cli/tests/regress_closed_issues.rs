@@ -1,4 +1,7 @@
 //! Regression pins for issues whose fixes landed before their issues were closed.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 use std::process::{Command, Output};
 
 struct Fixture {
@@ -98,7 +101,7 @@ fn issue_173_whoami_reports_presence_without_disclosing_credentials() {
 #[test]
 fn issue_177_older_npm_wrapper_preserves_newer_binary() {
     let home = tempfile::tempdir().unwrap();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::repo_root();
     let mut cmd = Command::new("node");
     cmd.args([
         "--test",

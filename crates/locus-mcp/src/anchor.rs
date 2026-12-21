@@ -13,11 +13,10 @@
 //! never freezes the store session, and never carries secrets — aliases,
 //! tenants, binding ids and session ids only.
 
-use locus_core::time::system_time_to_unix;
+use locus_core::time::now_unix;
 use locus_core::{Binding, RuntimeDrift, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::SystemTime;
 
 /// One namespaced secondary binding identity: alias + the binding id and
 /// tenant it had when anchored. Binding ids are generated deterministically
@@ -134,7 +133,7 @@ pub fn observation(session: &Session, bindings: &[(String, Binding)]) -> Session
             .backing
             .as_ref()
             .map(|b| b.backing_type.as_str().to_string()),
-        anchored_at_unix: system_time_to_unix(SystemTime::now()),
+        anchored_at_unix: now_unix(),
     }
 }
 
@@ -156,7 +155,7 @@ pub fn drift_observation(d: &RuntimeDrift) -> Option<SessionAnchor> {
         namespaces: Vec::new(),
         session_id: d.session_id.clone().unwrap_or_default(),
         backing: d.backing_type.map(|b| b.as_str().to_string()),
-        anchored_at_unix: system_time_to_unix(SystemTime::now()),
+        anchored_at_unix: now_unix(),
     })
 }
 

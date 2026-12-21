@@ -1,6 +1,8 @@
 //! Exercise the consumer command documented for the unsigned CI export.
 
-use std::path::Path;
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 use std::process::Command;
 
 const DOC: &str = include_str!("../../../docs/registry-manifest-ci-role.md");
@@ -8,7 +10,7 @@ const STATUS: &str = include_str!("../../../docs/registry-trust-ci-status.md");
 
 #[test]
 fn sources_and_follow_up_guides_exist() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::repo_root();
     for (link, file) in [
         ("./registry-trust.md", "docs/registry-trust.md"),
         ("../CHANGELOG.md#050--2026-08-16", "CHANGELOG.md"),
@@ -28,7 +30,7 @@ fn sources_and_follow_up_guides_exist() {
 
 #[test]
 fn ci_status_links_to_its_sources() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::repo_root();
     for (link, file) in [
         (
             "./registry-trust.md#current-release-status",

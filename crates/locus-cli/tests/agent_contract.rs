@@ -165,7 +165,7 @@ fn error_doc(o: &Output, code: i32, name: &str) -> Value {
 // ── Docs ↔ code ──────────────────────────────────────────────────────────
 
 fn read_repo(rel: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::repo_root();
     std::fs::read_to_string(root.join(rel))
         .unwrap()
         .replace("\r\n", "\n")

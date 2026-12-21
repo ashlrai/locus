@@ -1,13 +1,15 @@
 //! Check the documented release export against the CLI's built-in catalog.
 
-use std::path::Path;
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 use std::process::Command;
 
 const GUIDE: &str = include_str!("../../../docs/registry-manifest-provenance.md");
 
 #[test]
 fn provenance_guide_links_to_its_sources() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::repo_root();
     for (link, file) in [
         ("./registry-trust.md", "docs/registry-trust.md"),
         ("../adapters/manifest.toml", "adapters/manifest.toml"),
