@@ -577,7 +577,7 @@ mod tests {
             seal: "hmac-sha256:test".into(),
             authority: "local_control".into(),
             authority_anchor_ok: true,
-            backing_type: crate::SessionBackingType::Active,
+            backing_type: crate::session::SessionBackingType::Active,
             backing_path: "/tmp/active.json".into(),
             frozen,
             frozen_reason: if frozen {

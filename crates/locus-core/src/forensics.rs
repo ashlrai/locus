@@ -19,9 +19,6 @@ use crate::store::{AuditEvent, Store};
 use crate::VERSION;
 use serde::{Deserialize, Serialize};
 
-// Re-export near-miss helpers for forensics consumers.
-pub use crate::doctor::{is_require_approval_near_miss, is_scope_freeze_near_miss};
-
 /// Default number of audit events in a pack.
 pub const DEFAULT_AUDIT_LAST: usize = 200;
 

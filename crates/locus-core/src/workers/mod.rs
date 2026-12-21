@@ -20,18 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-pub use composite::{
-    mcp_config_from_upstream, namespace_upstream_tool, provider_from_tool_name,
-    CompositeWorkerManager, ENV_WORKER_IDLE_SECS,
-};
+pub use composite::CompositeWorkerManager;
 pub use mcp_stdio::{McpStdioBackend, McpStdioConfig};
 pub use process_guard::ProcessGuard;
-pub use sandbox::{
-    restricted_worker_path, sandbox_enabled, sandbox_from_env, sandbox_no_network_enabled,
-    sandbox_no_network_from_env, ENV_WORKER_SANDBOX, ENV_WORKER_SANDBOXED,
-    ENV_WORKER_SANDBOX_BACKEND, ENV_WORKER_SANDBOX_NO_NETWORK,
-};
-pub use stdio_client::{McpStdioClient, UpstreamTool};
+pub use stdio_client::UpstreamTool;
 pub use synthetic::SyntheticBackend;
 
 /// Stable key for a worker slot: session (+ optional binding alias) + provider.
@@ -411,20 +403,20 @@ mod tests {
                 })
                 .collect::<BTreeMap<_, _>>();
 
-            let restricted = crate::workers::restricted_worker_path();
+            let restricted = crate::workers::sandbox::restricted_worker_path();
             let path = env.get("PATH").expect("sandboxed worker must set PATH");
             assert!(path.ends_with(&restricted));
             assert!(path.contains("/usr/bin"));
             assert!(path.contains("/bin"));
 
             assert_eq!(
-                env.get(crate::workers::ENV_WORKER_SANDBOXED)
+                env.get(crate::workers::sandbox::ENV_WORKER_SANDBOXED)
                     .map(String::as_str),
                 Some("1"),
                 "LOCUS_WORKER_SANDBOXED marker required"
             );
             let backend_tag = env
-                .get(crate::workers::ENV_WORKER_SANDBOX_BACKEND)
+                .get(crate::workers::sandbox::ENV_WORKER_SANDBOX_BACKEND)
                 .map(String::as_str)
                 .expect("LOCUS_WORKER_SANDBOX_BACKEND required");
             #[cfg(target_os = "macos")]
@@ -436,7 +428,7 @@ mod tests {
             );
             // Default remains network allowed for MCP — no NO_NETWORK marker.
             assert!(
-                !env.contains_key(crate::workers::ENV_WORKER_SANDBOX_NO_NETWORK),
+                !env.contains_key(crate::workers::sandbox::ENV_WORKER_SANDBOX_NO_NETWORK),
                 "default sandboxed spawn must leave network allowed"
             );
             let expected_tmp = worker_home.join("tmp").display().to_string();
