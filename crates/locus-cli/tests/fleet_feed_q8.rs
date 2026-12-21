@@ -84,3 +84,61 @@ sleep 2
     );
     assert_eq!(values, vec![expected("unhealthy")]);
 }
+
+/// Polling is read-only: a home that was never initialized stays empty (no
+/// directories, no seal key) and reads as "unpinned", never as a fault.
+#[test]
+fn uninitialized_observation_creates_nothing() {
+    let values = feed(
+        r#"
+"$LOCUS_BIN" fleet-feed
+test -z "$(ls -A "$LOCUS_HOME")"
+LOCUS_HOME="$LOCUS_HOME/absent" "$LOCUS_BIN" fleet-feed --dry-run
+test ! -e "$LOCUS_HOME/absent"
+# A selected session cannot exist in a home that was never initialized.
+LOCUS_SESSION_ID=missing "$LOCUS_BIN" fleet-feed
+test -z "$(ls -A "$LOCUS_HOME")"
+"#,
+    );
+    assert_eq!(
+        values,
+        vec![
+            expected("unpinned"),
+            expected("unpinned"),
+            expected("unhealthy")
+        ]
+    );
+}
+
+/// `session_ok` needs the whole chain: the pin, its seal key and its binding.
+/// Losing any one is unhealthy, and observing never repairs or rewrites state.
+#[test]
+fn pin_without_its_binding_or_seal_key_is_unhealthy_and_untouched() {
+    let values = feed(
+        r#"
+"$LOCUS_BIN" init --with-samples >/dev/null
+ eval "$("$LOCUS_BIN" hook bash)"
+"$LOCUS_BIN" pin personal >/dev/null
+cp "$LOCUS_HOME/sessions/active.json" "$HOME/before"
+"$LOCUS_BIN" fleet-feed
+mv "$LOCUS_HOME/bindings/personal.toml" "$HOME/personal.toml"
+"$LOCUS_BIN" fleet-feed
+mv "$HOME/personal.toml" "$LOCUS_HOME/bindings/personal.toml"
+"$LOCUS_BIN" fleet-feed
+mv "$LOCUS_HOME/daemon.key" "$HOME/moved.key"
+"$LOCUS_BIN" fleet-feed
+# A missing seal key is reported, not replaced with a fresh one.
+test ! -e "$LOCUS_HOME/daemon.key"
+cmp "$HOME/before" "$LOCUS_HOME/sessions/active.json"
+"#,
+    );
+    assert_eq!(
+        values,
+        vec![
+            expected("pinned"),
+            expected("unhealthy"),
+            expected("pinned"),
+            expected("unhealthy")
+        ]
+    );
+}

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `locus fleet-feed` (and `fleet-feed --dry-run`) no longer creates a missing
+  `LOCUS_HOME` or mints its seal key: like the other fleet observations it
+  only reads. A home that was never initialized still reports `unpinned`; a
+  pin whose seal key is gone reports `unhealthy` instead of getting a new key.
 - `locus doctor --fix` no longer empties `allowed_bindings` (which allows
   every binding) when the only stale name is listed twice, and it edits
   `.locus.toml` in place, keeping comments, key order and unknown keys,

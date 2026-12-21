@@ -1,7 +1,11 @@
 //! Read-only workbench resource observation. Never serialize sessions, bindings,
 //! error messages, or caller-controlled identifiers into this surface.
-use locus_core::Store;
+//!
+//! Read-only on disk too: the store is opened without creating it, so polling
+//! never initializes `LOCUS_HOME` (no directories, no seal key).
+use locus_core::{explicit_session_selected, locus_home, seal_key_path, sessions_dir, Store};
 use serde::Serialize;
+use std::path::Path;
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,8 +24,12 @@ struct Feed {
 }
 
 pub(crate) fn run() -> anyhow::Result<()> {
-    let state = match super::store() {
-        Ok(store) => observe(&store),
+    let state = match locus_home() {
+        Ok(home) => match Store::open_existing(&home) {
+            Ok(store) => observe(&store),
+            Err(_) if never_pinned(&home) => State::Unpinned,
+            Err(_) => State::Unhealthy,
+        },
         Err(_) => State::Unhealthy,
     };
     let feed = Feed {
@@ -33,6 +41,18 @@ pub(crate) fn run() -> anyhow::Result<()> {
     // Success means the observation was emitted, even for unhealthy sessions.
     println!("{}", serde_json::to_string(&feed)?);
     Ok(())
+}
+
+/// A home with no seal key and no pin file has nothing to verify: that is
+/// "unpinned", not a fault. A pin file without its key, an unusable key, or a
+/// selected session that cannot exist there stays unhealthy.
+fn never_pinned(home: &Path) -> bool {
+    let absent = |path: &Path| {
+        std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    !explicit_session_selected()
+        && absent(&seal_key_path(home))
+        && absent(&sessions_dir(home).join("active.json"))
 }
 
 fn observe(store: &Store) -> State {
@@ -52,9 +72,7 @@ fn observe(store: &Store) -> State {
                 State::Unhealthy
             }
         }
-        Err(locus_core::LocusError::NotPinned) if locus_core::explicit_session_selected() => {
-            State::Unhealthy
-        }
+        Err(locus_core::LocusError::NotPinned) if explicit_session_selected() => State::Unhealthy,
         Err(locus_core::LocusError::NotPinned) => State::Unpinned,
         Err(_) => State::Unhealthy,
     }

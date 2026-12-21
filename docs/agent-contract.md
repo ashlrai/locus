@@ -90,9 +90,10 @@ or raw errors. Exit zero means the observation was emitted, including unhealthy
 observations; consumers must gate readiness on `session_ok`. Breaking changes
 require a new schema version; additive fields retain v1.
 
-Unlike the other three observations, `fleet-feed` opens the store and can
-initialize a missing `LOCUS_HOME`. It does not compare binding fingerprints
-or freeze drifted pins; `fleet-preflight` includes the runtime drift check.
+Like the other three observations, `fleet-feed` never initializes a missing
+`LOCUS_HOME`: a home with no seal key and no pin reads as `unpinned`. It does
+not compare binding fingerprints or freeze drifted pins; `fleet-preflight`
+includes the runtime drift check.
 
 #### Local GitHub launch readiness
 
