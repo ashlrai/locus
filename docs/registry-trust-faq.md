@@ -8,8 +8,10 @@ records the feature and the release workflow's unsigned status.
 
 ## Are release manifests signed today?
 
-No. Release CI exports `locus-adapters-<tag>.json` without `--sign`. There is
-no configured CI signing setup or published registry root for this artifact.
+No. Release CI builds a CLI, exports its embedded adapter catalog (adapter IDs,
+names, versions, tools, and catalog metadata digests) as
+`locus-adapters-<tag>.json` without `--sign`, and attaches it to the release.
+There is no configured CI signing setup or published registry root for this artifact.
 The signing example in the workflow is a future plan, not an active release
 guarantee. The filename names a tag but does not bind the manifest to that tag
 or a commit.
@@ -25,11 +27,12 @@ locus adapter verify-manifest release.json --allow-unsigned
 ```
 
 A successful comparison reports `signature unsigned` and `drift none`: the
-manifest's catalog matches the catalog reported by the running binary under
-the documented comparison rules. It does not authenticate either file or
-establish their provenance. The flag excuses only an absent or empty
+manifest's catalog matches the catalog compiled into the CLI running the
+command, under the [comparison rules](./registry-trust.md#what-verify-manifest-proves).
+It does not authenticate either file or establish their provenance: a
+substituted CLI and a matching manifest can pass together. The flag excuses only an absent or empty
 signature; malformed, untrusted, or invalid signatures, parsing errors, and
-catalog drift still fail. See the [consumer walkthrough](./registry-manifest-verification.md).
+catalog drift still fail. Investigate any nonzero exit. See the [consumer walkthrough](./registry-manifest-verification.md).
 
 ## Do the entry digests or archive checksums prove the release is authentic?
 

@@ -703,15 +703,6 @@ listed verbatim so an agent can jump straight to the right document.
   - Decide whether the check is enough
   - Interpret the result
 
-## docs/registry-unsigned-manifest-faq.md
-
-- [Unsigned adapter registry manifest FAQ](https://github.com/ashlrai/locus/blob/main/docs/registry-unsigned-manifest-faq.md)
-  - What is the release manifest, and why is it unsigned?
-  - How do I compare it with a Locus CLI?
-  - Does a match prove that the release is authentic?
-  - Can someone sign a manifest today?
-  - What is future work?
-
 ## docs/release-automation.md
 
 - [Release automation](https://github.com/ashlrai/locus/blob/main/docs/release-automation.md)
