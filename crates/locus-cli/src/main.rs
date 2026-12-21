@@ -5668,10 +5668,7 @@ fn mt_live_sessions_by_grant(
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let dir = dir?;
     let entries = locus_core::fs_scan::list_files_text(dir, "json").ok()?;
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
+    let now_unix = locus_core::time::now_unix();
     for (_path, raw) in entries {
         let raw = raw.ok()?;
         let v = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
@@ -5825,10 +5822,7 @@ mod mt_session_reconcile_tests {
     #[test]
     fn live_counts_exclude_expired_records_and_missing_dir_is_zero() {
         let dir = tempfile::tempdir().unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = locus_core::time::now_unix();
         let ttl = locus_core::http_sessions::DEFAULT_HTTP_SESSION_TTL.as_secs();
         write_record(dir.path(), "live-1.json", now, "g1");
         write_record(dir.path(), "stale.json", now - ttl - 1, "g1");

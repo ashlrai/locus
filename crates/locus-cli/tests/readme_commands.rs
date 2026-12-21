@@ -1,4 +1,7 @@
 //! Validate documentation against help only: never execute a documented command.
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+
 use super::doc_facts::{code_spans, help_commands, locus_output, read_doc, DOCS};
 use std::collections::BTreeMap;
 #[derive(Default)]
@@ -431,7 +434,7 @@ fn builtin_topic_commands_and_flags_exist() {
 /// pointing at stub files that moved.
 #[test]
 fn documented_repo_source_paths_exist() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = common::repo_root();
     const PREFIXES: &[&str] = &[
         "crates/",
         "adapters/",

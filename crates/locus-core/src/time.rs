@@ -16,6 +16,11 @@ pub fn system_time_to_unix(t: std::time::SystemTime) -> u64 {
         .as_secs()
 }
 
+/// Current whole Unix seconds (`0` if the clock reads before the epoch).
+pub fn now_unix() -> u64 {
+    system_time_to_unix(std::time::SystemTime::now())
+}
+
 /// Inverse of [`system_time_to_unix`]; `None` when `secs` overflows `SystemTime`.
 pub fn unix_to_system_time(secs: u64) -> Option<std::time::SystemTime> {
     std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs))
@@ -35,6 +40,7 @@ mod tests {
             Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
         );
         assert_eq!(system_time_to_unix(UNIX_EPOCH - Duration::from_secs(5)), 0);
+        assert!(now_unix() > 1_700_000_000);
         assert_eq!(unix_to_system_time(u64::MAX), None);
     }
 }

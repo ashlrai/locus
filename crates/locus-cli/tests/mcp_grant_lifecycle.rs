@@ -13,6 +13,7 @@
 #[allow(clippy::duplicate_mod)] // shared by every test binary
 mod common;
 use common::stderr;
+use locus_core::time::now_unix;
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -103,13 +104,6 @@ fn write_session(dir: &Path, name: &str, grant_id: &str, last_seen_unix: u64) {
         },
     });
     std::fs::write(dir.join(name), record.to_string()).unwrap();
-}
-
-fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
 }
 
 fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
