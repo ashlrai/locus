@@ -1472,6 +1472,23 @@ fn usage_errors_end_with_a_hint_naming_the_command_to_type() {
             &["approve", "nope"],
             "`locus approve list` (then `locus approve grant <id>",
         ),
+        // Daily commands name what to type, not just `--help`.
+        (&["status", "--nope"], "try `locus status`"),
+        (&["whoami", "now"], "try `locus whoami` (takes no arguments"),
+        (
+            &["events", "--since", "1h"],
+            "--since is on `locus events export`",
+        ),
+        (
+            &["fleet-feed", "--since", "1h"],
+            "try `locus fleet-feed --json` (takes no filters)",
+        ),
+        (&["fleet-denials", "--limit", "5"], "--cursor <records"),
+        (&["onboard", "--apply"], "--yes applies the saved plan"),
+        (&["watch", "--nope"], "try `locus watch --once`"),
+        // A mistyped subcommand gets the suggested command's example.
+        (&["completions", "zsh"], "try `locus completion zsh`"),
+        (&["approval", "list"], "try `locus approve list`"),
     ] {
         let out = run_locus(home.path(), cwd.path(), None, &[], args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -1531,6 +1548,39 @@ fn serve_port_busy_watch_unhealthy_and_webhook_errors_name_exact_fix_commands() 
         err.contains("`locus ") && err.contains("`locus doctor`"),
         "{err}"
     );
+
+    // A healthy pin under a WARN doctor: `verify session` and `watch` name the
+    // doctor finding and `locus doctor`; re-pinning would fix nothing.
+    let pinned = run_locus(
+        home.path(),
+        cwd.path(),
+        Some(&cap),
+        &[],
+        &["enter", "personal"],
+    );
+    assert!(pinned.status.success(), "{pinned:?}");
+    for args in [
+        &["verify", "session"][..],
+        &["watch", "--once", "--require-ok"],
+    ] {
+        let err = stderr_str(&run_locus(
+            home.path(),
+            cwd.path(),
+            Some(&cap),
+            &[("PATH", "/usr/bin:/bin")],
+            args,
+        ));
+        assert!(
+            err.contains("the pin is ready but doctor=WARN")
+                && err.contains("phantom_missing")
+                && err.contains("run `locus doctor` for the fixes"),
+            "{args:?}:\n{err}"
+        );
+        assert!(
+            !err.contains("locus enter") && !err.contains("locus whoami"),
+            "{args:?} must not send a pinned operator to re-pin:\n{err}"
+        );
+    }
 
     // Non-http(s) webhook scheme refuses without leaking query tokens.
     let err = stderr_str(&run_locus(

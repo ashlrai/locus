@@ -1587,11 +1587,56 @@ fn argv_command_path<S: AsRef<str>>(args: &[S]) -> Vec<String> {
     path
 }
 
+/// The subcommand a mistyped one most likely meant (`completions` ->
+/// `completion`). clap matches on loose similarity (`migrat` -> `graph`,
+/// `topi` -> `autopin` and `topic`), so only the candidate that starts the way
+/// the typed word does counts; none or a tie yields nothing.
+fn suggested_subcommand(e: &clap::Error) -> Option<&str> {
+    use clap::error::{ContextKind, ContextValue};
+    if e.kind() != clap::error::ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let Some(ContextValue::String(typed)) = e.get(ContextKind::InvalidSubcommand) else {
+        return None;
+    };
+    let candidates = match e.get(ContextKind::SuggestedSubcommand)? {
+        ContextValue::String(one) => std::slice::from_ref(one),
+        ContextValue::Strings(all) => all.as_slice(),
+        _ => return None,
+    };
+    let shared = |meant: &String| {
+        let same = typed.chars().zip(meant.chars()).take_while(|(a, b)| a == b);
+        same.count()
+    };
+    let best = candidates.iter().map(shared).max().filter(|n| *n >= 3)?;
+    let mut closest = candidates.iter().filter(|c| shared(c) == best);
+    match (closest.next(), closest.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
+/// The hint for a failed parse: a mistyped subcommand with one close match
+/// gets that command's example instead of a pointer back to `--help`. Below
+/// the top level the parent's example already lists its subcommands, so it
+/// wins unless the suggested command has an example of its own.
+fn parse_error_hint(e: &clap::Error, args: &[String]) -> String {
+    let path = argv_command_path(args);
+    if let Some(meant) = suggested_subcommand(e) {
+        let mut suggested = path.clone();
+        suggested.push(meant.to_string());
+        let hint = usage_hint_for(&suggested);
+        if path.is_empty() || hint.starts_with("try `") {
+            return hint;
+        }
+    }
+    usage_hint_for(&path)
+}
+
 /// The fix for a usage error: a runnable example for the commands people most
 /// often mistype, otherwise where to find the usage. clap says what is wrong
 /// (unknown flag, missing argument); this says what to type instead.
-fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
-    let path = argv_command_path(args);
+fn usage_hint_for(path: &[String]) -> String {
     let example = match path.join(" ").as_str() {
         "" => return "run `locus --help` for every command, or `locus quickstart` for a fresh setup".into(),
         "run" => "locus run --binding <alias> -- <cmd> [args...]",
@@ -1634,6 +1679,21 @@ fn usage_hint<S: AsRef<str>>(args: &[S]) -> String {
         "upstream" => "locus upstream list",
         "adapter" => "locus adapter list",
         "doctor" => "locus doctor   (--fix repairs what it can; --json for machines)",
+        "status" => "locus status   (--oneline prints `unpinned` or `alias:tenant`)",
+        "whoami" => "locus whoami   (takes no arguments; needs a pin: `locus enter <alias>`)",
+        "init" => "locus init --with-samples   (or `locus quickstart` for init plus a first pin)",
+        "quickstart" => "locus quickstart   (takes no arguments; safe to re-run)",
+        "onboard" => "locus onboard   (interactive; --detect-only previews, --yes applies the saved plan)",
+        "watch" => "locus watch --once   (--interval 30s keeps polling; --require-ok fails closed)",
+        "dashboard" => "locus dashboard   (127.0.0.1:8750 by default; --port <port>, --no-open)",
+        "completion" => "locus completion zsh   (shells: bash, elvish, fish, powershell, zsh)",
+        "events" => "locus events --last 20   (filters: --op <op>, --binding <alias>; --since is on `locus events export`)",
+        "events export" => "locus events export --format ndjson --out <file>   (formats: fleet, ndjson, otlp; --since <RFC3339>)",
+        "goal status" => "locus goal status   (takes no arguments; --json for machines)",
+        "fleet-feed" => "locus fleet-feed --json   (takes no filters)",
+        "fleet-outcomes" => "locus fleet-outcomes --json   (takes no filters)",
+        "fleet-preflight" => "locus fleet-preflight --json   (takes no filters)",
+        "fleet-denials" => "locus fleet-denials --json   (only filter: --cursor <records-already-read>)",
         _ => "",
     };
     if example.is_empty() {
@@ -1661,7 +1721,7 @@ fn exit_on_parse_error<I: IntoIterator<Item = String>>(e: clap::Error, args: I) 
             | clap::error::ErrorKind::DisplayVersion
             | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
     );
-    let hint = is_error.then(|| usage_hint(&args));
+    let hint = is_error.then(|| parse_error_hint(&e, &args));
     if argv_has_flag(&args, "--json") {
         if let Some(payload) = json_parse_error_payload(&e, hint.as_deref()) {
             println!("{payload}");
@@ -3805,15 +3865,6 @@ mod actionable_error_tests {
         );
         assert!(msg.contains("nothing was run"), "{msg}");
         assert!(msg.contains("`locus enter <alias>`"), "{msg}");
-    }
-
-    #[test]
-    fn session_not_ready_names_whoami_and_enter() {
-        let msg = verify_session_exit(false).unwrap_err().to_string();
-        assert!(
-            msg.contains("`locus whoami`") && msg.contains("`locus enter <alias>`"),
-            "{msg}"
-        );
     }
 }
 
@@ -8444,7 +8495,7 @@ fn cmd_verify_session(json: bool) -> Result<()> {
 
     if json {
         json_out::print(json_out::VERIFY_SESSION, &pack)?;
-        return verify_session_exit(pack.session_ok);
+        return verify_session_exit(&pack);
     }
 
     println!(
@@ -8487,15 +8538,32 @@ fn cmd_verify_session(json: bool) -> Result<()> {
     }
     // Machine JSON line for pipelines.
     json_out::print_line(json_out::VERIFY_SESSION, &pack)?;
-    verify_session_exit(pack.session_ok)
+    verify_session_exit(&pack)
 }
 
-fn verify_session_exit(session_ok: bool) -> Result<()> {
-    if session_ok {
+fn verify_session_exit(pack: &locus_core::SessionVerificationPack) -> Result<()> {
+    if pack.session_ok {
         Ok(())
     } else {
-        bail!("session verification is not ready (session_ok=false); run `locus whoami` to see why, then `locus enter <alias>` to re-pin")
+        bail!(
+            "session verification is not ready (session_ok=false): {}",
+            session_not_ok_detail(pack)
+        )
     }
+}
+
+/// Why `session_ok` is false and the command that fixes it, shared by
+/// `locus verify session` and `locus watch`. A ready pin under a non-SAFE
+/// doctor is a doctor problem: sending that operator to re-pin fixes nothing.
+fn session_not_ok_detail(pack: &locus_core::SessionVerificationPack) -> String {
+    if let Some(doctor) = watch_not_ok_reason(pack) {
+        return format!("the pin is ready but {doctor}");
+    }
+    let fix = match pack.safe_next.command.as_deref() {
+        Some(cmd) => format!("run `{cmd}` (or inspect with `locus doctor`)"),
+        None => "inspect with `locus doctor`, then re-pin with `locus enter <alias>`".into(),
+    };
+    format!("{} — {fix}", pack.safe_next.message.trim_end_matches('.'))
 }
 
 fn cmd_goal_status(json: bool) -> Result<()> {
@@ -9588,20 +9656,12 @@ fn cmd_watch(interval: &str, once: bool, require_ok: bool, json: bool) -> Result
         // Exit after one tick (`--once`) or fail-closed on first bad tick (`--require-ok`).
         if once || (require_ok && !hb.session_ok) {
             if watch_should_fail(hb.session_ok, pin_expected, require_ok) {
-                let fix = pack
-                    .safe_next
-                    .command
-                    .as_deref()
-                    .map(|cmd| format!("run `{cmd}` (or inspect with `locus doctor`)"))
-                    .unwrap_or_else(|| {
-                        "inspect with `locus doctor`, then re-pin with `locus enter <alias>`".into()
-                    });
                 bail!(
-                    "watch session_ok=false (doctor={} safe_next={} pinned={}): {} — {fix}",
+                    "watch session_ok=false (doctor={} safe_next={} pinned={}): {}",
                     hb.doctor_verdict,
                     hb.safe_next,
                     hb.pinned,
-                    pack.safe_next.message
+                    session_not_ok_detail(&pack)
                 );
             }
             return Ok(());
@@ -12695,7 +12755,7 @@ upstream = { command = "credential-free-worker", resolve_secrets = false }
 
 #[cfg(test)]
 mod verify_session_tests {
-    use super::{gather_doctor_external_with_phantom_status, verify_session_exit};
+    use super::gather_doctor_external_with_phantom_status;
     use locus_core::{verify_session, Binding, Store};
     use tempfile::tempdir;
 
@@ -12734,20 +12794,14 @@ credential_ref = "phm:VERIFY_SESSION_MISSING"
             .iter()
             .any(|finding| finding.code == "unresolved_phm"));
     }
-
-    #[test]
-    fn verify_session_exit_follows_session_ok() {
-        assert!(verify_session_exit(true).is_ok());
-        assert!(verify_session_exit(false).is_err());
-    }
 }
 
 #[cfg(test)]
 mod watch_heartbeat_tests {
     use super::{
         attach_control_capability_findings, gather_doctor_external_with_phantom_status,
-        parse_watch_interval, watch_not_ok_reason, watch_pin_label, watch_should_fail,
-        WatchHeartbeat,
+        parse_watch_interval, verify_session_exit, watch_not_ok_reason, watch_pin_label,
+        watch_should_fail, WatchHeartbeat,
     };
     use locus_core::{verify_session, Binding, Store};
     use std::time::Duration;
@@ -12887,6 +12941,16 @@ mod watch_heartbeat_tests {
         // Unpinned: safe_next already explains the failure.
         assert!(!pack.safe_next.ready);
         assert_eq!(watch_not_ok_reason(&pack), None);
+        // `verify session` and `watch` then say what to run, not "re-pin" blindly.
+        let unpinned = verify_session_exit(&pack).unwrap_err().to_string();
+        assert!(unpinned.contains("session_ok=false"), "{unpinned}");
+        assert!(
+            unpinned.contains(pack.safe_next.message.trim_end_matches('.')),
+            "{unpinned}"
+        );
+        assert!(!unpinned.contains(". —"), "{unpinned}");
+        assert!(unpinned.contains("`locus doctor`"), "{unpinned}");
+        assert_eq!(unpinned.matches('`').count() % 2, 0, "{unpinned}");
 
         pack.safe_next.ready = true;
         pack.doctor.push_finding(
@@ -12900,6 +12964,24 @@ mod watch_heartbeat_tests {
         assert!(reason.contains("doctor=WARN"), "{reason}");
         assert!(reason.contains("phantom_missing"), "{reason}");
         assert!(reason.contains("locus doctor"), "{reason}");
+
+        // A ready pin under a WARN doctor is a doctor problem: the error names
+        // the finding and `locus doctor`, never `locus enter` / `locus whoami`.
+        let msg = verify_session_exit(&pack).unwrap_err().to_string();
+        assert!(msg.contains("the pin is ready but doctor=WARN"), "{msg}");
+        assert!(msg.contains("phantom_missing"), "{msg}");
+        assert!(msg.contains("`locus doctor`"), "{msg}");
+        assert!(!msg.contains("locus enter"), "{msg}");
+        assert!(!msg.contains("locus whoami"), "{msg}");
+        assert_eq!(
+            super::session_not_ok_detail(&pack)
+                .matches("re-pin")
+                .count(),
+            0
+        );
+
+        pack.session_ok = true;
+        assert!(verify_session_exit(&pack).is_ok());
     }
 
     #[test]
@@ -13406,11 +13488,36 @@ mod json_parse_error_tests {
             (&["binding", "ls"], "locus binding list"),
             (&["upstream", "show"], "locus upstream list"),
             (&["adapter", "show"], "locus adapter list"),
+            (&["status", "--nope"], "`locus status` (--oneline"),
+            (&["whoami", "x"], "`locus whoami` (takes no arguments"),
+            (&["init", "x"], "`locus init --with-samples`"),
+            (
+                &["quickstart", "x"],
+                "`locus quickstart` (takes no arguments",
+            ),
+            (&["onboard", "--apply"], "`locus onboard` (interactive"),
+            (&["watch", "--nope"], "`locus watch --once`"),
+            (
+                &["dashboard", "--nope"],
+                "`locus dashboard` (127.0.0.1:8750",
+            ),
+            (&["completion"], "`locus completion zsh` (shells: bash"),
+            (&["events", "--since", "x"], "`locus events --last 20`"),
+            (&["events", "--since", "x"], "`locus events export`"),
+            (
+                &["events", "export", "--format", "xml"],
+                "`locus events export --format ndjson --out <file>`",
+            ),
+            (&["goal", "status", "x"], "`locus goal status` (takes no"),
+            (&["fleet-feed", "--since", "x"], "`locus fleet-feed --json`"),
+            (&["fleet-outcomes", "x"], "`locus fleet-outcomes --json`"),
+            (&["fleet-preflight", "x"], "`locus fleet-preflight --json`"),
+            (&["fleet-denials", "--limit", "1"], "--cursor <records"),
             (&["bogus"], "locus --help"),
             (&["--json", "binding", "frobnicate"], "locus binding --help"),
             (&["--debug", "doctor", "--nope"], "locus doctor --help"),
         ] {
-            let hint = super::usage_hint(argv);
+            let hint = super::usage_hint_for(&super::argv_command_path(argv));
             assert!(hint.contains(needle), "{argv:?}: {hint}");
             // Every command in the hint is its own `...` span: the note
             // after the example sits outside the quoted command.
@@ -13423,9 +13530,53 @@ mod json_parse_error_tests {
     }
 
     #[test]
+    fn mistyped_subcommand_hint_names_the_one_command_clap_suggested() {
+        let hint = |argv: &[&str]| {
+            let e = super::Cli::try_parse_from(argv).unwrap_err();
+            let args: Vec<String> = argv[1..].iter().map(|a| a.to_string()).collect();
+            super::parse_error_hint(&e, &args)
+        };
+        // One close match: its example, not "run `locus --help`".
+        let h = hint(&["locus", "completions"]);
+        assert!(h.starts_with("try `locus completion zsh`"), "{h}");
+        let h = hint(&["locus", "approval", "list"]);
+        assert!(h.starts_with("try `locus approve list`"), "{h}");
+        // No example of its own: a top-level command names its --help, a
+        // nested one keeps the parent's example (it lists the subcommands).
+        let h = hint(&["locus", "topi"]);
+        assert_eq!(h, "run `locus topic --help` for usage");
+        // Of several guesses, the one that starts like the typed word.
+        let h = hint(&["locus", "statu"]);
+        assert!(h.starts_with("try `locus status`"), "{h}");
+        let h = hint(&["locus", "fleet-fee"]);
+        assert!(h.starts_with("try `locus fleet-feed --json`"), "{h}");
+        let h = hint(&["locus", "binding", "lst"]);
+        assert!(
+            h.starts_with("try `locus binding list | show <alias>"),
+            "{h}"
+        );
+        let h = hint(&["locus", "binding", "sho"]);
+        assert!(h.starts_with("try `locus binding show <alias>`"), "{h}");
+        // No match or only loose guesses (`upgrad` -> `upstream`, `migrat` ->
+        // `graph`): the generic pointer stays.
+        for argv in [
+            &["locus", "zzzzzz"][..],
+            &["locus", "policy"],
+            &["locus", "upgrad"],
+            &["locus", "migrat"],
+        ] {
+            let h = hint(argv);
+            assert!(h.starts_with("run `locus --help`"), "{argv:?}: {h}");
+        }
+        // Only a mistyped subcommand is rewritten, never a bad flag.
+        let h = hint(&["locus", "renew", "--ttl", "2h"]);
+        assert!(h.starts_with("try `locus renew`"), "{h}");
+    }
+
+    #[test]
     fn json_usage_error_carries_the_hint() {
         let e = super::Cli::try_parse_from(["locus", "--json", "hook"]).unwrap_err();
-        let hint = super::usage_hint(&["--json", "hook"]);
+        let hint = super::usage_hint_for(&super::argv_command_path(&["--json", "hook"]));
         let v = super::json_parse_error_payload(&e, Some(&hint)).unwrap();
         let msg = v["error"].as_str().unwrap();
         assert!(msg.contains("; hint: try `eval"), "{msg}");
