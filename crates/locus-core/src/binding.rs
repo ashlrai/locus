@@ -148,12 +148,6 @@ impl UpstreamSpec {
         self
     }
 
-    /// Opt in to network isolation inside the sandbox (default remains allowed).
-    pub fn sandbox_no_network(mut self, yes: bool) -> Self {
-        self.sandbox_no_network = yes;
-        self
-    }
-
     /// True when this table declares an upstream (recipe and/or command).
     pub fn is_declared(&self) -> bool {
         !self.command.trim().is_empty()

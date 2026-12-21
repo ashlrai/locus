@@ -253,10 +253,6 @@ mod tests {
             args: vec![],
             spawn: false,
             resolve_secrets: false,
-            extra_env: BTreeMap::from([(
-                "ARBITRARY_EXTRA_SECRET".into(),
-                "configured-mcp-secret".into(),
-            )]),
             sandbox: false,
             sandbox_no_network: false,
             sandbox_incompatibility: None,
@@ -281,9 +277,7 @@ mod tests {
         assert!(!env.keys().any(|key| key.contains("CREDENTIAL_REF")));
         assert!(!env.values().any(|value| value.contains("GH_ACME")));
         assert!(!env.contains_key("MCP_UNLISTED_SECRET_CANARY"));
-        assert!(!env.contains_key("ARBITRARY_EXTRA_SECRET"));
         assert!(!env.values().any(|value| value == "ambient-mcp-secret"));
-        assert!(!env.values().any(|value| value == "configured-mcp-secret"));
         let slot_json = serde_json::to_string(&slot).unwrap();
         assert!(!slot_json.contains("GH_ACME"));
         assert!(!slot_json.contains("credential_ref"));
@@ -308,7 +302,6 @@ mod tests {
             args: vec![],
             spawn: false,
             resolve_secrets: true,
-            extra_env: BTreeMap::new(),
             sandbox: false,
             sandbox_no_network: false,
             sandbox_incompatibility: None,
@@ -340,7 +333,6 @@ mod tests {
             args: vec![],
             spawn: true,
             resolve_secrets: false,
-            extra_env: BTreeMap::new(),
             sandbox: false,
             sandbox_no_network: false,
             sandbox_incompatibility: None,
@@ -369,7 +361,6 @@ mod tests {
             args: vec![],
             spawn: true,
             resolve_secrets: false,
-            extra_env: BTreeMap::new(),
             sandbox: false,
             sandbox_no_network: false,
             sandbox_incompatibility: None,
@@ -399,7 +390,6 @@ mod tests {
             args: vec![],
             spawn: false,
             resolve_secrets: false,
-            extra_env: BTreeMap::new(),
             sandbox: true,
             sandbox_no_network: false,
             sandbox_incompatibility: None,
