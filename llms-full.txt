@@ -345,17 +345,11 @@ listed verbatim so an agent can jump straight to the right document.
 
 ## docs/gateway-base-url.md
 
-- [Gateway base URL for locus exec (opt-in)](https://github.com/ashlrai/locus/blob/main/docs/gateway-base-url.md)
+- [Model gateway base URLs for locus exec](https://github.com/ashlrai/locus/blob/main/docs/gateway-base-url.md)
   - What the child gets
   - Rules
   - When the block is refused
-
-## docs/gateway-base-urls.md
-
-- [Model gateways and base URLs (audit note)](https://github.com/ashlrai/locus/blob/main/docs/gateway-base-urls.md)
-  - Findings
-  - What this means for a gateway
-  - Setting a gateway URL inside locus exec
+  - Without the block
 
 ## docs/hub-integration-isolation.md
 

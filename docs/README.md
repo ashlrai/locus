@@ -49,8 +49,7 @@ Every page in this folder appears once below.
 - [credential-compatibility.md](credential-compatibility.md): `env:` and `phm:` refs
 - [credential-audit.md](credential-audit.md): signed credential injection audit (opt-in)
 - [session-budget.md](session-budget.md): tool-call and time caps per session (opt-in)
-- [gateway-base-url.md](gateway-base-url.md): passing a model gateway base URL to `locus exec` (opt-in)
-- [gateway-base-urls.md](gateway-base-urls.md): default gateway and base URL behavior (audit note)
+- [gateway-base-url.md](gateway-base-url.md): model gateway base URLs for `locus exec`: dropped by default, the opt-in `[gateway]` block
 - [verification-plane.md](verification-plane.md): `locus verify claim` and `locus verify session`
 - [agency-certainty.md](agency-certainty.md): identity versus epistemic layers (design note)
 - [PQ-READINESS.md](PQ-READINESS.md): post-quantum readiness status

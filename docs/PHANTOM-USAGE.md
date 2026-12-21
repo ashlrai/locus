@@ -12,7 +12,7 @@ Locus itself makes no model-provider calls, so it has no API key or base URL of 
 - On the way out, the proxy swaps each placeholder for the real key, so the real key never enters the process.
 
 What changes with Locus:
-- **`locus exec` drops those variables by default.** It rebuilds the child environment from a small runtime allowlist ([gateway-base-urls.md](gateway-base-urls.md)). Unless you opt in with `[exec] inherit_env` (below), the `phm_` placeholders and proxy base URLs that `phantom exec` puts into Locus's own environment do not reach the agent.
+- **`locus exec` drops those variables by default.** It rebuilds the child environment from a small runtime allowlist ([gateway-base-url.md](gateway-base-url.md#without-the-block)). Unless you opt in with `[exec] inherit_env` (below), the `phm_` placeholders and proxy base URLs that `phantom exec` puts into Locus's own environment do not reach the agent.
 - **Base URLs go through the `[gateway]` block.** This opt-in block in `$LOCUS_HOME/config.toml` sets the `*_BASE_URL` or `*_API_BASE` variables you list in `child_env` to one validated `base_url` ([gateway-base-url.md](gateway-base-url.md)). The rules: `https`, or plain `http` only to `127.0.0.1` or `[::1]`; a non-loopback host needs an exact `host:port` in `allowed_hosts`; Locus never forwards a gateway key, token or header.
 - **Don't put the Phantom proxy URL in `base_url`.** It carries a per-session token, so it changes every session, and it would be written to disk. Point `base_url` at a stable gateway, such as a local LiteLLM proxy, instead.
 - **Running it end to end is untested.** The variable handling below is covered by tests, but `phantom exec -- locus exec -- <agent>` has not been run against a live Phantom session.

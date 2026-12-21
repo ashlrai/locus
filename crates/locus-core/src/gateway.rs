@@ -29,6 +29,25 @@ const MAX_ALLOWED_HOSTS: usize = 64;
 const MAX_CHILD_ENV: usize = 8;
 const LOOPBACK_HOSTS: [&str; 2] = ["127.0.0.1", "[::1]"];
 
+/// Every refusal code this module returns. The set is closed and no code
+/// carries input, so a diagnostic may print one verbatim.
+pub const REFUSAL_CODES: [&str; 14] = [
+    "allowlist-invalid",
+    "base-url-invalid",
+    "child-env-invalid",
+    "fragment-not-allowed",
+    "host-not-allowlisted",
+    "host-not-canonical",
+    "http-requires-loopback",
+    "ip-literal-not-allowed",
+    "loopback-name-not-allowed",
+    "path-not-allowed",
+    "port-invalid",
+    "query-not-allowed",
+    "scheme-not-allowed",
+    "userinfo-not-allowed",
+];
+
 /// A validated gateway target. `host` is canonical (IPv6 in brackets).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatewayTarget {
@@ -447,6 +466,24 @@ mod tests {
         ] {
             assert!(!is_base_url_var(bad), "{bad}");
         }
+    }
+
+    /// `REFUSAL_CODES` is what the CLI is allowed to print, so it must list
+    /// exactly the codes this file returns.
+    #[test]
+    fn refusal_codes_list_every_code_this_module_returns() {
+        let source = include_str!("gateway.rs");
+        let mut returned: Vec<&str> = Vec::new();
+        for opener in ["Err(\"", "Refused(\""] {
+            for rest in source.split(opener).skip(1) {
+                let code = rest.split('"').next().unwrap();
+                if !returned.contains(&code) {
+                    returned.push(code);
+                }
+            }
+        }
+        returned.sort_unstable();
+        assert_eq!(returned, REFUSAL_CODES);
     }
 
     #[test]

@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `locus exec`, `locus run` and `locus ci run` now name a refused `[gateway]`
+  block. The warning and the `--strict-creds` error print
+  `provider=gateway source=gateway code=<closed code>` and say that no
+  gateway URL was set and no credential was resolved. They used to print
+  `provider=unknown source=unknown code=unavailable`, which hid the cause
+  that `docs/gateway-base-url.md` documents.
+
+### Removed
+
+- `docs/gateway-base-urls.md`. Its default-behaviour notes moved into
+  `docs/gateway-base-url.md` under "Without the block".
+
 ## [0.8.0] - 2026-12-21
 
 Highlights: native Windows authority brokers, faster MCP requests and fleet polling, improved diagnostic messages, and more portable installers and tests.

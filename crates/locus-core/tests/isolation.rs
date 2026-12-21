@@ -391,7 +391,7 @@ fn call_tool_github_and_vercel_scope_under_pin() {
 #[test]
 fn gateway_and_proxy_variables_from_the_parent_never_reach_the_child() {
     let mut env_guard = EnvGuard::acquire();
-    // docs/gateway-base-urls.md says `locus exec` rebuilds the child env from an
+    // docs/gateway-base-url.md says `locus exec` rebuilds the child env from an
     // allowlist, so a gateway URL or proxy exported in the parent shell is dropped.
     // This pins that behaviour: loosening the allowlist must be a deliberate change.
     let (dir, store) = common::store_home();

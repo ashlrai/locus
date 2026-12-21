@@ -33,6 +33,9 @@ pub(crate) fn cause(issue: &CredentialResolutionIssue, phantom_on_path: bool) ->
             "Phantom credential integration unsupported; use an explicit env:VAR reference and supply its value"
         }
         ("environment", "unavailable") => "environment variable not set; supply the value for the env:VAR reference",
+        ("gateway", code) if locus_core::gateway::REFUSAL_CODES.contains(&code) => {
+            "the [gateway] block in config.toml was refused, so no gateway URL was set and no credential was resolved; fix the block or set enabled = false"
+        }
         (_, "unsupported-mapping") => "no env var mapping for this provider",
         (_, "invalid-adapter-contract") => "community adapter contract rejected",
         _ => "credential unavailable",
@@ -54,6 +57,16 @@ pub(crate) fn describe_unresolved(
     issues
         .iter()
         .map(|issue| {
+            if issue.source == "gateway"
+                && locus_core::gateway::REFUSAL_CODES.contains(&issue.code.as_str())
+            {
+                return format!(
+                    "binding={} provider=gateway source=gateway code={} env=-: {}",
+                    binding.alias,
+                    issue.code,
+                    cause(issue, false)
+                );
+            }
             let mut vars: Vec<String> = Vec::new();
             for p in binding
                 .providers
@@ -178,6 +191,42 @@ mod tests {
             assert!(lines.contains("source=unknown code=unavailable"));
             assert!(lines.contains("env=GH_TOKEN,GITHUB_TOKEN"));
         }
+    }
+
+    #[test]
+    fn a_refused_gateway_block_names_its_source_and_closed_code() {
+        let binding = locus_core::Binding::parse_toml(
+            r#"[binding]
+id = "bnd_diag"
+alias = "diag"
+tenant = "diag"
+[[binding.providers]]
+provider = "github"
+account = "diag"
+credential_ref = "env:GH_TOKEN"
+"#,
+        )
+        .unwrap();
+        for code in locus_core::gateway::REFUSAL_CODES {
+            let lines = describe_unresolved(&binding, &[issue("gateway", "gateway", code)]);
+            assert_eq!(lines.len(), 1);
+            assert!(
+                lines[0].starts_with(&format!(
+                    "binding=diag provider=gateway source=gateway code={code} env=-: the [gateway] block"
+                )),
+                "{}",
+                lines[0]
+            );
+        }
+        // A code outside the closed set is never echoed, gateway source or not.
+        let lines = describe_unresolved(
+            &binding,
+            &[issue("gateway", "gateway", "https://gw.example.com")],
+        );
+        assert_eq!(
+            lines,
+            ["binding=diag provider=unknown source=unknown code=unavailable env=-: credential unavailable"]
+        );
     }
 
     #[test]

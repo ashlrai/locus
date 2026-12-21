@@ -363,7 +363,6 @@ fn extended_operational_docs_commands_and_flags_exist() {
         "docs/dogfood-multi-account.md",
         "docs/exit-codes.md",
         "docs/gateway-base-url.md",
-        "docs/gateway-base-urls.md",
         "docs/hub-integration.md",
         "docs/installer.md",
         "docs/MSRV.md",
