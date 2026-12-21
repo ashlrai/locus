@@ -346,9 +346,17 @@ pub fn inject_keys_for_binding_provider(
 pub fn collect_unresolved_phm_refs(
     store: &crate::store::Store,
 ) -> Result<Vec<CredentialResolutionIssue>> {
+    Ok(unresolved_phm_refs(&store.load_bindings()?))
+}
+
+/// [`collect_unresolved_phm_refs`] over already-loaded bindings, so doctor
+/// reads and parses each binding file once.
+pub(crate) fn unresolved_phm_refs(
+    bindings: &[crate::binding::Binding],
+) -> Vec<CredentialResolutionIssue> {
     let mut unresolved = Vec::new();
-    for binding in store.load_bindings()? {
-        for provider in binding.providers {
+    for binding in bindings {
+        for provider in &binding.providers {
             if matches!(
                 CredentialRef::parse(&provider.credential_ref),
                 CredentialRef::Phantom { .. }
@@ -363,7 +371,7 @@ pub fn collect_unresolved_phm_refs(
     }
     unresolved.sort_by(|a, b| a.provider.cmp(&b.provider));
     unresolved.dedup_by(|a, b| a.provider == b.provider);
-    Ok(unresolved)
+    unresolved
 }
 
 /// Cap on concurrent stdout-reader helper threads (short-lived readers plus

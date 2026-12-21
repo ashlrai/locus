@@ -13,8 +13,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use locus_core::{
-    build_doctor_report, external_approval_authority_enabled, find_workspace, parse_ttl,
-    phantom_on_path, DoctorExternal, Store, VERSION,
+    build_doctor_report, external_approval_authority_enabled, find_workspace,
+    gather_doctor_external, parse_ttl, Store, VERSION,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -534,16 +534,8 @@ async fn api_grant(
 }
 
 fn gather_doctor(s: &Store) -> locus_core::Result<locus_core::DoctorReport> {
-    // Process-cached phantom --version; skip unresolved_phm inventory on the
-    // hot dashboard path (full inventory is for `locus doctor` / forensics).
-    build_doctor_report(
-        s,
-        DoctorExternal {
-            phantom_on_path: phantom_on_path(),
-            unresolved_phm: Vec::new(),
-            cwd: Some(crate::cwd()),
-        },
-    )
+    // Process-cached phantom --version.
+    build_doctor_report(s, gather_doctor_external(crate::cwd()))
 }
 
 fn store_err(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {

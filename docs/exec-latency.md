@@ -317,7 +317,9 @@ validate, drift compare and the executor grant all still gate the child.
 
 Coverage: `Store::audit` keeps the direct path for non-hot call sites and
 is the fallback; `Store::audit_via_broker` is used at the post-child audit
-points in `exec`, `run`, `ci run` and the delegated exec path.
+points in `exec`, `run`, `ci run` and the delegated exec path, and for the
+`verify.session` and `watch.tick` heartbeat records of `locus verify session`
+and `locus watch`.
 `store::tests::audit_via_broker_falls_back_to_direct_write_without_a_broker`
 covers the fallback, and
 `authority_anchor::tests::broker_builds_audit_records_and_marks_or_rejects_executor_ones`

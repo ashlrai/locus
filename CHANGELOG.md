@@ -13,6 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `locus doctor` reads and parses each binding file once instead of twice:
+  the unresolved `phm:` inventory comes from the same pass that counts
+  bindings. The `locus serve` dashboard and a forensics pack built without
+  explicit external facts now report `unresolved_phm` too, matching
+  `locus doctor`.
+- `locus verify session` and `locus watch` build one doctor report instead
+  of two (five passes over the binding store become one, two audit-log scans
+  become one) and append their `verify.session` / `watch.tick` audit record
+  through the live authority broker, as `exec` does, so the fsync is off the
+  probe's exit path. Without a live broker the record is appended and
+  fsynced directly, as before. On an Apple-silicon Mac the probe drops from
+  about 24 ms to about 15 ms.
+
 ### Fixed
 
 - `locus fleet-feed` (and `fleet-feed --dry-run`) no longer creates a missing
@@ -39,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `collect_unresolved_phm_refs` (`phantom_on_path`), plus unread arguments on
   internal CLI and MCP helpers. Behaviour is unchanged: `locus approve grant
   --ttl` and the `serve` grant body still reject a malformed TTL.
+- `DoctorExternal::unresolved_phm` and the `store` argument of
+  `gather_doctor_external`, which now returns the facts directly instead of
+  a `Result`. `build_doctor_report` derives the inventory itself, so callers
+  no longer pre-scan the binding store.
 
 ## [0.8.0] - 2026-12-21
 

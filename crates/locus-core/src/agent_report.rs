@@ -15,9 +15,7 @@
 //!
 //! Never includes secret values — only aliases, digests, scopes, and issue codes.
 
-use crate::doctor::{
-    build_doctor_report, DoctorExternal, DoctorPin, DoctorReport, DoctorVerdict, IssueSeverity,
-};
+use crate::doctor::{DoctorExternal, DoctorPin, DoctorReport, DoctorVerdict, IssueSeverity};
 use crate::store::Store;
 use crate::workspace::find_workspace;
 use crate::VERSION;
@@ -748,8 +746,15 @@ pub fn verify_session(
         .ok()
         .flatten()
         .and_then(|pin| pin.whoami.ok());
-    let doctor = build_doctor_report(store, external)?;
-    let safe_next = compute_safe_next(store, cwd)?;
+    // One doctor report serves both the pack and safe_next. safe_next reads
+    // only the binding count, the `phm:` inventory and the UNSAFE findings,
+    // none of which depend on the Phantom PATH probe, so the report is shared
+    // whenever it describes the same directory. An unreadable binding store
+    // keeps the separate path, where safe_next reports the error itself.
+    let loaded = store.load_bindings();
+    let shared = loaded.is_ok() && external.cwd.as_deref() == Some(cwd);
+    let doctor = crate::doctor::build_doctor_report_with_bindings(store, external, loaded)?;
+    let safe_next = safe_next_with(store, cwd, shared.then_some(&doctor))?;
     let session_ok = doctor.ok && safe_next.ready;
     Ok(SessionVerificationPack {
         kind: "session".into(),
@@ -796,6 +801,17 @@ pub struct SafeNext {
 ///
 /// Priority: init → enter → re_pin → external authorization → doctor_fix → ready.
 pub fn compute_safe_next(store: &Store, cwd: &Path) -> crate::Result<SafeNext> {
+    safe_next_with(store, cwd, None)
+}
+
+/// [`compute_safe_next`], optionally over a doctor report the caller already
+/// built for `cwd` from a readable binding store; without one, the bindings
+/// are read once here and handed to doctor.
+fn safe_next_with(
+    store: &Store,
+    cwd: &Path,
+    shared_doctor: Option<&DoctorReport>,
+) -> crate::Result<SafeNext> {
     let seal_ok = store.seal_key().is_ok();
     if !seal_ok {
         return Ok(SafeNext {
@@ -811,7 +827,13 @@ pub fn compute_safe_next(store: &Store, cwd: &Path) -> crate::Result<SafeNext> {
         });
     }
 
-    let bindings = store.list_bindings()?.len();
+    let (bindings, loaded) = match shared_doctor {
+        Some(doctor) => (doctor.bindings, None),
+        None => {
+            let all = store.load_bindings()?;
+            (all.len(), Some(all))
+        }
+    };
     if bindings == 0 {
         return Ok(SafeNext {
             action: "init".into(),
@@ -962,14 +984,21 @@ pub fn compute_safe_next(store: &Store, cwd: &Path) -> crate::Result<SafeNext> {
 
     // Use doctor's metadata-only evidence across configured bindings. A valid seal
     // cannot make an unavailable credential bridge ready for provider dispatch.
-    let doctor = build_doctor_report(
-        store,
-        DoctorExternal {
-            phantom_on_path: false,
-            unresolved_phm: crate::credential::collect_unresolved_phm_refs(store)?,
-            cwd: Some(cwd.to_path_buf()),
-        },
-    )?;
+    let own_doctor;
+    let doctor = match shared_doctor {
+        Some(doctor) => doctor,
+        None => {
+            own_doctor = crate::doctor::build_doctor_report_with_bindings(
+                store,
+                DoctorExternal {
+                    phantom_on_path: false,
+                    cwd: Some(cwd.to_path_buf()),
+                },
+                Ok(loaded.unwrap_or_default()),
+            )?;
+            &own_doctor
+        }
+    };
     if !doctor.unresolved_phm.is_empty() {
         return Ok(SafeNext {
             action: "doctor_fix".into(),
@@ -1039,6 +1068,7 @@ fn enter_command_for_cwd(cwd: &Path) -> crate::Result<String> {
 mod tests {
     use super::*;
     use crate::binding::{Binding, BindingBody, Policy, ProviderBinding, Scope};
+    use crate::doctor::build_doctor_report;
     use tempfile::tempdir;
 
     fn sample_binding(alias: &str, tenant: &str) -> Binding {
@@ -1064,7 +1094,6 @@ mod tests {
             store,
             DoctorExternal {
                 phantom_on_path: true,
-                unresolved_phm: Vec::new(),
                 cwd: Some(cwd.to_path_buf()),
             },
         )
@@ -1740,7 +1769,6 @@ mod tests {
             dir.path(),
             DoctorExternal {
                 phantom_on_path: false,
-                unresolved_phm: Vec::new(),
                 cwd: Some(dir.path().to_path_buf()),
             },
         )
@@ -1751,6 +1779,67 @@ mod tests {
         assert_eq!(pack.safe_next.action, "enter");
         assert!(!pack.session_ok);
         assert!(!pack.doctor.ok || pack.safe_next.action == "enter");
+    }
+
+    /// verify_session hands its doctor report to safe_next instead of
+    /// building a second one; the answer must be the standalone one in every
+    /// state, including the ones that keep the separate path.
+    #[test]
+    fn verify_session_safe_next_matches_standalone_safe_next() {
+        let dir = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let check = |expected_action: &str| {
+            for (phantom_on_path, doctor_cwd) in [
+                (true, dir.path()),
+                (false, dir.path()),
+                // A report for another directory is not shared.
+                (true, elsewhere.path()),
+            ] {
+                let pack = verify_session(
+                    &store,
+                    dir.path(),
+                    DoctorExternal {
+                        phantom_on_path,
+                        cwd: Some(doctor_cwd.to_path_buf()),
+                    },
+                )
+                .unwrap();
+                assert_eq!(pack.safe_next.action, expected_action);
+                assert_eq!(
+                    pack.safe_next,
+                    compute_safe_next(&store, dir.path()).unwrap()
+                );
+                assert_eq!(pack.session_ok, pack.doctor.ok && pack.safe_next.ready);
+            }
+        };
+
+        check("init"); // no bindings
+        store
+            .save_binding(&sample_binding("acme", "acme-corp"))
+            .unwrap();
+        check("enter");
+        store.pin("acme", dir.path(), None, false).unwrap();
+        check("ready");
+
+        // An unsupported `phm:` reference in any binding blocks readiness.
+        let mut phm = sample_binding("beta", "beta-corp");
+        phm.providers[0].credential_ref = "phm:SAFE_NEXT_SHARED_CANARY".into();
+        store.save_binding(&phm).unwrap();
+        check("doctor_fix");
+
+        // An unreadable binding store stays an error, never a shared report.
+        fs::write(store.bindings_dir().join("broken.toml"), "garbage [[").unwrap();
+        assert!(compute_safe_next(&store, dir.path()).is_err());
+        assert!(verify_session(
+            &store,
+            dir.path(),
+            DoctorExternal {
+                phantom_on_path: true,
+                cwd: Some(dir.path().to_path_buf()),
+            },
+        )
+        .is_err());
     }
 
     #[test]
