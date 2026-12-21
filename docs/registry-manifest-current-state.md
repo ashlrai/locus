@@ -2,12 +2,15 @@
 
 The release asset `locus-adapters-<tag>.json` is an **unsigned** snapshot of
 the built-in adapter catalog. The release workflow runs `locus adapter
-registry export` without `--sign`. It has no configured CI signing setup or
-published registry root; enabling release signing and publishing a root are
+registry export` **without `--sign`** and does not run `verify-manifest` on
+the export. It has no configured CI signing setup or published registry root;
+enabling release signing and publishing a root are
 **unimplemented future work**, not properties of current releases. The
-[trust guide](./registry-trust.md) describes the workflow and trust model;
+[trust guide](./registry-trust.md) describes the workflow and trust model
+(see its [current release status](./registry-trust.md#current-release-status));
 the [v0.5.0 changelog entry](../CHANGELOG.md#050--2026-08-16) records both
-the signing capability and the unsigned release process.
+the signing capability and the unsigned release process, despite its
+“Signed adapter-registry release manifests” heading.
 
 ## What the manifest contains
 
@@ -53,10 +56,13 @@ release artifacts before relying on them.
 
 The CLI already supports an operator signing a separate manifest with an
 operator-provided Ed25519 key and verifying it against an independently
-trusted public key. This optional process is not the release workflow. A valid
+trusted public key. This is an optional operator-managed process, not the
+release workflow; the consumer must independently establish the key holder's
+identity and authority to sign. A valid
 signature authenticates the signed catalog material to the key holder; it
 still does not bind a tag, commit, build, or artifact, authenticate the
 binary, or prevent replay. Key provisioning, root publication, and enabling
-CI signing remain unimplemented; the commented workflow example is a TODO.
-See the [open signing questions](./registry-signing-open-questions.md) for
-unresolved decisions.
+CI signing are **future work**; the commented workflow example is a TODO, not
+an active signing step. Key distribution, rotation, and the transition to
+signed releases are open decisions; see the
+[open signing questions](./registry-signing-open-questions.md).

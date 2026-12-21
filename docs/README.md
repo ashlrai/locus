@@ -88,8 +88,8 @@ Every page in this folder appears once below.
 - [registry-manifest-verification.md](registry-manifest-verification.md): verifying a release manifest
 - [registry-manifest-consumer.md](registry-manifest-consumer.md) and its [checklist](registry-manifest-consumer-checklist.md): consuming a release manifest
 - [registry-unsigned-consumer-guidance.md](registry-unsigned-consumer-guidance.md) and [registry-unsigned-manifest-faq.md](registry-unsigned-manifest-faq.md): unsigned manifests
-- [registry-manifest-current-state.md](registry-manifest-current-state.md), [registry-manifest-provenance.md](registry-manifest-provenance.md), [registry-manifest-ci-role.md](registry-manifest-ci-role.md): current state, provenance, and CI's role
-- [registry-signing-status.md](registry-signing-status.md), [registry-trust-ci-status.md](registry-trust-ci-status.md), [registry-trust-actors.md](registry-trust-actors.md), [registry-trust-faq.md](registry-trust-faq.md): signing and trust status
+- [registry-manifest-current-state.md](registry-manifest-current-state.md), [registry-manifest-provenance.md](registry-manifest-provenance.md), [registry-manifest-ci-role.md](registry-manifest-ci-role.md): current state and signing status, provenance, and CI's role
+- [registry-trust-actors.md](registry-trust-actors.md), [registry-trust-faq.md](registry-trust-faq.md): trust actors and common questions
 - [registry-signing-open-questions.md](registry-signing-open-questions.md), [registry-manifest-verification-questions.md](registry-manifest-verification-questions.md): open questions
 
 ### Dry-run (`--dry-run`)

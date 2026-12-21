@@ -668,22 +668,10 @@ listed verbatim so an agent can jump straight to the right document.
     - Ownership and evidence bar
   - Scope notes
 
-## docs/registry-signing-status.md
-
-- [Adapter registry signing status](https://github.com/ashlrai/locus/blob/main/docs/registry-signing-status.md)
-  - Current releases
-  - Available capability and future work
-
 ## docs/registry-trust-actors.md
 
 - [Adapter registry trust actors](https://github.com/ashlrai/locus/blob/main/docs/registry-trust-actors.md)
   - Boundaries between the roles
-
-## docs/registry-trust-ci-status.md
-
-- [Adapter registry trust: CI status](https://github.com/ashlrai/locus/blob/main/docs/registry-trust-ci-status.md)
-  - What consumers can check today
-  - Signing remains future CI work
 
 ## docs/registry-trust-faq.md
 

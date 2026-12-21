@@ -221,7 +221,7 @@ Hub extension points: re-score using `signals`, require tools when `needs_tool`,
 Still open under verification plane:
 
 - Full team-tier SIEM (continuous remote append, chain verification beyond one-shot webhook)
-- Signed release manifests and a published adapter registry root (see [registry-signing-status.md](./registry-signing-status.md))
+- Signed release manifests and a published adapter registry root (see [registry-manifest-current-state.md](./registry-manifest-current-state.md))
 - Full hard sandbox (seccomp/VM) beyond Linux bubblewrap partial; bounty on seal logic
 
 Shipped as partial M5:
