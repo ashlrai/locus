@@ -128,4 +128,81 @@ mod tests {
             assert!(err.contains("`locus workspace --default <alias>`"), "{err}");
         }
     }
+
+    fn binding(alias: &str) -> Binding {
+        Binding::parse_toml(&format!(
+            "[binding]\nid='bnd_{alias}'\nalias='{alias}'\ntenant='t'\n\
+             [[binding.providers]]\nprovider='github'\naccount='a'\ncredential_ref='env:X'\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn absent_file_is_created_as_a_version_1_workspace() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        write_default_binding(&file, &binding("acme")).unwrap();
+        let cfg = WorkspaceConfig::parse(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(cfg.version, 1);
+        assert_eq!(cfg.default_binding.as_deref(), Some("acme"));
+        assert!(!cfg.require_pin);
+    }
+
+    #[test]
+    fn rewrite_changes_only_default_binding_and_keeps_the_operators_text() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        fs::write(
+            &file,
+            "# team policy\nversion = 1\ndefault_binding = \"personal\" # old\n\
+             allowed_bindings = [\"personal\", \"acme\"]\nrequire_pin = true\n",
+        )
+        .unwrap();
+        write_default_binding(&file, &binding("acme")).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# team policy\n"), "{text}");
+        assert!(text.contains("default_binding = \"acme\" # old"), "{text}");
+        let cfg = WorkspaceConfig::parse(&text).unwrap();
+        assert_eq!(cfg.allowed_bindings, ["personal", "acme"]);
+        assert!(cfg.require_pin);
+        // Writing the same value again is a no-op on content.
+        write_default_binding(&file, &binding("acme")).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+
+    #[test]
+    fn allowlist_accepts_the_binding_id_as_well_as_the_alias() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        fs::write(&file, "allowed_bindings = [\"bnd_acme\"]\n").unwrap();
+        write_default_binding(&file, &binding("acme")).unwrap();
+        assert!(fs::read_to_string(&file)
+            .unwrap()
+            .contains("default_binding = \"acme\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewrite_keeps_the_existing_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        fs::write(&file, "version = 1\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        write_default_binding(&file, &binding("acme")).unwrap();
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+    }
+
+    #[test]
+    fn a_failed_directory_sync_is_reported_not_swallowed() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(".locus.toml");
+        let err = write_default_binding_with_sync(&file, &binding("acme"), |_| {
+            Err(std::io::Error::other("sync boom"))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("sync boom"), "{err}");
+    }
 }
