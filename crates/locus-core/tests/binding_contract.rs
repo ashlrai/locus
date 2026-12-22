@@ -13,6 +13,9 @@
 //!   `verified_community_adapter`, `community_frozen_values`,
 //!   `community_tool_args`) enforces the signed surface, frozen selectors,
 //!   read_only scope and local policy at call time.
+//! - Community credential mapping (`credential::inject_keys_for_binding_provider`)
+//!   injects the secret only under a provider-local `<PROVIDER>_API_KEY|TOKEN|
+//!   ACCESS_TOKEN|SECRET_KEY` key read from a non-reserved `env:` reference.
 
 use ed25519_dalek::SigningKey;
 use locus_core::adapter_registry::{
@@ -516,4 +519,144 @@ fn community_adapter_fails_closed_on_trust_and_identity() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("built-in"), "{err}");
+}
+
+/// `signed_manifest` with a chosen `credential_env`, re-signed so the
+/// envelope stays valid and only the credential mapping is under test.
+fn signed_with_credential_env(
+    id: &str,
+    credential_env: Option<&str>,
+    signing: &SigningKey,
+) -> CommunityAdapterManifest {
+    let mut manifest = signed_manifest(id, &[&format!("{id}.read")], &[], &[], signing);
+    manifest.credential_env = credential_env.map(str::to_string);
+    manifest.entry.signature = Some(sign_entry_material_ed25519(
+        &manifest.signing_material(),
+        signing,
+    ));
+    manifest
+}
+
+fn community_keys(
+    id: &str,
+    credential_env: Option<&str>,
+    credential_ref: &str,
+    signing: &SigningKey,
+) -> locus_core::Result<Vec<String>> {
+    let mut p = provider(id);
+    p.credential_ref = credential_ref.into();
+    let p = p
+        .with_community_adapter(signed_with_credential_env(id, credential_env, signing))
+        .expect("signed fixture attaches");
+    locus_core::credential::inject_keys_for_binding_provider(&p)
+}
+
+#[test]
+fn builtin_providers_inject_their_standard_keys_and_unknown_plain_ones_none() {
+    let keys = |name: &str| {
+        locus_core::credential::inject_keys_for_binding_provider(&provider(name)).unwrap()
+    };
+    assert_eq!(
+        keys("github"),
+        ["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"]
+    );
+    assert_eq!(
+        keys("Vercel"),
+        ["VERCEL_TOKEN"],
+        "provider match ignores case"
+    );
+    // A plain provider with no signed community contract gets no key at all:
+    // the secret is never exported under a guessed name.
+    assert!(keys("linear").is_empty());
+}
+
+#[test]
+fn community_credential_env_maps_only_provider_local_secret_suffixes() {
+    let mut env = EnvGuard::acquire();
+    let signing = SigningKey::from_bytes(&[7u8; 32]);
+    trust_env(&mut env, &signing);
+    let source = "env:LOCUS_TEST_BINDING_CRED";
+
+    for key in [
+        "LINEAR_API_KEY",
+        "LINEAR_TOKEN",
+        "LINEAR_ACCESS_TOKEN",
+        "LINEAR_SECRET_KEY",
+    ] {
+        assert_eq!(
+            community_keys("linear", Some(key), source, &signing).unwrap(),
+            [key],
+            "{key}"
+        );
+    }
+    // Hyphens in the adapter id become underscores in the expected prefix.
+    assert_eq!(
+        community_keys("my-api", Some("MY_API_TOKEN"), source, &signing).unwrap(),
+        ["MY_API_TOKEN"]
+    );
+    // No declared key: nothing is injected (the worker gets no secret).
+    assert!(community_keys("linear", None, source, &signing)
+        .unwrap()
+        .is_empty());
+
+    for key in [
+        // Another provider's slot: a community adapter must not receive (or
+        // shadow) the GitHub token a sibling worker reads.
+        "GITHUB_TOKEN",
+        "OPENAI_API_KEY",
+        // Ambient process variables that change how the child runs.
+        "PATH",
+        "LD_PRELOAD",
+        // Provider-local but not a credential-shaped suffix.
+        "LINEAR_PASSWORD",
+        "LINEAR_API_KEY_EXTRA",
+        "LINEAR_",
+        // Not all-caps.
+        "linear_api_key",
+        "Linear_Token",
+    ] {
+        let err = community_keys("linear", Some(key), source, &signing)
+            .expect_err(key)
+            .to_string();
+        assert!(
+            err.contains("community credential mapping requires a provider-local key"),
+            "{key}: {err}"
+        );
+        assert!(err.contains("locus adapter verify"), "{key}: {err}");
+    }
+    // A provider-local key that lands in the LOCUS_* namespace is refused even
+    // when the suffix is valid.
+    assert!(community_keys("locus-x", Some("LOCUS_X_TOKEN"), source, &signing).is_err());
+}
+
+#[test]
+fn community_credential_source_must_be_a_non_reserved_env_reference() {
+    let mut env = EnvGuard::acquire();
+    let signing = SigningKey::from_bytes(&[7u8; 32]);
+    trust_env(&mut env, &signing);
+
+    // Locus authority material is never a credential source, in any case.
+    for source in [
+        "env:LOCUS_CONTROL_CAPABILITY",
+        "env:locus_control_capability",
+        "env:LOCUS_EXECUTOR_CAPABILITY",
+        "env:LOCUS_SEAL",
+        "env:LOCUS_ADAPTER_TRUST_KEYS",
+        "env:LOCUS_REGISTRY_SIGNING_KEY",
+        // Phantom references have no scoped bridge: fail closed, no fallback.
+        "phm:LINEAR_API_KEY",
+    ] {
+        let err = community_keys("linear", Some("LINEAR_API_KEY"), source, &signing)
+            .expect_err(source)
+            .to_string();
+        assert!(
+            err.contains("credential_ref must be `env:VAR`"),
+            "{source}: {err}"
+        );
+        // The refusal names the rule, never the operator's reference.
+        let var = source.split_once(':').unwrap().1;
+        assert!(!err.contains(var), "{source}: {err}");
+    }
+    // An unparseable reference is refused before any mapping happens.
+    assert!(community_keys("linear", Some("LINEAR_API_KEY"), "env:", &signing).is_err());
 }
