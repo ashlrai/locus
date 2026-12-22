@@ -16,6 +16,8 @@ mod autopin_learned_guard;
 mod autopin_suggest;
 #[path = "binding_add_idempotent.rs"]
 mod binding_add_idempotent;
+#[path = "capability_lifecycle.rs"]
+mod capability_lifecycle;
 #[path = "coverage_home_isolation.rs"]
 mod coverage_home_isolation;
 #[path = "cred_diag_contract.rs"]
@@ -132,6 +134,8 @@ mod regress_closed_issues;
 mod renew_lifecycle;
 #[path = "sample_exec_quiet.rs"]
 mod sample_exec_quiet;
+#[path = "serve_http_contract.rs"]
+mod serve_http_contract;
 #[path = "setup_client_shapes.rs"]
 mod setup_client_shapes;
 #[path = "setup_gemini.rs"]
