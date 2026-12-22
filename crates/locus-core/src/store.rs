@@ -1937,6 +1937,11 @@ impl Store {
             PinSource::Explicit
         };
 
+        // Gate passed and target resolved: start the history entry's git
+        // lookup now so it runs alongside the session and audit writes.
+        let pending_history = write_active
+            .then(|| crate::pin_history::begin_pin(&self.home, cwd))
+            .flatten();
         let key = self.seal_key()?;
         let worker_home = self
             .workers_dir()
@@ -2014,7 +2019,9 @@ impl Store {
                 detail["workspace_override"] = serde_json::json!(true);
             }
             self.audit("session.pin", &binding.alias, Some(detail))?;
-            crate::pin_history::record(&self.home, "pin", Some(&binding.alias), None, cwd);
+            if let Some(history) = pending_history {
+                history.record(&self.home, &binding.alias);
+            }
         }
         Ok(session)
     }
