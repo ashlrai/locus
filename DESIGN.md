@@ -281,15 +281,17 @@ Workspace ──defaults_to──► Binding
 Session ──pinned_to──► Binding   (1:1 exclusive mode)
 ```
 
-**Control API (UDS + CLI), design sketch:**
+**Control API (CLI), as shipped:**
 
 ```
-locus binding list|show|add|edit|rm
-locus tenant list|add
-locus session list|pin|unpin|status
+locus binding list|show|add|rm|migrate-credential-refs
+locus pin | leave | renew | whoami | status   # session control
 locus doctor
-locus graph export            # mermaid / json for debugging
+locus graph export|import|list                # encrypted .locusgraph share
 ```
+
+There is no `locus tenant` or `locus session` command group; tenants live in
+binding files and sessions are driven by the pin commands above.
 
 Shipped surface: daemon-less. The pinning shell supervises a per-pin authority
 broker; there is no `daemon.sock`, UDS control API, or `tenants/`/`principals/`
