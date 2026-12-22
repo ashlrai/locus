@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 type Object<'a> = BTreeMap<String, &'a RawValue>;
@@ -353,18 +353,8 @@ impl Rewrite {
             let mut backup = change.path.as_os_str().to_os_string();
             backup.push(format!(".{stamp}.bak"));
             let backup = PathBuf::from(backup);
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options
-                .open(&backup)
+            locus_core::fs_atomic::write_private_new(&backup, change.original.as_bytes())
                 .with_context(|| format!("create backup {}", backup.display()))?;
-            file.write_all(change.original.as_bytes())?;
-            file.sync_all()?;
             locus_core::fs_atomic::write_replacing(
                 &change.path,
                 change.updated.as_bytes(),
