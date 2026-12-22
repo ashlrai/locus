@@ -38,12 +38,14 @@ fn locus(home: &Path, cwd: &Path, control: bool, args: &[&str]) -> Output {
     cmd.output().expect("locus binary runs")
 }
 
-/// Stub locus-mcp: dump its env (NUL-separated) to `out` and exit 0.
+/// Stub locus-mcp: dump its env (NUL-separated) to `out`, its argv (one per
+/// line) to `out.argv`, and exit 0.
 fn env_recorder(dir: &Path, out: &Path) -> String {
     let script = dir.join("fake-locus-mcp");
+    let out = out.display();
     write_executable_script(
         &script,
-        &format!("#!/bin/sh\n/usr/bin/env -0 > '{}'\n", out.display()),
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{out}.argv'\n/usr/bin/env -0 > '{out}'\n"),
         0o755,
     );
     script.display().to_string()
@@ -250,4 +252,81 @@ fn supervised_under_locus_exec_passes_the_parent_grant_through() {
         "the parent's grant reaches the server"
     );
     assert!(!env.contains_key("LOCUS_CONTROL_CAPABILITY"));
+}
+
+/// `locus mcp --route` forwards every route to the child and implies
+/// `--supervised`; the routing itself is covered in locus-mcp's mcp_protocol.
+#[test]
+fn route_forwards_each_provider_and_implies_supervised() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    init_store(home.path(), cwd.path());
+    let enter = locus(home.path(), cwd.path(), true, &["enter", "personal"]);
+    assert!(enter.status.success(), "enter failed: {enter:?}");
+
+    let out = cwd.path().join("env.bin");
+    let stub = env_recorder(cwd.path(), &out);
+    let run = locus(
+        home.path(),
+        cwd.path(),
+        true,
+        &[
+            "mcp",
+            "--route",
+            "github",
+            "--route",
+            "supabase",
+            "--mcp-bin",
+            &stub,
+        ],
+    );
+    assert!(run.status.success(), "routed launch failed: {run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("supervised as personal"),
+        "stderr: {stderr}"
+    );
+    assert!(run.stdout.is_empty(), "stdout is the MCP channel: {run:?}");
+    assert_eq!(
+        std::fs::read_to_string(cwd.path().join("env.bin.argv")).unwrap(),
+        "--route\ngithub\n--route\nsupabase\n"
+    );
+    assert_eq!(
+        recorded_env(&out)
+            .get("LOCUS_EXECUTOR_CAPABILITY")
+            .map(String::len),
+        Some(64),
+        "--route grants the executor capability like --supervised"
+    );
+}
+
+/// An upstream worker that tries to start `locus mcp` is refused before any
+/// child launches, for either marker and even when the marker is empty.
+#[test]
+fn route_refuses_recursion_markers_before_child_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let marker = cwd.path().join("should-not-launch");
+    let stub = cwd.path().join("fake-locus-mcp");
+    write_executable_script(
+        &stub,
+        &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        0o755,
+    );
+    let stub = stub.display().to_string();
+    for variable in ["LOCUS_MCP_UPSTREAM_CHILD", "LOCUS_WORKER_PROVIDER"] {
+        for value in ["", "1"] {
+            let run = Command::new(env!("CARGO_BIN_EXE_locus"))
+                .args(["mcp", "--route", "github", "--mcp-bin", &stub])
+                .env("LOCUS_HOME", home.path())
+                .env(variable, value)
+                .current_dir(cwd.path())
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(!run.status.success(), "{variable}={value:?}: {run:?}");
+            assert!(String::from_utf8_lossy(&run.stderr).contains("recursive"));
+            assert!(run.stdout.is_empty() && !marker.exists());
+        }
+    }
 }
