@@ -97,34 +97,47 @@ fn pending_approvals(home: &Path) -> Option<usize> {
 /// One pass: keep outcomes among the last `WINDOW` parsed records.
 fn scan(path: &Path) -> anyhow::Result<Option<Vec<Outcome>>> {
     let unavailable = || anyhow::anyhow!("{UNAVAILABLE}");
-    let mut recent = VecDeque::with_capacity(WINDOW);
+    // (position, kind, raw line): only the retained lines are parsed in full,
+    // after the pass. A long log is mostly exec records that fall out of the
+    // window, so parsing each as it streams past built a JSON tree to discard.
+    let mut recent: VecDeque<(usize, &'static str, String)> = VecDeque::with_capacity(WINDOW + 1);
     let present = scan_audit_ops(path, |parsed, op, line| {
         let floor = parsed.saturating_sub(WINDOW);
-        while recent
-            .front()
-            .is_some_and(|o: &Outcome| o.position <= floor)
-        {
+        while recent.front().is_some_and(|(pos, _, _)| *pos <= floor) {
             recent.pop_front();
         }
-        // Only the few exec/run lines need their `detail`; everything else
-        // was validated and classified without building a JSON tree.
         if let Some(kind) = kind(op) {
-            let (result, exit) = match serde_json::from_str::<AuditEvent>(line) {
-                Ok(event) => result_of(&event),
-                Err(_) => (Result::Unknown, None),
+            // Recycle an evicted buffer: no allocation per line once warm.
+            let mut slot = if recent.len() >= WINDOW {
+                recent.pop_front().map(|(_, _, l)| l).unwrap_or_default()
+            } else {
+                String::with_capacity(line.len())
             };
-            recent.push_back(Outcome {
-                position: parsed,
-                kind,
-                result,
-                exit,
-            });
+            slot.clear();
+            slot.push_str(line);
+            recent.push_back((parsed, kind, slot));
         }
         ControlFlow::Continue(())
     })
     .map_err(|_| unavailable())?
     .is_some();
-    Ok(present.then(|| recent.into()))
+    Ok(present.then(|| {
+        recent
+            .into_iter()
+            .map(|(position, kind, line)| {
+                let (result, exit) = match serde_json::from_str::<AuditEvent>(&line) {
+                    Ok(event) => result_of(&event),
+                    Err(_) => (Result::Unknown, None),
+                };
+                Outcome {
+                    position,
+                    kind,
+                    result,
+                    exit,
+                }
+            })
+            .collect()
+    }))
 }
 
 pub(crate) fn run() -> anyhow::Result<()> {
