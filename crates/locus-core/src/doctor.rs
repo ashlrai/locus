@@ -148,10 +148,9 @@ pub fn is_scope_freeze_near_miss(op: &str) -> bool {
     op.contains("scope_freeze")
 }
 
+/// Near miss: an audit op held for approval (`mcp.require_approval`, …).
 pub fn is_require_approval_near_miss(op: &str) -> bool {
     op.contains("require_approval")
-        || op == "mcp.require_approval"
-        || op.ends_with(".require_approval")
 }
 
 /// Incremental near-miss counter: [`count_near_misses`] over a slice and the

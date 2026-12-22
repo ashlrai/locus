@@ -7994,6 +7994,11 @@ fn plan_workspace_file(
     require_pin: bool,
     force: bool,
 ) -> Result<WorkspaceWrite> {
+    // Every name written here must be one a binding can carry. An empty or
+    // malformed `--default` used to be written verbatim, and it also became
+    // the allowlist's only entry, so no binding could be entered there.
+    let default = default.trim().to_string();
+    validate_name_component("--default alias", &default)?;
     let path = dir.join(".locus.toml");
     // Without following a final symlink: a dangling `.locus.toml` link reads
     // as absent through `exists()`, and writing through it created the link's
@@ -8011,7 +8016,11 @@ fn plan_workspace_file(
     if let Some(a) = allow {
         for part in a.split(',') {
             let p = part.trim();
-            if !p.is_empty() && !allowed.iter().any(|x| x == p) {
+            if p.is_empty() {
+                continue;
+            }
+            validate_name_component("--allow alias", p)?;
+            if !allowed.iter().any(|x| x == p) {
                 allowed.push(p.into());
             }
         }

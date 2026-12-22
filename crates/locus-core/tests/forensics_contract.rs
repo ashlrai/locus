@@ -118,3 +118,56 @@ fn detail_is_never_exported_and_corrupt_lines_do_not_break_the_pack() {
     assert!(!body.contains("free text"), "{body}");
     assert_eq!(p.audit_events[0].detail.as_ref().unwrap()["redacted"], true);
 }
+
+/// `near_miss` counts what was blocked in the last 24 hours: calls held for
+/// approval and calls stopped by a scope freeze. Decisions about an approval
+/// (grant, deny, use) and events outside the window are not near misses.
+#[test]
+fn near_miss_counts_only_blocked_calls_inside_the_window() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let now = chrono::Utc::now();
+    let recent = (now - chrono::Duration::hours(1)).to_rfc3339();
+    let old = (now - chrono::Duration::hours(25)).to_rfc3339();
+    let lines: Vec<String> = [
+        (recent.as_str(), "mcp.require_approval", "acme"),
+        (recent.as_str(), "exec.require_approval", "acme"),
+        (recent.as_str(), "mcp.scope_freeze", "acme"),
+        (recent.as_str(), "mcp.scope_freeze", "globex"),
+        // Not blocks.
+        (recent.as_str(), "approval.grant", "acme"),
+        (recent.as_str(), "approval.deny", "acme"),
+        (recent.as_str(), "approval.use", "acme"),
+        (recent.as_str(), "session.pin", "acme"),
+        // Outside the window, or with no usable timestamp.
+        (old.as_str(), "mcp.require_approval", "acme"),
+        (old.as_str(), "mcp.scope_freeze", "acme"),
+        ("yesterday", "mcp.scope_freeze", "acme"),
+    ]
+    .iter()
+    .map(|(ts, op, binding)| json!({"ts": ts, "op": op, "binding": binding}).to_string())
+    .collect();
+    let log = locus_core::audit_events_path(dir.path());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, lines.join("\n") + "\n").unwrap();
+
+    let all = pack(&store, None, None).near_miss;
+    assert_eq!(all.window_hours, 24);
+    assert_eq!((all.require_approval, all.scope_freeze), (2, 2));
+    assert_eq!(all.count, 4, "count is the sum of both kinds");
+
+    // The binding filter is exact, and applies to the counters too.
+    let acme = pack(&store, Some("acme"), None).near_miss;
+    assert_eq!(
+        (acme.require_approval, acme.scope_freeze, acme.count),
+        (2, 1, 3)
+    );
+    let globex = pack(&store, Some("globex"), None).near_miss;
+    assert_eq!(
+        (globex.require_approval, globex.scope_freeze, globex.count),
+        (0, 1, 1)
+    );
+
+    // `--last` narrows the exported events, never the near-miss window.
+    assert_eq!(pack(&store, None, Some(1)).near_miss, all);
+}

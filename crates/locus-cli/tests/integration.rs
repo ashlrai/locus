@@ -166,6 +166,8 @@ mod verify_session_stream_contract;
 mod watch_heartbeat;
 #[path = "whoami_credential_present.rs"]
 mod whoami_credential_present;
+#[path = "workspace_cmd_contract.rs"]
+mod workspace_cmd_contract;
 
 #[test]
 fn all_cli_integration_files_are_registered() {

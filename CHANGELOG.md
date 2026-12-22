@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `locus workspace --default ""` (or a name with spaces, `/` or `..`, in
+  `--default` or `--allow`) wrote the name into `.locus.toml` and exited 0.
+  An empty default also became the only allowlist entry, so every
+  `locus enter <alias>` in that directory was refused. Such names are now
+  rejected with the binding-name rule and nothing is written; `--dry-run`
+  refuses the same way.
 - The bash hook (`eval "$(locus hook bash)"`) with `LOCUS_AUTO_ENTER=1` ran
   `locus enter` from `PROMPT_COMMAND` before every prompt, so each prompt
   minted a new pin (a fresh session id, a `session.pin` audit record and an
