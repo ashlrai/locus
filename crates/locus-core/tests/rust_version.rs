@@ -8,12 +8,11 @@
 //!   notes) name the same floor,
 //! - the npm wrappers' cargo-fallback messages name the same floor.
 
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::repo_root;
 
 fn read(rel: &str) -> String {
     std::fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))

@@ -13,7 +13,6 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 use tempfile::tempdir;
 
@@ -24,33 +23,9 @@ use common::{
     rpc_tools_call, tool_result_text, wait_until_healthy,
 };
 
-/// Pin one control capability for the whole test process (env-derived brokers
-/// stay consistent) and share it with every spawned server.
+/// Synthetic operator capability, shared only with these scratch stores.
 fn control_cap() -> &'static str {
-    static CAP: OnceLock<String> = OnceLock::new();
-    CAP.get_or_init(|| {
-        if let Ok(v) = std::env::var("LOCUS_CONTROL_CAPABILITY") {
-            if !v.trim().is_empty() {
-                return v;
-            }
-        }
-        // 32 bytes lowercase hex — the shape decode_capability requires.
-        let mut state: u64 = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos() as u64
-            ^ u64::from(std::process::id());
-        let cap: String = (0..64)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                char::from_digit(((state >> 32) % 16) as u32, 16).unwrap()
-            })
-            .collect();
-        std::env::set_var("LOCUS_CONTROL_CAPABILITY", &cap);
-        cap
-    })
+    common::fixed_control_cap("57")
 }
 
 struct MtServer {
