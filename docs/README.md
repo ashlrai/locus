@@ -86,8 +86,7 @@ Every page in this folder appears once below.
 - [adapter-sdk.md](adapter-sdk.md): adapter SDK and manifest
 - [registry-trust.md](registry-trust.md): adapter registry release manifests
 - [registry-manifest-verification.md](registry-manifest-verification.md): verifying a release manifest
-- [registry-manifest-consumer.md](registry-manifest-consumer.md) and its [checklist](registry-manifest-consumer-checklist.md): consuming a release manifest
-- [registry-unsigned-consumer-guidance.md](registry-unsigned-consumer-guidance.md): unsigned manifests
+- [registry-manifest-consumer.md](registry-manifest-consumer.md) and its [checklist](registry-manifest-consumer-checklist.md): consuming the unsigned release manifest
 - [registry-manifest-current-state.md](registry-manifest-current-state.md), [registry-manifest-provenance.md](registry-manifest-provenance.md), [registry-manifest-ci-role.md](registry-manifest-ci-role.md): current state and signing status, provenance, and CI's role
 - [registry-trust-actors.md](registry-trust-actors.md), [registry-trust-faq.md](registry-trust-faq.md): trust actors and common questions, including unsigned manifests
 - [registry-signing-open-questions.md](registry-signing-open-questions.md), [registry-manifest-verification-questions.md](registry-manifest-verification-questions.md): open questions

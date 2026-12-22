@@ -697,12 +697,6 @@ listed verbatim so an agent can jump straight to the right document.
   - What verify-manifest proves
   - Non-goals
 
-## docs/registry-unsigned-consumer-guidance.md
-
-- [Consuming an unsigned adapter registry manifest](https://github.com/ashlrai/locus/blob/main/docs/registry-unsigned-consumer-guidance.md)
-  - Decide whether the check is enough
-  - Interpret the result
-
 ## docs/release-automation.md
 
 - [Release automation](https://github.com/ashlrai/locus/blob/main/docs/release-automation.md)

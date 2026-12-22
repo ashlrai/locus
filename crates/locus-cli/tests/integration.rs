@@ -126,8 +126,6 @@ mod registry_signing_open_questions;
 mod registry_trust_actors;
 #[path = "registry_trust_faq.rs"]
 mod registry_trust_faq;
-#[path = "registry_unsigned_consumer_guidance.rs"]
-mod registry_unsigned_consumer_guidance;
 #[path = "regress_closed_issues.rs"]
 mod regress_closed_issues;
 #[path = "renew_lifecycle.rs"]
