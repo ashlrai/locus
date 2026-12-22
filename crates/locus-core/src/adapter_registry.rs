@@ -860,20 +860,20 @@ pub fn sign_release_manifest(m: &mut ReleaseManifest, key_id: &str, signing_key:
 pub fn parse_ed25519_signing_key(raw: &str) -> Result<SigningKey> {
     let s = raw.trim();
     if s.is_empty() {
-        return Err(LocusError::msg("ed25519 signing key is empty"));
+        return Err(LocusError::msg("ed25519 signing key is empty: the key file or LOCUS_REGISTRY_SIGNING_KEY holds no text; put the 32-byte seed in it as base64 (a new one: `openssl rand -base64 32`)"));
     }
     let bytes = if crate::seal::is_hex_of_len(s, 64) {
-        hex::decode(s).map_err(|_| LocusError::msg("ed25519 signing key: bad hex"))?
+        hex::decode(s).map_err(|_| LocusError::msg("ed25519 signing key is not valid hex: use exactly 64 hex characters, or base64 of the 32-byte seed (a new one: `openssl rand -base64 32`)"))?
     } else {
         B64.decode(s).map_err(|_| {
             LocusError::msg(
-                "ed25519 signing key must be standard base64 or 64-hex of the 32-byte seed",
+                "ed25519 signing key must be standard base64 or 64-hex of the 32-byte seed; generate one with `openssl rand -base64 32`",
             )
         })?
     };
     if bytes.len() != 32 {
         return Err(LocusError::msg(format!(
-            "ed25519 signing key must decode to 32 bytes, got {}",
+            "ed25519 signing key must decode to 32 bytes, got {}; generate a valid one with `openssl rand -base64 32`",
             bytes.len()
         )));
     }
@@ -947,7 +947,7 @@ pub fn parse_release_manifest(json_src: &str) -> Result<ReleaseManifest> {
     for a in &m.adapters {
         let id = a.id.trim();
         if id.is_empty() {
-            return Err(LocusError::msg("release manifest adapter has empty id"));
+            return Err(LocusError::msg("release manifest adapter has empty id: every adapter entry needs a non-empty `id`; fix the manifest and re-run `locus adapter registry export --sign --key <ed25519-key-file>`"));
         }
         if !seen.insert(id.to_ascii_lowercase()) {
             return Err(LocusError::msg(format!(
@@ -1935,7 +1935,10 @@ name = "Empty"
             !err.contains(bad),
             "error must not echo key material: {err}"
         );
-        assert!(parse_ed25519_signing_key("").is_err());
-        assert!(parse_ed25519_signing_key(&B64.encode([1u8; 16])).is_err());
+        // Every refusal names how to make a usable key.
+        for raw in ["", "   ", &B64.encode([1u8; 16]), "not*base64*"] {
+            let err = parse_ed25519_signing_key(raw).unwrap_err().to_string();
+            assert!(err.contains("openssl rand -base64 32"), "{err}");
+        }
     }
 }

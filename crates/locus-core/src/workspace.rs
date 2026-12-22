@@ -190,7 +190,7 @@ pub fn stage_file_replace(target: &Path, contents: &[u8]) -> Result<StagedFile> 
     let name = target
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| LocusError::msg(format!("invalid file path {}", target.display())))?;
+        .ok_or_else(|| LocusError::msg(format!("invalid file path {}: it must end in a UTF-8 file name; pass a path like ./.locus.toml", target.display())))?;
     let tmp = dir.join(format!(
         ".{name}.tmp-{}-{}",
         std::process::id(),
