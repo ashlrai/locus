@@ -1594,7 +1594,7 @@ fn http_mcp_capabilities(scope: &RequestScope) -> Value {
     if let Some(t) = &scope.tenant {
         return http_mcp_capabilities_tenant(scope, t);
     }
-    let _ = maybe_mcp_auto_pin();
+    maybe_mcp_auto_pin();
 
     let pin = match store() {
         Ok(s) => {
@@ -2662,7 +2662,7 @@ fn handle_initialize(params: &Value, scope: &RequestScope) -> Value {
     // Advisory auto-pin probe once at MCP start (see maybe_mcp_auto_pin): it
     // audits the workspace default but never pins — instructions reflect the
     // operator-controlled pin state only.
-    let _ = maybe_mcp_auto_pin();
+    maybe_mcp_auto_pin();
 
     // Anchor adoption: an explicit initialize re-anchors this MCP session to
     // the current healthy pinned identity (the identity a human already made
@@ -3026,7 +3026,7 @@ fn env_truthy_cwd(key: &str) -> bool {
 ///
 /// MCP auto-pin is **advisory only — the server never pins**. The
 /// `LOCUS_AUTO_PIN` / `LOCUS_MCP_AUTO_PIN` / workspace knobs are parsed, but
-/// `Store::pin_auto_delegated` refuses: pinning requires operator authority,
+/// the server refuses ([`Store::auto_pin_refusal`]): pinning requires operator authority,
 /// and an agent-facing process cannot self-issue session authority (the
 /// workspace `.locus.toml` is repo-local and agent-writable, and executor
 /// grants are bound to an operator-supervised launch). Pending an explicit
@@ -3038,36 +3038,36 @@ fn env_truthy_cwd(key: &str) -> bool {
 /// - Audits `session.auto_pin_denied` with the honest refusal reason
 /// - Leaves the session unpinned (control tools + `locus_request_pin` only)
 /// - At most once per process (initialize and/or first tools/list)
-fn maybe_mcp_auto_pin() -> Option<String> {
+fn maybe_mcp_auto_pin() {
     if AUTO_PIN_ATTEMPTED.swap(true, Ordering::SeqCst) {
-        return None;
+        return;
     }
 
     let s = match store() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("locus-mcp: auto-pin skipped (store): {e:#}");
-            return None;
+            return;
         }
     };
 
     // Already pinned → nothing to do; check before the config/workspace probe
     // so a pinned initialize skips the .locus.toml walk entirely.
     match s.active_session() {
-        Ok(Some(_)) => return None,
+        Ok(Some(_)) => return,
         Ok(None) => {}
         Err(e) => {
             eprintln!("locus-mcp: auto-pin skipped (active session): {e}");
-            return None;
+            return;
         }
     }
 
     match mcp_auto_pin_policy_enabled(s.home()) {
         Ok(true) => {}
-        Ok(false) => return None,
+        Ok(false) => return,
         Err(e) => {
             eprintln!("locus-mcp: auto-pin blocked (workspace): {e}");
-            return None;
+            return;
         }
     }
 
@@ -3076,10 +3076,12 @@ fn maybe_mcp_auto_pin() -> Option<String> {
         Ok(ws) => ws,
         Err(e) => {
             eprintln!("locus-mcp: auto-pin blocked (workspace): {e}");
-            return None;
+            return;
         }
     };
-    let (_, ref cfg) = ws?;
+    let Some((_, cfg)) = ws else {
+        return;
+    };
     // Only pin when workspace declares require_pin or default_binding.
     let has_default = cfg
         .default_binding
@@ -3087,52 +3089,26 @@ fn maybe_mcp_auto_pin() -> Option<String> {
         .map(|a| !a.trim().is_empty())
         .unwrap_or(false);
     if !cfg.require_pin && !has_default {
-        return None;
+        return;
     }
 
     // Advisory-only resolve so the audit records which binding the workspace
     // suggested. Read-only: never forces past the allowlist, never pins.
     let advisory = s.resolve_auto_pin(&cwd).ok();
-    match s.pin_auto_delegated(&cwd, Some("mcp-auto".into()), false) {
-        Ok(session) => {
-            // Unreachable today: pin_auto_delegated always refuses. Kept so a
-            // future operator-delegation design slots in with the audit trail
-            // already wired.
-            let _ = s.audit_deferred(
-                "session.auto_pin",
-                &session.binding_alias,
-                Some(json!({
-                    "session_id": session.session_id,
-                    "tenant": session.tenant,
-                    "source": session.source,
-                    "client": session.client,
-                    "cwd": cwd.display().to_string(),
-                    "reason": "mcp_auto_pin",
-                })),
-            );
-            eprintln!(
-                "locus-mcp: auto-pinned `{}` (tenant {}) from workspace",
-                session.binding_alias, session.tenant
-            );
-            Some(session.binding_alias)
-        }
-        Err(e) => {
-            // Honest fail-closed: leave unpinned, audit the refusal, and point
-            // agents at control tools + locus_request_pin.
-            let advisory_alias = advisory.as_ref().map(|t| t.alias.as_str());
-            let _ = s.audit_deferred(
-                "session.auto_pin_denied",
-                advisory_alias.unwrap_or("-"),
-                Some(json!({
-                    "cwd": cwd.display().to_string(),
-                    "advisory_binding": advisory_alias,
-                    "reason": e.to_string(),
-                })),
-            );
-            eprintln!("locus-mcp: auto-pin unavailable (staying unpinned): {e}");
-            None
-        }
-    }
+    let advisory_alias = advisory.as_ref().map(|t| t.alias.as_str());
+    // Honest fail-closed: leave unpinned, audit the refusal, and point agents
+    // at control tools + locus_request_pin.
+    let refusal = Store::auto_pin_refusal();
+    let _ = s.audit_deferred(
+        "session.auto_pin_denied",
+        advisory_alias.unwrap_or("-"),
+        Some(json!({
+            "cwd": cwd.display().to_string(),
+            "advisory_binding": advisory_alias,
+            "reason": refusal.to_string(),
+        })),
+    );
+    eprintln!("locus-mcp: auto-pin unavailable (staying unpinned): {refusal}");
 }
 
 // ─── Resources ──────────────────────────────────────────────────────────────
@@ -3159,7 +3135,7 @@ fn pin_label_for_catalog(scope: &RequestScope) -> String {
 fn handle_resources_list(scope: &RequestScope) -> std::result::Result<Value, Value> {
     // Run the once-per-process advisory auto-pin probe before describing resources.
     if scope.tenant.is_none() {
-        let _ = maybe_mcp_auto_pin();
+        maybe_mcp_auto_pin();
     }
     let pin = pin_label_for_catalog(scope);
     Ok(json!({
@@ -3201,7 +3177,7 @@ fn handle_resources_read(
 ) -> std::result::Result<Value, Value> {
     // Run the once-per-process advisory auto-pin probe (if initialize was skipped).
     if scope.tenant.is_none() {
-        let _ = maybe_mcp_auto_pin();
+        maybe_mcp_auto_pin();
     }
     let uri = params
         .get("uri")
@@ -3325,7 +3301,7 @@ fn resource_bindings_json(scope: &RequestScope) -> std::result::Result<Value, Va
 
 fn handle_prompts_list(scope: &RequestScope) -> std::result::Result<Value, Value> {
     if scope.tenant.is_none() {
-        let _ = maybe_mcp_auto_pin();
+        maybe_mcp_auto_pin();
     }
     let pin = pin_label_for_catalog(scope);
     Ok(json!({
@@ -3342,7 +3318,7 @@ fn handle_prompts_list(scope: &RequestScope) -> std::result::Result<Value, Value
 
 fn handle_prompts_get(params: &Value, scope: &RequestScope) -> std::result::Result<Value, Value> {
     if scope.tenant.is_none() {
-        let _ = maybe_mcp_auto_pin();
+        maybe_mcp_auto_pin();
     }
     let name = params
         .get("name")
@@ -3679,7 +3655,7 @@ fn handle_binding_tools_list(scope: &RequestScope) -> std::result::Result<Value,
     // Advisory auto-pin probe when still unpinned (once per process; never
     // grants authority). Tenant scopes never touch the global pin.
     if scope.tenant.is_none() {
-        let _ = maybe_mcp_auto_pin();
+        maybe_mcp_auto_pin();
     }
 
     let s = store().map_err(|e| rpc_error(-32000, e.to_string()))?;

@@ -2153,7 +2153,7 @@ impl Store {
         )
     }
 
-    /// Auto-pin requested by an agent/MCP runtime — always refused.
+    /// Why an auto-pin requested by an agent/MCP runtime is always refused.
     ///
     /// Workspace `.locus.toml` defaults and the `LOCUS_AUTO_PIN` /
     /// `LOCUS_MCP_AUTO_PIN` knobs are advisory hints only: the workspace file
@@ -2163,18 +2163,13 @@ impl Store {
     /// session it minted for itself. Until an explicit operator-delegation
     /// design exists, this fails closed with an honest error instead of a
     /// transient-looking "unavailable".
-    pub fn pin_auto_delegated(
-        &self,
-        _cwd: &Path,
-        _client: Option<String>,
-        _force: bool,
-    ) -> Result<Session> {
-        Err(LocusError::msg(
+    pub fn auto_pin_refusal() -> LocusError {
+        LocusError::msg(
             "auto-pin requires operator delegation, which is not available: an agent/MCP \
              process cannot self-issue session authority (workspace `.locus.toml` defaults \
              are advisory hints only) — a human must run `locus enter <alias>` or \
              `locus pin <alias>`",
-        ))
+        )
     }
 
     /// The operator pin in `sessions/active.json`, ignoring any
@@ -7661,36 +7656,13 @@ default_binding = "acme"
     }
 
     #[test]
-    fn pin_auto_delegated_refuses_with_honest_operator_delegation_error() {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path().join("home")).unwrap();
-        store
-            .save_binding(&sample_binding("acme", "acme-corp", "p1"))
-            .unwrap();
-        let project = dir.path().join("proj");
-        fs::create_dir_all(&project).unwrap();
-        // Even a fully operator-shaped workspace (default + allowlist) cannot
-        // let an agent/MCP runtime self-pin.
-        fs::write(
-            project.join(".locus.toml"),
-            r#"
-version = 1
-default_binding = "acme"
-allowed_bindings = ["acme"]
-"#,
-        )
-        .unwrap();
-        let err = store
-            .pin_auto_delegated(&project, Some("mcp-auto".into()), false)
-            .unwrap_err()
-            .to_string();
+    fn auto_pin_refusal_is_an_honest_operator_delegation_error() {
+        let err = Store::auto_pin_refusal().to_string();
         assert!(
             err.contains("auto-pin requires operator delegation"),
             "unexpected: {err}"
         );
         assert!(err.contains("locus enter"), "unexpected: {err}");
-        // Fail closed: nothing was pinned.
-        assert!(store.active_session().unwrap().is_none());
     }
 
     #[test]
