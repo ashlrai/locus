@@ -1476,12 +1476,16 @@ fn raw_error_hint(e: &anyhow::Error) -> Option<String> {
                 "a file or directory Locus needs is missing; run `locus doctor` to check $LOCUS_HOME, or `locus quickstart` for a fresh setup"
             }
             ErrorKind::PermissionDenied => {
-                "Locus cannot access a path it needs; check ownership of $LOCUS_HOME (default ~/.locus) and run `locus doctor`"
+                "Locus cannot read or write a path it needs under $LOCUS_HOME (default ~/.locus); \
+                 check ownership with `ls -la \"${LOCUS_HOME:-$HOME/.locus}\"`, restore owner access with \
+                 `chmod -R u+rwX \"${LOCUS_HOME:-$HOME/.locus}\"`, then run `locus doctor`"
             }
             _ => return None,
         },
-        locus_core::LocusError::TomlDe(_) | locus_core::LocusError::TomlSer(_) => {
-            "a TOML file is malformed; fix the line above, or review the binding with `locus binding show <alias>`"
+        // Serialization failures are not operator-fixable; only parse errors get a hint.
+        locus_core::LocusError::TomlDe(_) => {
+            "a TOML file Locus reads is malformed at the line named above; `locus doctor` names the \
+             config, binding and workspace files it cannot parse — fix that line or move the file aside"
         }
         locus_core::LocusError::Json(_) => {
             "a JSON state file is unreadable; run `locus doctor` to find it"
@@ -2762,6 +2766,28 @@ fn migrate_credential_refs(
     Ok(s.migrate_legacy_credential_refs(alias, write)?)
 }
 
+/// `.locus.toml` names a default binding this store does not have: one
+/// message with the file, what exists, and the three ways out.
+fn workspace_default_missing(s: &Store, policy: &Path, missing: &str) -> anyhow::Error {
+    let known = s
+        .list_bindings()
+        .map(|list| list.into_iter().map(|b| b.alias).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let known = if known.is_empty() {
+        "none yet".to_string()
+    } else {
+        known.join(", ")
+    };
+    anyhow!(
+        "{} sets default_binding = \"{missing}\", but no binding by that name exists here \
+         (known aliases: {known}); create it with `locus binding add {}`, point the workspace \
+         at an existing binding with `locus workspace --default <alias> --force`, or run \
+         `locus enter <alias>`",
+        policy.display(),
+        locus_core::recovery::alias_or_placeholder(missing)
+    )
+}
+
 fn with_alias_suggestions(s: &Store, err: locus_core::LocusError) -> anyhow::Error {
     if let locus_core::LocusError::BindingNotFound(missing) = &err {
         let add_alias = locus_core::recovery::alias_or_placeholder(missing);
@@ -2805,21 +2831,16 @@ fn with_auto_alias_suggestions(
         locus_core::LocusError::BindingNotFound(missing) => Some(missing.clone()),
         _ => None,
     };
-    let out = with_alias_suggestions(s, err);
-    let Some(missing) = missing else {
-        return out;
-    };
-    match find_workspace(cwd) {
-        Ok(Some((path, cfg))) if cfg.default_binding.as_deref() == Some(missing.as_str()) => out
-            .context(format!(
-                "{} sets default_binding = \"{missing}\", which is not configured here; \
-                 create it (`locus binding add {missing}`), point the workspace at an \
-                 existing binding (`locus workspace --default <alias> --force`), or \
-                 `locus enter <alias>`",
-                path.display()
-            )),
-        _ => out,
+    if let Some(missing) = missing {
+        if let Ok(Some((path, cfg))) = find_workspace(cwd) {
+            if cfg.default_binding.as_deref() == Some(missing.as_str()) {
+                // Replaces the generic not-found text rather than wrapping it:
+                // the chain would repeat "create it with `locus binding add`".
+                return workspace_default_missing(s, &path, &missing);
+            }
+        }
     }
+    with_alias_suggestions(s, err)
 }
 
 /// Local identity dashboard HTTP server (blocks until Ctrl-C).
@@ -12081,6 +12102,9 @@ mod alias_ux_tests {
         );
         // The underlying alias listing is kept.
         assert!(msg.contains("known aliases: personal"), "{msg}");
+        // One message, not the workspace text wrapped around the generic one.
+        assert_eq!(msg.matches("locus binding add").count(), 1, "{msg}");
+        assert!(!msg.contains("binding not found:"), "{msg}");
 
         // An alias that did not come from the workspace gets no workspace text.
         let err =
@@ -12286,6 +12310,15 @@ mod ttl_and_client_add_tests {
             let err = resolve_add_answers(&args).unwrap_err().to_string();
             assert!(err.contains("invalid credential_ref"), "{raw}: {err}");
         }
+        // Release builds of locus-core reject `test:` with its own reason.
+        let mut args = full_args();
+        args.credential_ref = Some("test:x".into());
+        let err = resolve_add_answers(&args).unwrap_err().to_string();
+        assert!(
+            err.contains("`test:` refs exist only for Locus's own unit tests"),
+            "{err}"
+        );
+        assert!(err.contains("--credential-ref env:GH_TOKEN"), "{err}");
         // Conservative bare Phantom name → did-you-mean, still rejected.
         let mut args = full_args();
         args.credential_ref = Some("MYSECRET".into());
@@ -13362,10 +13395,18 @@ mod json_parse_error_tests {
             "Permission denied (os error 13)",
         ))
         .into();
-        assert!(super::format_human_error(&denied, false).contains("$LOCUS_HOME"));
+        let denied = super::format_human_error(&denied, false);
+        assert!(denied.contains("$LOCUS_HOME"), "{denied}");
+        assert!(
+            denied.contains("`chmod -R u+rwX \"${LOCUS_HOME:-$HOME/.locus}\"`"),
+            "{denied}"
+        );
         let toml: anyhow::Error =
             LocusError::from(toml::from_str::<toml::Value>("[").unwrap_err()).into();
-        assert!(super::format_human_error(&toml, false).contains("locus binding show"));
+        let toml = super::format_human_error(&toml, false);
+        assert!(toml.starts_with("TOML parse error at line 1"), "{toml}");
+        assert_eq!(toml.lines().count(), 2, "error line + hint only: {toml}");
+        assert!(toml.contains("`locus doctor` names the"), "{toml}");
         let json: anyhow::Error =
             LocusError::from(serde_json::from_str::<u8>("x").unwrap_err()).into();
         assert!(super::format_human_error(&json, false).contains("`locus doctor`"));

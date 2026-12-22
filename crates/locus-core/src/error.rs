@@ -85,7 +85,7 @@ pub enum LocusError {
     #[error("io: {0}")]
     Io(std::io::Error),
 
-    #[error("toml: {0}")]
+    #[error("{}", toml_summary(.0))]
     TomlDe(toml::de::Error),
 
     #[error("toml serialize: {0}")]
@@ -182,8 +182,32 @@ impl LocusError {
     }
 }
 
+/// One line: `TOML parse error at line 1, column 22: invalid array, expected `]``.
+/// toml's own Display appends a multi-line excerpt of the source; that breaks
+/// the one-line `error:` contract and can echo file content (a value pasted
+/// into the wrong file) into terminals and logs, so it is dropped here.
+fn toml_summary(e: &toml::de::Error) -> String {
+    let display = e.to_string();
+    let at = display
+        .lines()
+        .next()
+        .filter(|line| line.starts_with("TOML parse error"))
+        .unwrap_or("TOML parse error");
+    let what: Vec<&str> = e
+        .message()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if what.is_empty() {
+        at.to_string()
+    } else {
+        format!("{at}: {}", what.join(", "))
+    }
+}
+
 /// `Permission denied`, not `Permission denied (os error 13)`.
-fn io_reason(e: &std::io::Error) -> String {
+pub(crate) fn io_reason(e: &std::io::Error) -> String {
     let s = e.to_string();
     match s.split_once(" (os error") {
         Some((head, _)) => head.to_string(),
@@ -309,6 +333,17 @@ mod tests {
         for err in [&io, &json, &toml] {
             assert!(std::error::Error::source(err).is_none(), "{err}");
         }
+    }
+
+    #[test]
+    fn toml_parse_errors_are_one_line_without_a_source_excerpt() {
+        let src = "token = \"do-not-echo\" trailing\n";
+        let err = LocusError::from(toml::from_str::<toml::Value>(src).unwrap_err()).to_string();
+        assert!(err.starts_with("TOML parse error at line "), "{err}");
+        assert!(err.contains("expected"), "{err}");
+        assert!(!err.contains('\n'), "{err}");
+        assert!(!err.contains("do-not-echo"), "{err}");
+        assert!(!err.contains(" | "), "{err}");
     }
 
     #[test]

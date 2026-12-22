@@ -364,6 +364,36 @@ fn empty_and_malformed_control_capability_name_exact_fix_commands() {
 }
 
 #[test]
+fn live_broker_refusing_this_shell_capability_names_the_mismatch_not_a_re_enter_loop() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    // init starts the authority broker with the persisted capability.
+    let cap = init_samples(home.path(), cwd.path());
+    assert_ne!(cap, CAP);
+
+    // A shell holding a different capability is refused by that live broker
+    // (no pin yet, so this is the broker start path, not pin teardown).
+    let err = stderr_str(&run_locus(
+        home.path(),
+        cwd.path(),
+        Some(CAP),
+        &[("LOCUS_AUTHORITY_BROKER_START_TIMEOUT_MS", "500")],
+        &["enter", "personal"],
+    ));
+    assert!(
+        err.contains("is running but refused this shell's control capability"),
+        "{err}"
+    );
+    assert!(
+        err.contains("does not match the persisted one") && err.contains("control_capability"),
+        "{err}"
+    );
+    assert!(err.contains("eval \"$(locus hook zsh)\""), "{err}");
+    // Not the old false claim that no broker exists.
+    assert!(!err.contains("no supervised broker owns"), "{err}");
+}
+
+#[test]
 fn capability_persist_without_env_names_exact_fix_commands() {
     let home = tempfile::tempdir().unwrap();
     let cwd = tempfile::tempdir().unwrap();
@@ -475,6 +505,14 @@ fn workspace_conflict_and_malformed_policy_name_exact_fix_commands() {
         malformed.contains("workspace policy malformed"),
         "{malformed}"
     );
+    // One line naming the position, without toml's source excerpt.
+    assert!(
+        malformed.contains(": TOML parse error at line 1, column "),
+        "{malformed}"
+    );
+    assert!(!malformed.contains(": toml: "), "{malformed}");
+    assert!(!malformed.contains("[broken"), "{malformed}");
+    assert_eq!(malformed.trim_end().lines().count(), 1, "{malformed}");
     assert!(malformed.contains("Locus fails closed"), "{malformed}");
     assert!(
         malformed.contains("`locus workspace --default <alias> --force`"),
@@ -1429,19 +1467,21 @@ fn capability_mismatch_and_dead_anchor_name_exact_fix_commands() {
     assert!(err.contains("`locus capability unpersist`"), "{err}");
     assert!(!err.contains(&other), "capability value leaked: {err}");
 
-    // A capability that matches no live broker used to end at a bare
-    // "human re-pin required".
+    // The broker init started refuses the other capability. This used to
+    // claim no broker existed and send the operator to `locus enter`.
     let err = stderr_str(&run_locus(
         home.path(),
         cwd.path(),
         Some(&other),
-        &[],
+        &[("LOCUS_AUTHORITY_BROKER_START_TIMEOUT_MS", "500")],
         &["capability", "persist"],
     ));
     assert!(
-        err.contains("human re-pin required: run `locus enter <alias>` from an operator shell"),
+        err.contains("is running but refused this shell's control capability"),
         "{err}"
     );
+    assert!(err.contains("`eval \"$(locus hook zsh)\"`"), "{err}");
+    assert!(!err.contains("supervised `locus exec`"), "{err}");
     assert!(!err.contains(&other), "capability value leaked: {err}");
 }
 

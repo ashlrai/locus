@@ -612,7 +612,18 @@ fn open_lock(path: &Path, create: bool) -> std::io::Result<File> {
     options.create(create).read(true).write(true);
     #[cfg(unix)]
     options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    options.open(path)
+    // Every bindings read takes this lock first, so an unreadable bindings
+    // directory surfaces here: name the path, keep the kind for callers.
+    options.open(path).map_err(|e| {
+        std::io::Error::new(
+            e.kind(),
+            format!(
+                "cannot open {}: {}",
+                path.display(),
+                crate::error::io_reason(&e)
+            ),
+        )
+    })
 }
 
 fn acquire_lock(file: File) -> Result<File> {
