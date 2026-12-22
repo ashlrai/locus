@@ -1,4 +1,4 @@
-# Dogfood probe root isolation
+# Dogfood probe isolation and cleanup
 
 [`scripts/dogfood.sh`](../scripts/dogfood.sh) runs two self-contained probes,
 each under its own temporary root in `${TMPDIR:-/tmp}`: the upstream worker
@@ -9,16 +9,39 @@ the caller's environment, and from the operator's real `~/.locus`. Neither
 probe depends on `DOGFOOD_USE_REAL_HOME`; both always allocate a throwaway
 root.
 
+## Roots
+
+`dogfood.sh` allocates three independent directory roles with `mktemp -d`. They
+isolate test state from each other; they are not three names for the same
+Locus home.
+
+| Template | Role | Probe and readiness effect |
+| --- | --- | --- |
+| `locus-dogfood.XXXXXX` | Main isolated `LOCUS_HOME`, with a `project` working directory and, by default, `pack.json`. The script creates a synthetic GitHub binding here. | The main flow runs quickstart, agent setup and report, doctor, forensics export, session verification, and goal status. Report, doctor and session evidence must agree at the final readiness gate; the pack is checked for JSON shape and possible secrets or credential locators. |
+| `locus-sandbox-dogfood.XXXXXX` | Sandbox probe root, containing a separate `home`, project, local MCP fixture and captured MCP stdout/stderr. | Step 1b pins a synthetic binding and calls the fixture through the upstream worker with secret resolution disabled. On macOS it requires the `sandbox-exec` marker and backend; on other platforms it checks for a fail-closed unsupported-backend refusal, but still cannot declare `DOGFOOD READY`. A failed attestation blocks readiness. |
+| `locus-mt-dogfood.XXXXXX` | Optional multi-tenant probe root, with its own `home`, working directory and local MCP server artifacts. | With `DOGFOOD_MT=1`, step 8b mints a grant, checks the roster and HTTP responses (tenantless 401, granted 200), revokes it, and checks for 401 and no live roster entry. It must pass when enabled; by default it does not run. |
+
+Only the main home depends on the run mode. `DOGFOOD_USE_REAL_HOME=1` skips
+its allocation and uses `DOGFOOD_HOME` if set, or the default Locus home
+otherwise; the probes still allocate their own roots. The required
+`hub-smoke.sh` helper creates its own temporary home, project and error file,
+and a diagnostic `DOGFOOD_SKIP_HUB_SMOKE=1` cannot reach readiness. Pack
+retention (`DOGFOOD_PACK`), real-home mode and the helper's resources are in
+[dogfood temporary resources](dogfood-temporary-resources.md); the Hub scripts
+are compared in the [Hub resource map](hub-test-temp-comparison.md).
+
 ## Creation
 
-| Probe root | Function | Allocation |
-| --- | --- | --- |
-| `locus-sandbox-dogfood.XXXXXX` | `sandbox_attestation()` | `mktemp -d` assigns `probe_root` before the function enters its subshell. A failed allocation returns 1 before any probe state exists; the caller reports `upstream sandbox attestation failed`. |
-| `locus-mt-dogfood.XXXXXX` | `mt_grant_probe()` | `mktemp -d` assigns `probe_root` inside the probe subshell. A failed allocation exits the subshell with status 1 before `locus init` or server startup; the caller reports `multi-tenant probe failed`. |
+- `sandbox_attestation()` assigns `probe_root` with `mktemp -d`
+  before entering its subshell. A failed allocation returns 1 before any probe
+  state exists; the caller reports `upstream sandbox attestation failed`.
+- `mt_grant_probe()` assigns `probe_root` with `mktemp -d` inside its subshell.
+  A failed allocation exits the subshell with status 1 before `locus init` or
+  server startup; the caller reports `multi-tenant probe failed`.
 
 Both templates honor `TMPDIR`; an unset or empty value selects `/tmp`, and a
 nonexistent parent fails the allocation (see
-[temporary-directory failure handling](dogfood-temp-failures.md)).
+[allocation failures](dogfood-temporary-resources.md#allocation-failures)).
 
 ## Use
 
@@ -63,14 +86,24 @@ startup failures can print the last 20 log lines.
 | `locus-sandbox-dogfood.XXXXXX` | The subshell copies the root into `sandbox_cleanup_root` — function locals may be out of scope when an `EXIT` trap runs after exit — then installs `trap 'rm -rf "$sandbox_cleanup_root"' EXIT`. |
 | `locus-mt-dogfood.XXXXXX` | `trap 'mt_cleanup' EXIT`; `mt_cleanup()` sends `kill` to the recorded server PID when set, `wait`s for it, runs `cd /` so removal does not delete the process's own working directory, then `rm -rf "$probe_root"`. Kill, wait, and `cd` errors are ignored. |
 
-The traps fire on normal return and on trappable failures, including early
-`exit` after the trap is installed. Explicit grant revocation is part of the
-normal `mt_grant_probe()` sequence, not its trap: an early failure can skip
-revocation, but cleanup still removes the isolated home holding grant state.
-Neither trap touches the main dogfood home (removed by the caller's own
-`cleanup()` trap), a custom `DOGFOOD_PACK`, or the neighboring probe root.
-Traps do not cover uncatchable termination or a failed `rm`; inspect leftover
-directories before deleting them.
+The sandbox trap has no explicit server-stop or grant-revocation step; that
+probe has no grant lifecycle. The multi-tenant probe revokes its grant and
+verifies the revoked response and roster as part of the normal probe sequence,
+**not** in its exit trap. An early failure can therefore bypass explicit
+revocation; cleanup still attempts to remove the isolated home that holds the
+grant state. Neither trap touches the main dogfood home (removed by the
+caller's own `cleanup()` trap), a custom `DOGFOOD_PACK`, or the neighboring
+probe root. Build artifacts in `target/` are outside these traps.
+
+The traps run when their subshells exit normally or through handled failure
+paths, including an early `exit` after the trap is installed. The script does
+not install signal-specific handlers for these probes. A regression test sends
+SIGTERM directly to the multi-tenant probe subshell after its server starts and
+checks that the trap stops the server and removes the root. This does not
+establish cleanup when only the parent receives a signal. An uncatchable termination,
+termination before trap installation, or a failed removal can leave artifacts
+behind. Inspect leftovers before deleting them; a trap is not a guarantee that
+every child process or file was removed.
 
 ## Readiness effect
 
@@ -79,12 +112,11 @@ print `DOGFOOD READY` (exit 2 — an attested fail-closed refusal on an
 unsupported platform — still blocks readiness). Step 8b is hard only when
 `DOGFOOD_MT=1`; by default the probe does not run at all.
 
-## Related
+## Tests
 
-- [Probe directory roles](dogfood-probe-roles.md) — what each root contains
-- [Probe cleanup](dogfood-probe-cleanup.md) — trap order and limitations
-- [Temporary-directory prefixes](dogfood-temp-prefix-reference.md) — template inventory
-- [Temporary-directory failures](dogfood-temp-failures.md) — allocation failure paths
-
-Run `node --test scripts/dogfood.test.mjs` for the probe isolation and
-cleanup regression checks.
+Run `node --test scripts/dogfood.test.mjs` for the probe role, isolation and
+cleanup regression checks. The success case uses real local HTTP requests
+against a controlled server to exercise mint, tenantless and granted requests,
+revocation, and the final roster check. It verifies that the server has
+stopped and the temporary root is gone before the probe returns, while
+neighboring files remain intact.
