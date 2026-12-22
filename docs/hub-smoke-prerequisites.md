@@ -45,7 +45,7 @@ No environment variable needs to be set specifically for this smoke test.
 | `LOCUS_SESSION_ID` | Unset before Locus commands to avoid inheriting a session. |
 
 The [temporary resources reference](hub-smoke-temp-resources.md) identifies the
-three paths and their roles. The [resource map](hub-smoke-resource-map.md) describes creation, use, and
+three paths and their roles. The [cleanup review](hub-smoke-cleanup-review.md) describes creation, use, and
 cleanup, including resources outside the temporary home. The script removes
 its temporary home, project, and error file on exit. It prints the temporary `LOCUS_HOME` path and CLI version; avoid exposing captured
 output if the environment or diagnostics are sensitive.
