@@ -15,6 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus mcp --supervised` and `locus verify claim` append their audit
+  records (`session.mcp.supervised` grant and exit, `verify.claim`) through
+  the live authority broker, as `exec` and `verify session` already do, so
+  the full fsync is off their critical path. The grant record is still in
+  the log before `locus-mcp` starts. Without a live broker the record is
+  appended and fsynced directly, as before. On a loaded Apple-silicon Mac
+  (interleaved runs, median), a supervised MCP server answers `initialize`
+  about 5 to 9 ms sooner (about 43 ms to 34 ms), exits about 7 to 9 ms
+  sooner after its client disconnects, and `verify claim` drops from about
+  30 ms to about 19 ms.
 - `locus enter` and `locus pin` start the pin history's `git remote -v`
   lookup alongside the session and audit writes instead of after them, so
   the roughly 10 ms git process no longer adds to the pin. It starts only

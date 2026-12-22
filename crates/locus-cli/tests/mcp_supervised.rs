@@ -129,6 +129,67 @@ fn supervised_launch_hands_child_executor_capability_and_no_control_authority() 
     );
 }
 
+/// The grant and exit records go through the live broker (fsync off the
+/// launch path). The grant must still be in the log before the child runs,
+/// and both must be the operator's records, not executor-sourced ones.
+#[test]
+fn supervised_launch_audits_grant_before_the_child_starts() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    init_store(home.path(), cwd.path());
+    let enter = locus(home.path(), cwd.path(), true, &["enter", "personal"]);
+    assert!(enter.status.success(), "enter failed: {enter:?}");
+
+    let events = home.path().join("audit").join("events.jsonl");
+    let seen = cwd.path().join("audit-at-launch");
+    let stub = cwd.path().join("snapshot-locus-mcp");
+    write_executable_script(
+        &stub,
+        &format!(
+            "#!/bin/sh\n/bin/cat '{}' > '{}'\n",
+            events.display(),
+            seen.display()
+        ),
+        0o755,
+    );
+    let run = locus(
+        home.path(),
+        cwd.path(),
+        true,
+        &["mcp", "--supervised", "--mcp-bin", stub.to_str().unwrap()],
+    );
+    assert!(run.status.success(), "supervised launch failed: {run:?}");
+
+    let records = |raw: &str| -> Vec<serde_json::Value> {
+        raw.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|r| r["op"] == "session.mcp.supervised")
+            .collect()
+    };
+    let at_launch = records(&std::fs::read_to_string(&seen).expect("stub ran"));
+    assert_eq!(
+        at_launch.len(),
+        1,
+        "grant only, before the child: {at_launch:?}"
+    );
+    assert_eq!(at_launch[0]["detail"]["phase"], "grant");
+
+    let all = records(&std::fs::read_to_string(&events).unwrap());
+    let phases: Vec<&str> = all
+        .iter()
+        .map(|r| r["detail"]["phase"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(phases, ["grant", "exit"], "records: {all:?}");
+    assert_eq!(all[1]["detail"]["exit"], 0);
+    for r in &all {
+        assert!(
+            r.get("source").is_none(),
+            "operator record, not executor: {r}"
+        );
+        assert_eq!(r["binding"], "personal");
+    }
+}
+
 #[test]
 fn supervised_launch_without_pin_falls_back_to_control_tools_only() {
     let home = tempfile::tempdir().unwrap();

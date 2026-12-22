@@ -5527,8 +5527,13 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
                     launch.session.binding_alias, launch.session.tenant
                 );
                 // Audit the grant before the child runs, so a killed parent
-                // still leaves a record of it.
-                s.audit(
+                // still leaves a record of it. Through the broker, like
+                // `session.exec`: it appends the line before acknowledging,
+                // then fsyncs on its own thread, so the full flush (several
+                // ms on macOS) is no longer paid before the MCP client gets
+                // its server. With no broker answering, this is the direct
+                // append + fsync it always was.
+                s.audit_via_broker(
                     "session.mcp.supervised",
                     &launch.session.binding_alias,
                     Some(json!({
@@ -5554,7 +5559,7 @@ fn cmd_mcp(supervised: bool, mcp_bin: Option<String>, routes: Vec<String>) -> Re
     let spawned = run_child(&mut child, &bin);
     let (exit, spawn_error) = child_audit_fields(&spawned);
     if let Some((s, session)) = audit_ctx {
-        s.audit(
+        s.audit_via_broker(
             "session.mcp.supervised",
             &session.binding_alias,
             Some(json!({
@@ -8375,7 +8380,9 @@ fn cmd_verify_claim(text: &str, json: bool) -> Result<()> {
         .as_ref()
         .map(|w| w.binding_alias.as_str())
         .unwrap_or("-");
-    let _ = s.audit(
+    // Through the broker, like `verify.session`: the same record, with its
+    // fsync off this probe's exit path.
+    let _ = s.audit_via_broker(
         "verify.claim",
         binding,
         Some(json!({
