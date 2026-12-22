@@ -3335,6 +3335,42 @@ impl Store {
         Ok(out)
     }
 
+    /// Single streaming pass for callers that need the event count, per-event
+    /// `ts`/`op`/`binding` classification, and a fully parsed tail (doctor).
+    /// Unlike [`Store::read_audit_events_light`] nothing is retained per event
+    /// but the last `full_tail` raw lines, so a 200k-line log costs the scan
+    /// alone, not 600k `String` allocations. Validity and counts are identical
+    /// to the full read (same line loop, corrupt lines skipped).
+    pub fn scan_audit_tail(
+        &self,
+        full_tail: usize,
+        mut visit: impl FnMut(&str, &str, &str),
+    ) -> Result<(usize, Vec<AuditEvent>)> {
+        let mut tail: std::collections::VecDeque<String> =
+            std::collections::VecDeque::with_capacity(full_tail + 1);
+        let total = for_each_audit_line(&self.audit_path(), |_, line| {
+            let l = serde_json::from_str::<AuditLineLight>(line).ok()?;
+            visit(&l.ts, &l.op, &l.binding);
+            if full_tail > 0 {
+                let mut slot = if tail.len() == full_tail {
+                    tail.pop_front().unwrap_or_default()
+                } else {
+                    String::with_capacity(line.len())
+                };
+                slot.clear();
+                slot.push_str(line);
+                tail.push_back(slot);
+            }
+            Some(std::ops::ControlFlow::Continue(()))
+        })?
+        .unwrap_or(0);
+        let events = tail
+            .iter()
+            .filter_map(|l| serde_json::from_str::<AuditEvent>(l).ok())
+            .collect();
+        Ok((total, events))
+    }
+
     /// The last `last` audit events matching the `locus events` filters (`op`
     /// exact-or-substring, `binding` exact), oldest first — same result as
     /// [`crate::doctor::filter_audit_events`] over [`Store::read_audit_events`], but
@@ -5906,6 +5942,35 @@ credential_ref = "ghp_UNSAFE/CANARY"
         let split = full.len() - 2;
         assert!(light[..split].iter().all(|e| e.detail.is_none()));
         assert_eq!(full[split..], light[split..]);
+    }
+
+    #[test]
+    fn scan_audit_tail_matches_full_read() {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        for i in 0..7 {
+            store
+                .audit("op", "b", Some(serde_json::json!({"n": i})))
+                .unwrap();
+        }
+        let mut raw = fs::read_to_string(store.audit_path()).unwrap();
+        raw.push_str("not json\n\n{\"ts\":\"t\",\"op\":\"x\"}\n");
+        fs::write(store.audit_path(), raw).unwrap();
+
+        let full = store.read_audit_events().unwrap();
+        for tail_n in [0, 3, 50] {
+            let mut seen = Vec::new();
+            let (total, tail) = store
+                .scan_audit_tail(tail_n, |ts, op, b| {
+                    seen.push((ts.to_string(), op.to_string(), b.to_string()));
+                })
+                .unwrap();
+            assert_eq!(total, full.len());
+            assert_eq!(seen.len(), full.len());
+            assert_eq!(tail[..], full[full.len() - tail_n.min(full.len())..]);
+        }
+        let empty = Store::open(tempdir().unwrap().path()).unwrap();
+        assert_eq!(empty.scan_audit_tail(5, |_, _, _| {}).unwrap().0, 0);
     }
 
     #[test]

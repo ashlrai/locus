@@ -154,37 +154,60 @@ pub fn is_require_approval_near_miss(op: &str) -> bool {
         || op.ends_with(".require_approval")
 }
 
+/// Incremental near-miss counter: [`count_near_misses`] over a slice and the
+/// doctor's streaming audit scan share it.
+pub struct NearMissCounter {
+    window_hours: u32,
+    cutoff: DateTime<Utc>,
+    scope_freeze: usize,
+    require_approval: usize,
+}
+
+impl NearMissCounter {
+    pub fn new(window_hours: u32) -> Self {
+        Self {
+            window_hours,
+            cutoff: Utc::now() - Duration::hours(i64::from(window_hours)),
+            scope_freeze: 0,
+            require_approval: 0,
+        }
+    }
+
+    pub fn observe(&mut self, ts: &str, op: &str) {
+        // Classify by op first: the RFC 3339 parse is the costly step and
+        // almost no event on a large log is a near miss.
+        let freeze = is_scope_freeze_near_miss(op);
+        let approval = is_require_approval_near_miss(op);
+        if !(freeze || approval) || !event_in_near_miss_window(ts, self.cutoff) {
+            return;
+        }
+        self.scope_freeze += usize::from(freeze);
+        self.require_approval += usize::from(approval);
+    }
+
+    pub fn finish(self) -> NearMissSummary {
+        NearMissSummary {
+            window_hours: self.window_hours,
+            count: self.scope_freeze + self.require_approval,
+            scope_freeze: self.scope_freeze,
+            require_approval: self.require_approval,
+        }
+    }
+}
+
 /// Count near-miss events in the last `window_hours` hours.
 pub fn count_near_misses(
     events: &[AuditEvent],
     window_hours: u32,
     binding: Option<&str>,
 ) -> NearMissSummary {
-    let cutoff = Utc::now() - Duration::hours(i64::from(window_hours));
-    let mut scope_freeze = 0usize;
-    let mut require_approval = 0usize;
+    let mut counter = NearMissCounter::new(window_hours);
     for ev in events {
-        if let Some(b) = binding {
-            if ev.binding != b {
-                continue;
-            }
+        if binding.is_none_or(|b| ev.binding == b) {
+            counter.observe(&ev.ts, &ev.op);
         }
-        // Classify by op first: the RFC 3339 parse is the costly step and
-        // almost no event on a large log is a near miss.
-        let freeze = is_scope_freeze_near_miss(&ev.op);
-        let approval = is_require_approval_near_miss(&ev.op);
-        if !(freeze || approval) || !event_in_near_miss_window(&ev.ts, cutoff) {
-            continue;
-        }
-        scope_freeze += usize::from(freeze);
-        require_approval += usize::from(approval);
     }
-    NearMissSummary {
-        window_hours,
-        count: scope_freeze + require_approval,
-        scope_freeze,
-        require_approval,
-    }
+    counter.finish()
 }
 
 fn event_in_near_miss_window(ts: &str, cutoff: DateTime<Utc>) -> bool {
@@ -533,9 +556,13 @@ pub(crate) fn build_doctor_report_with_bindings(
     // near-miss scan (the log is the largest file doctor touches). Only the
     // `detail` is only read for the tail the low-confidence scan inspects
     // (which also covers the 5 shown events); the rest are counted by op/ts.
-    let all_events = store.read_audit_events_light(DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN)?;
-    let audit = audit_summary(store, &all_events, 5, 50);
-    let near_miss = count_near_misses(&all_events, 24, None);
+    let mut near_miss_counter = NearMissCounter::new(24);
+    let (audit_total, tail_events) =
+        store.scan_audit_tail(DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN, |ts, op, _| {
+            near_miss_counter.observe(ts, op);
+        })?;
+    let audit = audit_summary(store, audit_total, &tail_events, 5);
+    let near_miss = near_miss_counter.finish();
     let near_miss_count = near_miss.count;
 
     let mut findings: Vec<DoctorIssue> = Vec::new();
@@ -895,7 +922,7 @@ pub(crate) fn build_doctor_report_with_bindings(
     // Light M5 verification-plane signal: many recent audit details look ungrounded
     // (numbers / URLs / versions). Optional WARN — never escalates to UNSAFE alone.
     let low_conf_audit =
-        count_low_confidence_audit_signals(&all_events, DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN);
+        count_low_confidence_audit_signals(&tail_events, DOCTOR_LOW_CONFIDENCE_AUDIT_SCAN);
     if let Some(msg) = doctor_low_confidence_message(low_conf_audit) {
         findings.push(issue(IssueSeverity::Warn, "ungrounded_claims", msg));
     }
@@ -1048,18 +1075,17 @@ fn workspace_status(store: &Store, cwd: &Path, active_alias: Option<&str>) -> Wo
     }
 }
 
+/// `events` holds the last events (the scan window) of a log with `total`
+/// valid events.
 fn audit_summary(
     store: &Store,
+    total: usize,
     events: &[AuditEvent],
     last_n: usize,
-    scan_n: usize,
 ) -> AuditSummary {
-    let total = events.len();
-    let scan_start = total.saturating_sub(scan_n);
-    let scanned = &events[scan_start..];
     let mut scope_freeze = 0usize;
     let mut deny = 0usize;
-    for ev in scanned {
+    for ev in events {
         if is_scope_freeze_near_miss(&ev.op) {
             scope_freeze += 1;
         }
