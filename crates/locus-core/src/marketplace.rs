@@ -96,6 +96,8 @@ pub struct CommunityAdapterManifest {
 pub const COMMUNITY_MANIFEST_VERSION: u32 = 2;
 const COMMUNITY_SIGNATURE_DOMAIN: &str = "locus-community-adapter-envelope-v2\0";
 const MAX_COMMUNITY_BYTES: usize = 1024 * 1024;
+/// Shared fix for a community metadata file that will not parse (never echoes content).
+const FILE_FIX: &str = "restore it from a backup, or move it aside and re-add the entries (`locus adapter registry index add <url>`, `locus adapter install <id>`)";
 
 impl CommunityAdapterManifest {
     /// Exact typed JSON wire encoding, including signed_by, excluding only the
@@ -125,7 +127,7 @@ pub fn verify_community_manifest_with_keys(
     keys: &[RegistryTrustKey],
 ) -> Result<()> {
     if manifest.manifest_version != COMMUNITY_MANIFEST_VERSION {
-        return Err(LocusError::msg("community manifests require full-envelope schema 2; legacy entry-only signatures are unsupported"));
+        return Err(LocusError::msg("community manifest uses an unsupported (legacy) schema: only full-envelope schema 2 is accepted; ask the publisher for a schema 2 manifest, or remove it with `locus adapter uninstall <id> --yes`"));
     }
     if !valid_adapter_id(&manifest.entry.id)
         || crate::adapter_registry::builtin_manifest()?
@@ -143,18 +145,18 @@ pub fn verify_community_manifest_with_keys(
         .is_some_and(|upstream| upstream.community_adapter.is_some())
     {
         return Err(LocusError::msg(
-            "nested community adapter envelopes are unsupported",
+            "nested community adapter envelopes are unsupported: this manifest wraps another community adapter; ask the publisher for a flat manifest",
         ));
     }
     if manifest.signing_material().len() > MAX_COMMUNITY_BYTES {
         return Err(LocusError::msg(
-            "invalid or oversized community adapter envelope",
+            "invalid or oversized community adapter envelope: it must be at most 1 MiB; ask the publisher for a re-signed manifest",
         ));
     }
     if let Some(name) = manifest.credential_env.as_deref() {
         if name.len() > 128 || !crate::credential::is_env_var_name(name) {
             return Err(LocusError::msg(
-                "invalid community credential environment key",
+                "invalid community credential environment key: it must be at most 128 characters of letters, digits and `_`, not starting with a digit; ask the publisher to fix the manifest's credential_env",
             ));
         }
     }
@@ -185,22 +187,27 @@ pub struct IndexSource {
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
+    // Names the file but never its content; every failure here is fixed the same way.
+    let unusable = |why: &str| {
+        LocusError::msg(format!(
+            "community metadata file {} {why}; restore it from a backup, or move it aside and reinstall the adapter with `locus adapter install <id>` (`locus doctor` checks $LOCUS_HOME)",
+            path.display()
+        ))
+    };
     let file = crate::fs_atomic::open_read_nofollow(path)
-        .map_err(|_| LocusError::msg("community metadata read failed"))?;
+        .map_err(|_| unusable("could not be read (missing, unreadable, or a symlink)"))?;
     let metadata = file
         .metadata()
-        .map_err(|_| LocusError::msg("community metadata stat failed"))?;
+        .map_err(|_| unusable("could not be inspected"))?;
     if !metadata.is_file() || metadata.len() > MAX_COMMUNITY_BYTES as u64 {
-        return Err(LocusError::msg(
-            "community metadata must be a bounded regular file",
-        ));
+        return Err(unusable("must be a regular file of at most 1 MiB"));
     }
     let mut bytes = Vec::new();
     file.take((MAX_COMMUNITY_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| LocusError::msg("community metadata read failed"))?;
+        .map_err(|_| unusable("could not be read"))?;
     if bytes.len() > MAX_COMMUNITY_BYTES {
-        return Err(LocusError::msg("community metadata exceeds 1 MiB"));
+        return Err(unusable("exceeds 1 MiB"));
     }
     Ok(bytes)
 }
@@ -210,19 +217,34 @@ fn atomic_metadata_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .parent()
         .ok_or_else(|| LocusError::msg("invalid community metadata path"))?;
     let metadata = std::fs::symlink_metadata(parent)
-        .map_err(|_| LocusError::msg("community metadata directory unavailable"))?;
+        .map_err(|_| {
+            LocusError::msg(format!(
+                "community metadata directory {} is unavailable; run `locus doctor` to check $LOCUS_HOME",
+                parent.display()
+            ))
+        })?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(LocusError::msg(
-            "community metadata directory must be physical",
-        ));
+        return Err(LocusError::msg(format!(
+            "community metadata directory {} must be a real directory, not a symlink; move the symlink aside so Locus can recreate it, then re-run the command",
+            parent.display()
+        )));
     }
     crate::fs_atomic::write_private(path, bytes)
-        .map_err(|_| LocusError::msg("community metadata persistence failed"))
+        .map_err(|_| {
+            LocusError::msg(format!(
+                "could not save community metadata to {}; check you own it and $LOCUS_HOME is writable (`locus doctor`), then re-run the command",
+                path.display()
+            ))
+        })
 }
 
 fn parse_community_manifest(bytes: &[u8]) -> Result<CommunityAdapterManifest> {
     let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|_| LocusError::msg("invalid community manifest JSON"))?;
+        .map_err(|_| {
+            LocusError::msg(
+                "invalid community manifest JSON: the manifest is not a JSON object; fetch it again or ask the publisher for a valid one",
+            )
+        })?;
     for (field, allowed) in [
         (
             "entry",
@@ -254,11 +276,17 @@ fn parse_community_manifest(bytes: &[u8]) -> Result<CommunityAdapterManifest> {
     ] {
         if let Some(object) = value.get(field).and_then(|v| v.as_object()) {
             if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-                return Err(LocusError::msg("unknown community manifest contract field"));
+                return Err(LocusError::msg(
+                    "unknown community manifest contract field: the manifest uses a field this release does not support; update Locus or ask the publisher for a compatible manifest",
+                ));
             }
         }
     }
-    serde_json::from_value(value).map_err(|_| LocusError::msg("invalid community manifest schema"))
+    serde_json::from_value(value).map_err(|_| {
+        LocusError::msg(
+            "invalid community manifest schema: a required field is missing or has the wrong type; ask the publisher for a valid manifest",
+        )
+    })
 }
 
 /// Load `$LOCUS_HOME/adapter-indexes.toml` (empty when missing).
@@ -272,12 +300,20 @@ pub fn load_index_sources(home: &Path) -> Result<Vec<IndexSource>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = String::from_utf8(read_bounded_file(&path)?)
-        .map_err(|_| LocusError::msg("invalid community metadata text"))?;
+    let text = String::from_utf8(read_bounded_file(&path)?).map_err(|_| {
+        LocusError::msg(format!(
+            "community metadata file {} is not valid UTF-8; {FILE_FIX}",
+            path.display()
+        ))
+    })?;
     // The TOML parser error quotes the offending source line, which can hold a
     // stored index URL query; keep the error generic so nothing leaks.
-    let file: File = toml::from_str(&text)
-        .map_err(|_| LocusError::msg(format!("parse {}: invalid TOML", path.display())))?;
+    let file: File = toml::from_str(&text).map_err(|_| {
+        LocusError::msg(format!(
+            "parse {}: invalid TOML; {FILE_FIX}",
+            path.display()
+        ))
+    })?;
     Ok(file.source)
 }
 
@@ -421,7 +457,7 @@ pub fn fetch_index(url: &str) -> Result<CommunityIndex> {
 /// Validate an index entry's shape before install (fail fast on garbage).
 pub fn validate_index_entry(entry: &CommunityIndexEntry) -> Result<()> {
     if entry.id.trim().is_empty() {
-        return Err(LocusError::msg("index entry has an empty id"));
+        return Err(LocusError::msg("index entry has an empty id; the index is malformed, so remove it with `locus adapter registry index remove <name>` (`index list` shows names)"));
     }
     if entry.manifest_url.trim().is_empty() {
         return Err(LocusError::msg(format!(
@@ -430,7 +466,7 @@ pub fn validate_index_entry(entry: &CommunityIndexEntry) -> Result<()> {
         )));
     }
     if !valid_adapter_id(&entry.id) {
-        return Err(LocusError::msg("invalid community index adapter id"));
+        return Err(LocusError::msg("invalid community index adapter id: ids may only use letters, digits, `-` and `_` (max 128); the index is malformed, so remove it with `locus adapter registry index remove <name>`"));
     }
     marketplace_url(&entry.manifest_url)?;
     Ok(())
@@ -507,10 +543,18 @@ pub fn load_installed(home: &Path) -> Result<Vec<InstalledAdapter>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = String::from_utf8(read_bounded_file(&path)?)
-        .map_err(|_| LocusError::msg("invalid community metadata text"))?;
-    let file: InstalledFile = toml::from_str(&text)
-        .map_err(|e| LocusError::msg(format!("parse {}: {e}", path.display())))?;
+    let text = String::from_utf8(read_bounded_file(&path)?).map_err(|_| {
+        LocusError::msg(format!(
+            "community metadata file {} is not valid UTF-8; {FILE_FIX}",
+            path.display()
+        ))
+    })?;
+    let file: InstalledFile = toml::from_str(&text).map_err(|_| {
+        LocusError::msg(format!(
+            "parse {}: invalid TOML; {FILE_FIX}",
+            path.display()
+        ))
+    })?;
     Ok(file.adapter)
 }
 
@@ -539,7 +583,7 @@ pub fn load_installed_manifest_with_keys(
     keys: &[RegistryTrustKey],
 ) -> Result<CommunityAdapterManifest> {
     if !valid_adapter_id(id) {
-        return Err(LocusError::msg("invalid installed adapter id"));
+        return Err(LocusError::msg("invalid installed adapter id: ids may only use letters, digits, `-` and `_` (max 128); find a valid id with `locus adapter search`"));
     }
     let path = manifest_path(home, id);
     let bytes = read_bounded_file(&path)?;
@@ -549,7 +593,7 @@ pub fn load_installed_manifest_with_keys(
     let mut entries = ledger.iter().filter(|record| record.id == id);
     let record = entries
         .next()
-        .ok_or_else(|| LocusError::msg("community adapter ledger is missing"))?;
+        .ok_or_else(|| LocusError::msg("community adapter ledger entry is missing for this adapter; reinstall it with `locus adapter install <id>`"))?;
     let mut tools = manifest.entry.tools.clone();
     tools.sort();
     tools.dedup();
@@ -746,6 +790,39 @@ mod tests {
     };
     use ed25519_dalek::SigningKey;
     use std::io::Write;
+
+    #[test]
+    fn damaged_metadata_files_name_the_file_and_the_fix_without_echoing_content() {
+        let home = tmp_home("damaged");
+        let sources = home.path().join(INDEXES_FILE);
+        std::fs::write(&sources, "token = \"do-not-echo\" [[").unwrap();
+        let err = load_index_sources(home.path()).unwrap_err().to_string();
+        assert!(err.contains(&sources.display().to_string()), "{err}");
+        assert!(err.contains("invalid TOML"), "{err}");
+        assert!(err.contains("locus adapter registry index add"), "{err}");
+        assert!(!err.contains("do-not-echo"), "{err}");
+
+        std::fs::write(&sources, [0xff, 0xfe]).unwrap();
+        let err = load_index_sources(home.path()).unwrap_err().to_string();
+        assert!(err.contains("not valid UTF-8"), "{err}");
+        assert!(err.contains("locus adapter install <id>"), "{err}");
+
+        std::fs::write(&sources, vec![b'a'; MAX_COMMUNITY_BYTES + 1]).unwrap();
+        let err = load_index_sources(home.path()).unwrap_err().to_string();
+        assert!(err.contains("at most 1 MiB"), "{err}");
+        assert!(err.contains(&sources.display().to_string()), "{err}");
+    }
+
+    #[test]
+    fn unsupported_manifests_and_ids_say_what_to_do_next() {
+        let bad = parse_community_manifest(b"{nope").unwrap_err().to_string();
+        assert!(bad.contains("ask the publisher"), "{bad}");
+        let id = load_installed_manifest_with_keys(Path::new("/nonexistent"), "bad id", &[])
+            .unwrap_err()
+            .to_string();
+        assert!(id.contains("letters, digits"), "{id}");
+        assert!(id.contains("`locus adapter search`"), "{id}");
+    }
 
     fn tmp_home(name: &str) -> tempfile::TempDir {
         tempfile::Builder::new()

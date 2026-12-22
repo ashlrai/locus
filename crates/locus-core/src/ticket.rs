@@ -80,10 +80,10 @@ pub fn mint_ticket(
 /// Verify a ticket against the seal key: recompute HMAC and check TTL.
 pub fn verify_ticket(key: &SealKey, ticket: &CapabilityTicket) -> Result<()> {
     if ticket.session_id.is_empty() || ticket.binding_id.is_empty() || ticket.tool.is_empty() {
-        return Err(LocusError::msg("capability ticket fields incomplete"));
+        return Err(LocusError::msg("capability ticket fields incomplete: it was altered or is from another release; retry the tool call so a fresh one is minted"));
     }
     if !ticket.ticket_id.starts_with(TICKET_ID_PREFIX) {
-        return Err(LocusError::msg("capability ticket_id has invalid prefix"));
+        return Err(LocusError::msg("capability ticket_id has invalid prefix: it was altered or is from another release; retry the tool call so a fresh one is minted"));
     }
     if ticket.is_expired() {
         return Err(LocusError::msg("capability ticket expired (tickets are short-lived); retry the tool call so a fresh one is minted"));
@@ -114,6 +114,24 @@ fn ticket_id_from_material(key: &SealKey, material: &str) -> String {
 mod tests {
     use super::*;
     use crate::seal::SealKey;
+
+    #[test]
+    fn malformed_tickets_say_to_retry_the_call() {
+        let key = SealKey::generate();
+        let mut t = mint_ticket(&key, "ses_abc", "bnd_acme", "github.scope", None).unwrap();
+        t.ticket_id = "xxx".into();
+        let err = verify_ticket(&key, &t).unwrap_err().to_string();
+        assert!(
+            err.contains("invalid prefix") && err.contains("retry the tool call"),
+            "{err}"
+        );
+        t.tool.clear();
+        let err = verify_ticket(&key, &t).unwrap_err().to_string();
+        assert!(
+            err.contains("incomplete") && err.contains("retry the tool call"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn mint_and_verify_roundtrip() {
