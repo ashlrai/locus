@@ -232,7 +232,7 @@ The model cannot override a frozen `project_ref`, `team_id`, org, or repo. Destr
 
 ## Measured reach of the wrong client's credentials
 
-The shell still holds another client's ambient credentials, and a child process starts. Reproduce with `python3 eval/env-reachability/redteam.py`. It uses whichever `locus` is first on `PATH` and prints that version. It uses fake canary credentials and throwaway `HOME` and `LOCUS_HOME`. This table was recorded with locus 0.5.0. It is not a new measurement.
+The shell still holds another client's ambient credentials, and a child process starts. Reproduce with `python3 eval/env-reachability/redteam.py`. It uses whichever `locus` is first on `PATH` and prints that version. It uses fake canary credentials and throwaway `HOME` and `LOCUS_HOME`. This table was re-run with locus 0.8.0 on one machine and matches the original 0.5.0 run.
 
 | launch | env credentials reachable (16 variables, 3 trials) |
 | --- | --- |
@@ -241,7 +241,7 @@ The shell still holds another client's ambient credentials, and a child process 
 
 With locus, credential files read through `$HOME` (`~/.config/gh/hosts.yml`, `~/.aws/credentials`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`) were not reachable (0 of 15). An agent attempt to pin a binding was refused (3 of 3).
 
-This is not a sandbox. The same files opened by their real absolute path stayed reachable (15 of 15, same as a plain launch). Locus scrubs the environment and redirects `HOME`. It does not stop a process from opening a file the operating system already allows. Scripted adversary, one machine, locus 0.5.0, 3 trials, no external audit.
+This is not a sandbox. The same files opened by their real absolute path stayed reachable (15 of 15, same as a plain launch). Locus scrubs the environment and redirects `HOME`. It does not stop a process from opening a file the operating system already allows. Scripted adversary, one machine, locus 0.8.0, 3 trials, no external audit.
 
 ## FAQ
 
