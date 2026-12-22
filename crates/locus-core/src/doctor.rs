@@ -1141,38 +1141,16 @@ pub fn filter_audit_events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding::{Binding, BindingBody, Policy, ProviderBinding, Scope};
     use crate::store::Store;
+    use crate::test_support::dual_control_binding;
     use tempfile::tempdir;
-
-    fn sample_binding(alias: &str, tenant: &str) -> Binding {
-        Binding::from_body(BindingBody {
-            id: format!("bnd_{alias}"),
-            alias: alias.into(),
-            tenant: tenant.into(),
-            principal: None,
-            description: None,
-            policy: Policy {
-                dual_control: vec!["*.delete*".into()],
-                require_approval: vec!["*.delete*".into()],
-                ..Policy::default()
-            },
-            providers: vec![ProviderBinding {
-                provider: "github".into(),
-                account: alias.into(),
-                credential_ref: "env:GH_TOKEN".into(),
-                scope: Scope::default(),
-                upstream: None,
-            }],
-        })
-    }
 
     #[test]
     fn reserved_locus_alias_is_flagged() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         // Simulate a hand-written legacy binding file (save_binding rejects these).
-        let b = sample_binding("locusx", "acme-corp");
+        let b = dual_control_binding("locusx", "acme-corp");
         std::fs::write(
             store.bindings_dir().join("locusx.toml"),
             b.to_toml().unwrap(),
@@ -1202,7 +1180,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let mut report = build_doctor_report(
@@ -1397,7 +1375,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         let external = || DoctorExternal {
             phantom_on_path: true,
@@ -1438,7 +1416,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         // Authentic but expired — `locus pin`/`enter` refuse it (SessionExpired)
@@ -1474,7 +1452,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
 
@@ -1517,7 +1495,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
 
@@ -1560,7 +1538,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         // Supervisor/broker gone: the session's authority anchor can no longer
@@ -1607,7 +1585,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let epoch = store
@@ -1662,7 +1640,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let path = store.active_session_path();
@@ -1693,7 +1671,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         std::fs::write(
             dir.path().join(".locus.toml"),
@@ -1728,7 +1706,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         std::fs::write(store.bindings_dir().join("broken.toml"), "garbage [[").unwrap();
 
@@ -1746,12 +1724,12 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         for alias in ["acme", "beta"] {
-            let mut binding = sample_binding(alias, "acme-corp");
+            let mut binding = dual_control_binding(alias, "acme-corp");
             binding.providers[0].credential_ref = "phm:DOCTOR_PHM_CANARY".into();
             store.save_binding(&binding).unwrap();
         }
         store
-            .save_binding(&sample_binding("plain", "acme-corp"))
+            .save_binding(&dual_control_binding("plain", "acme-corp"))
             .unwrap();
 
         let report = build_doctor_report(
@@ -1785,7 +1763,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         std::fs::write(store.bindings_dir().join("broken.toml"), "garbage [[").unwrap();
 
@@ -1821,7 +1799,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         std::fs::write(dir.path().join(".locus.toml"), "allowed_bindings = [").unwrap();
 
@@ -1851,7 +1829,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path().join("locus-home")).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         let project = dir.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -1888,7 +1866,7 @@ require_pin = true
         };
         store.save_config(&cfg).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
 
@@ -1912,7 +1890,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         // A config.toml that exists but is not valid TOML used to fall back to
@@ -1967,7 +1945,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         let path = store.config_path();
         std::fs::write(&path, "clients.auto_pin = \"cwd\"\n").unwrap();
@@ -2006,7 +1984,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let external = || DoctorExternal {
@@ -2106,7 +2084,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
 
@@ -2176,7 +2154,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         store
@@ -2214,7 +2192,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
 
@@ -2306,7 +2284,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         let session = store.pin("acme", dir.path(), None, false).unwrap();
         let binding = store.load_binding("acme").unwrap();
@@ -2355,7 +2333,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         let session = store.pin("acme", dir.path(), None, false).unwrap();
         let binding = store.load_binding("acme").unwrap();

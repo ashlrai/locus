@@ -293,33 +293,17 @@ fn compute_chain_tip(store: &Store, events: &[AuditEvent]) -> AuditChainTip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding::{Binding, BindingBody, Policy, ProviderBinding, Scope};
     use crate::store::Store;
+    use crate::test_support::github_binding;
     use tempfile::tempdir;
-
-    fn sample_binding(alias: &str) -> Binding {
-        Binding::from_body(BindingBody {
-            id: format!("bnd_{alias}"),
-            alias: alias.into(),
-            tenant: format!("{alias}-corp"),
-            principal: None,
-            description: None,
-            policy: Policy::default(),
-            providers: vec![ProviderBinding {
-                provider: "github".into(),
-                account: alias.into(),
-                credential_ref: "env:GH_TOKEN".into(),
-                scope: Scope::default(),
-                upstream: None,
-            }],
-        })
-    }
 
     #[test]
     fn export_redacts_runtime_canaries_in_arbitrary_audit_detail() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_binding(&sample_binding("acme")).unwrap();
+        store
+            .save_binding(&github_binding("acme", "acme-corp"))
+            .unwrap();
         let canary = format!("runtime_{}", rand::random::<u128>());
         // Include a secret as a key as well as nested values and free text.
         let detail = serde_json::json!({
@@ -361,8 +345,12 @@ mod tests {
     fn forensics_pack_shape_unpinned() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_binding(&sample_binding("acme")).unwrap();
-        store.save_binding(&sample_binding("personal")).unwrap();
+        store
+            .save_binding(&github_binding("acme", "acme-corp"))
+            .unwrap();
+        store
+            .save_binding(&github_binding("personal", "personal-corp"))
+            .unwrap();
 
         let pack = export_forensics_pack(
             &store,
@@ -405,8 +393,12 @@ mod tests {
     fn forensics_pack_filter_binding_and_pin() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        store.save_binding(&sample_binding("acme")).unwrap();
-        store.save_binding(&sample_binding("personal")).unwrap();
+        store
+            .save_binding(&github_binding("acme", "acme-corp"))
+            .unwrap();
+        store
+            .save_binding(&github_binding("personal", "personal-corp"))
+            .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
 
         let _ = store.audit(

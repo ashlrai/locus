@@ -92,3 +92,45 @@ pub(crate) fn write_executable_script(path: &std::path::Path, body: &str, mode: 
         path.display()
     );
 }
+
+/// One-provider GitHub binding (`env:GH_TOKEN`, default policy) shared by unit
+/// tests; the account is the alias and the id is `bnd_<alias>`.
+pub(crate) fn github_binding(alias: &str, tenant: &str) -> crate::binding::Binding {
+    github_binding_with_policy(alias, tenant, crate::binding::Policy::default())
+}
+
+/// [`github_binding`] with `dual_control` and `require_approval` on `*.delete*`.
+pub(crate) fn dual_control_binding(alias: &str, tenant: &str) -> crate::binding::Binding {
+    github_binding_with_policy(
+        alias,
+        tenant,
+        crate::binding::Policy {
+            dual_control: vec!["*.delete*".into()],
+            require_approval: vec!["*.delete*".into()],
+            ..crate::binding::Policy::default()
+        },
+    )
+}
+
+fn github_binding_with_policy(
+    alias: &str,
+    tenant: &str,
+    policy: crate::binding::Policy,
+) -> crate::binding::Binding {
+    use crate::binding::{Binding, BindingBody, ProviderBinding, Scope};
+    Binding::from_body(BindingBody {
+        id: format!("bnd_{alias}"),
+        alias: alias.into(),
+        tenant: tenant.into(),
+        principal: None,
+        description: None,
+        policy,
+        providers: vec![ProviderBinding {
+            provider: "github".into(),
+            account: alias.into(),
+            credential_ref: "env:GH_TOKEN".into(),
+            scope: Scope::default(),
+            upstream: None,
+        }],
+    })
+}
