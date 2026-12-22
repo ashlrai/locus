@@ -279,6 +279,88 @@ fn graph_export_selection_takes_only_named_bindings_and_their_workspaces() {
 }
 
 #[test]
+fn graph_import_dry_run_previews_the_real_import_and_writes_nothing() {
+    let src = two_binding_source();
+    let file = src.cwd().join("team.locusgraph");
+    let out = src.run_pass(PASS, &["graph", "export", "--out", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let path = file.to_str().unwrap();
+
+    let dst = Env::new(false);
+    let ls = |dir: &str| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dst.home().join(dir))
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    let (bindings_before, workspaces_before) = (ls("bindings"), ls("workspaces"));
+
+    // Preview into an empty store: everything would be created, nothing is.
+    let plan = dst.json_ok(&dst.run_pass(PASS, &["--dry-run", "--json", "graph", "import", path]));
+    assert_eq!(plan["schema"], "locus.plan.v1", "{plan}");
+    assert_eq!(plan["dry_run"], true, "{plan}");
+    assert_eq!(
+        strs(&plan["bindings_imported"]),
+        ["alpha", "beta"],
+        "{plan}"
+    );
+    assert_eq!(
+        strs(&plan["workspaces_imported"]),
+        ["alpha-ws", "beta-ws"],
+        "{plan}"
+    );
+    assert!(strs(&plan["bindings_skipped"]).is_empty(), "{plan}");
+    assert_eq!(plan["changes"].as_array().unwrap().len(), 4, "{plan}");
+    assert_eq!(
+        (ls("bindings"), ls("workspaces")),
+        (bindings_before, workspaces_before)
+    );
+
+    // After a real import the same preview reports skips (and says how to
+    // overwrite) unless `--force`, and still leaves local edits untouched.
+    dst.json_ok(&dst.run_pass(PASS, &["--json", "graph", "import", path]));
+    let edited = format!(
+        "{}# local edit\n",
+        std::fs::read_to_string(dst.binding_file("alpha")).unwrap()
+    );
+    std::fs::write(dst.binding_file("alpha"), &edited).unwrap();
+    let skip = dst.json_ok(&dst.run_pass(PASS, &["--dry-run", "--json", "graph", "import", path]));
+    assert_eq!(strs(&skip["bindings_skipped"]), ["alpha", "beta"], "{skip}");
+    assert!(strs(&skip["bindings_imported"]).is_empty(), "{skip}");
+    assert!(skip["changes"].as_array().unwrap().is_empty(), "{skip}");
+    assert!(skip.to_string().contains("--force"), "{skip}");
+    let forced = dst.json_ok(&dst.run_pass(
+        PASS,
+        &["--dry-run", "--json", "graph", "import", "--force", path],
+    ));
+    assert_eq!(
+        strs(&forced["bindings_imported"]),
+        ["alpha", "beta"],
+        "{forced}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst.binding_file("alpha")).unwrap(),
+        edited
+    );
+
+    // A wrong passphrase fails the preview exactly like the real run.
+    let bad = dst.run_pass(
+        "wrong passphrase",
+        &["--dry-run", "--json", "graph", "import", path],
+    );
+    assert_eq!(bad.status.code(), Some(1), "{}", stderr(&bad));
+    assert!(
+        stderr(&bad).contains("wrong passphrase"),
+        "{}",
+        stderr(&bad)
+    );
+}
+
+#[test]
 fn graph_import_fails_closed_and_writes_nothing() {
     let src = two_binding_source();
     let file = src.cwd().join("team.locusgraph");
