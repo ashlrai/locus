@@ -214,7 +214,7 @@ fn resolve_executable(
 ) -> Result<PathBuf> {
     let trimmed = program.trim();
     if trimmed.is_empty() {
-        return Err(LocusError::msg("sandbox executable must be non-empty"));
+        return Err(LocusError::msg("sandbox executable must be non-empty: the worker command in the binding's `[binding.providers.upstream]` is blank; set it (see `locus binding show <alias>`)"));
     }
 
     let requested = Path::new(trimmed);
@@ -230,13 +230,13 @@ fn resolve_executable(
     } else {
         let path = search_path.ok_or_else(|| {
             LocusError::msg(format!(
-                "sandbox executable `{trimmed}` is unavailable: PATH is empty"
+                "sandbox executable `{trimmed}` is unavailable: PATH is empty; export PATH in the shell that runs `locus enter`, or use an absolute command path"
             ))
         })?;
         crate::isolation::find_file_in_paths(trimmed, std::ffi::OsStr::new(path)).ok_or_else(
             || {
                 LocusError::msg(format!(
-                    "sandbox executable `{trimmed}` is unavailable on the protected parent PATH"
+                    "sandbox executable `{trimmed}` is unavailable on the protected parent PATH; install it, put its directory on PATH before `locus enter`, or use an absolute path in the upstream command"
                 ))
             },
         )?
@@ -283,15 +283,15 @@ fn shebang_interpreter(executable: &Path, search_path: Option<&str>) -> Result<O
         return Ok(None);
     }
     let line = std::str::from_utf8(&first_line[2..])
-        .map_err(|_| LocusError::msg("sandbox executable has a non-UTF-8 shebang"))?;
+        .map_err(|_| LocusError::msg("sandbox executable has a non-UTF-8 shebang; point the upstream command at the real interpreter instead of this script"))?;
     let mut parts = line.split_whitespace();
     let requested = parts
         .next()
-        .ok_or_else(|| LocusError::msg("sandbox executable has an empty shebang"))?;
+        .ok_or_else(|| LocusError::msg("sandbox executable has an empty shebang (`#!` with no interpreter); fix the script's first line or run it through its interpreter in the upstream command"))?;
     let interpreter = if Path::new(requested).file_name().and_then(|v| v.to_str()) == Some("env") {
         parts
             .find(|part| !part.starts_with('-'))
-            .ok_or_else(|| LocusError::msg("sandbox env shebang does not name an interpreter"))?
+            .ok_or_else(|| LocusError::msg("sandbox env shebang does not name an interpreter (`#!/usr/bin/env` alone); fix the script's first line, e.g. `#!/usr/bin/env node`"))?
     } else {
         requested
     };
@@ -339,7 +339,7 @@ fn resolve_runtime_access(executable: &Path, search_path: Option<&str>) -> Resul
         None
     }
     .or_else(|| executable.parent().map(Path::to_path_buf))
-    .ok_or_else(|| LocusError::msg("sandbox executable has no readable parent"))?
+    .ok_or_else(|| LocusError::msg("sandbox executable has no readable parent directory; use an absolute path to a real file in the upstream command"))?
     .canonicalize()
     .map_err(|e| LocusError::msg(format!("sandbox runtime root is unavailable: {e}")))?;
 
@@ -368,7 +368,7 @@ fn validate_runtime_access(runtime: &RuntimeAccess, locus_home: &Path) -> Result
             .is_some_and(|path| path.starts_with(locus_home))
     {
         return Err(LocusError::msg(
-            "sandbox executable or interpreter cannot be loaded from protected LOCUS_HOME",
+            "sandbox executable or interpreter cannot be loaded from protected LOCUS_HOME; install it outside $LOCUS_HOME and point the upstream command at that path",
         ));
     }
     for root in &runtime.read_roots {
@@ -831,6 +831,25 @@ fn resolve_sandbox_spawn_for(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unresolvable_executables_name_the_fix() {
+        let dir = tempdir().unwrap();
+        let blank = resolve_executable("  ", dir.path(), Some("/usr/bin")).unwrap_err();
+        assert!(
+            blank.to_string().contains("`locus binding show <alias>`"),
+            "{blank}"
+        );
+        let no_path = resolve_executable("nope-xyz", dir.path(), None).unwrap_err();
+        assert!(no_path.to_string().contains("export PATH"), "{no_path}");
+        let missing = resolve_executable("nope-xyz", dir.path(), Some("/nonexistent")).unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("absolute path in the upstream command"),
+            "{missing}"
+        );
+    }
+
     use super::*;
     use std::fs;
     use tempfile::tempdir;

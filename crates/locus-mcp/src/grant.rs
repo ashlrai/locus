@@ -35,7 +35,7 @@ impl SwarmBroker {
         let tools = catalog
             .get_mut("tools")
             .and_then(Value::as_array_mut)
-            .ok_or_else(|| locus_core::LocusError::msg("invalid swarm catalog"))?;
+            .ok_or_else(|| locus_core::LocusError::msg("swarm catalog has no `tools` array: the worker answered with an unexpected shape; restart `locus serve --swarm` (or re-mint the grant with `locus mcp mint --binding <alias>`)"))?;
         tools.retain(|tool| {
             tool.get("name")
                 .and_then(Value::as_str)

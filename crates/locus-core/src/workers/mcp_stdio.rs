@@ -541,9 +541,13 @@ impl WorkerBackend for McpStdioBackend {
         tool: &str,
         args: &Value,
     ) -> Result<WorkerToolResult> {
-        let provider = binding
-            .provider(&slot.key.provider)
-            .ok_or_else(|| LocusError::msg("upstream provider absent from binding"))?;
+        let provider = binding.provider(&slot.key.provider).ok_or_else(|| {
+            LocusError::msg(format!(
+                "provider `{}` is no longer in binding `{}` (its providers changed after \
+                     this worker started); re-pin with `locus enter {}`",
+                slot.key.provider, binding.alias, binding.alias
+            ))
+        })?;
         let full_tool = if tool.starts_with(&format!("{}.", slot.key.provider)) {
             tool.to_string()
         } else {
@@ -554,7 +558,8 @@ impl WorkerBackend for McpStdioBackend {
             && (slot.binding_id != binding.id || slot.binding_alias != binding.alias)
         {
             return Err(LocusError::msg(
-                "community worker slot belongs to another binding",
+                "community worker slot belongs to another binding (the pin changed under a running \
+                 worker); re-pin with `locus enter <alias>` so a fresh worker starts",
             ));
         }
         self.validate_community_worker_contract(slot, binding, provider)?;

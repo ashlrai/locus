@@ -375,7 +375,7 @@ pub fn validate_index_url(raw: &str) -> Result<()> {
 
 /// Parse the URL rather than accepting host prefixes or userinfo lookalikes.
 fn marketplace_url(raw: &str) -> Result<Url> {
-    let parsed = Url::parse(raw).map_err(|_| LocusError::msg("invalid marketplace URL"))?;
+    let parsed = Url::parse(raw).map_err(|_| LocusError::msg("invalid marketplace URL: it must be a full address such as `https://example.com/index.toml`; fix it with `locus adapter registry index add <https-url> --name <name>`"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
         return Err(LocusError::msg(
             "marketplace URLs cannot contain credentials or fragments",
@@ -432,11 +432,11 @@ pub fn fetch_url(raw: &str) -> Result<String> {
         .into_reader()
         .take((MAX_COMMUNITY_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| LocusError::msg("marketplace response read failed"))?;
+        .map_err(|_| LocusError::msg("marketplace response read failed: the connection dropped mid-download; retry, or check the address with `locus adapter registry index list`"))?;
     if bytes.len() > MAX_COMMUNITY_BYTES {
-        return Err(LocusError::msg("marketplace response exceeds 1 MiB"));
+        return Err(LocusError::msg("marketplace response exceeds 1 MiB: that URL is not an adapter index; check it with `locus adapter registry index list`"));
     }
-    String::from_utf8(bytes).map_err(|_| LocusError::msg("marketplace response is not UTF-8"))
+    String::from_utf8(bytes).map_err(|_| LocusError::msg("marketplace response is not UTF-8 text: that URL is not an adapter index; check it with `locus adapter registry index list`"))
 }
 
 /// Fetch and parse a community index.
@@ -784,6 +784,16 @@ pub fn fetch_manifest(entry: &CommunityIndexEntry) -> Result<CommunityAdapterMan
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_marketplace_url_names_the_command_that_sets_it() {
+        let err = marketplace_url("not a url").unwrap_err().to_string();
+        assert!(err.contains("https://example.com/index.toml"), "{err}");
+        assert!(
+            err.contains("`locus adapter registry index add <https-url> --name <name>`"),
+            "{err}"
+        );
+    }
+
     use super::*;
     use crate::adapter_registry::{
         ed25519_public_key_b64, sign_entry_ed25519, sign_entry_material_ed25519, RegistryTrustKey,

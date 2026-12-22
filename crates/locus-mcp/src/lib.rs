@@ -2374,7 +2374,7 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, limit: usize) -> Result<Option<
         return Ok(None);
     }
     if !buf.ends_with(b"\n") && buf.len() > limit {
-        bail!("stdio line exceeds max {limit} bytes with no newline; refusing (fail closed)");
+        bail!("stdio line exceeds max {limit} bytes with no newline; refusing (fail closed) — the MCP client must send one JSON-RPC message per line, so check how it is launching `locus mcp`");
     }
     let line = String::from_utf8(buf).context("stdio line utf-8")?;
     Ok(Some(line))
@@ -5104,7 +5104,8 @@ mod stdio_framing_tests {
         let mut reader = Cursor::new(vec![b'a'; 64]);
         let err = read_line_bounded(&mut reader, 16).expect_err("must fail closed");
         assert!(
-            err.to_string().contains("no newline"),
+            err.to_string().contains("no newline")
+                && err.to_string().contains("one JSON-RPC message per line"),
             "error must name the missing terminator: {err}"
         );
 

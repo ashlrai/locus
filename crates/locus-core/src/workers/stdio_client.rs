@@ -40,6 +40,11 @@ pub(crate) const CHILD_EOF_MSG: &str =
 `[binding.providers.upstream]` command from `locus binding show <alias>` by hand to see why it \
 stops (missing binary, bad args, or a missing credential env var)";
 
+/// Appended to framing failures: the child spoke, but not MCP over stdio.
+const PROTOCOL_FIX: &str = "the upstream process is not speaking MCP over stdio (something else \
+wrote to stdout, or it is not an MCP server): run the `[binding.providers.upstream]` command from \
+`locus binding show <alias>` by hand to see what it prints";
+
 /// Live connection to one upstream MCP server process.
 pub struct McpStdioClient {
     stdin: Mutex<ChildStdin>,
@@ -94,32 +99,36 @@ fn read_message(reader: &mut impl BufRead) -> std::result::Result<Option<Value>,
     loop {
         let lower = line.trim().to_ascii_lowercase();
         if let Some(value) = lower.strip_prefix("content-length:") {
-            content_length = Some(
-                value
-                    .trim()
-                    .parse::<usize>()
-                    .map_err(|e| Fatal(LocusError::msg(format!("bad Content-Length: {e}"))))?,
-            );
+            content_length = Some(value.trim().parse::<usize>().map_err(|e| {
+                Fatal(LocusError::msg(format!(
+                    "bad Content-Length from upstream ({e}); {PROTOCOL_FIX}"
+                )))
+            })?);
         }
         if lower.is_empty() {
             break;
         }
         line.clear();
         if read_bounded_line(reader, &mut line).map_err(Fatal)? == 0 {
-            return Err(Fatal(LocusError::msg("mcp EOF in headers")));
+            return Err(Fatal(LocusError::msg(format!("upstream MCP server closed stdout in the middle of a message header; {PROTOCOL_FIX}"))));
         }
     }
-    let len = content_length
-        .ok_or_else(|| Fatal(LocusError::msg("Content-Length missing from child")))?;
+    let len = content_length.ok_or_else(|| {
+        Fatal(LocusError::msg(format!(
+            "upstream MCP message has no Content-Length header; {PROTOCOL_FIX}"
+        )))
+    })?;
     if len > MAX_FRAME_BYTES {
         return Err(Fatal(LocusError::msg(format!(
-            "mcp frame of {len} bytes exceeds the {MAX_FRAME_BYTES}-byte limit"
+            "mcp frame of {len} bytes exceeds the {MAX_FRAME_BYTES}-byte limit; {PROTOCOL_FIX}"
         ))));
     }
     let mut buf = vec![0u8; len];
-    reader
-        .read_exact(&mut buf)
-        .map_err(|e| Fatal(LocusError::msg(format!("read body: {e}"))))?;
+    reader.read_exact(&mut buf).map_err(|e| {
+        Fatal(LocusError::msg(format!(
+            "upstream MCP message body was cut short ({e}); {PROTOCOL_FIX}"
+        )))
+    })?;
     serde_json::from_slice(&buf)
         .map(Some)
         .map_err(|e| Recoverable(e.into()))
@@ -129,10 +138,14 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut String) -> Result<usiz
     let n = reader
         .take(MAX_FRAME_BYTES as u64 + 1)
         .read_line(buf)
-        .map_err(|e| LocusError::msg(format!("read mcp: {e}")))?;
+        .map_err(|e| {
+            LocusError::msg(format!(
+                "cannot read from the upstream MCP server ({e}); {PROTOCOL_FIX}"
+            ))
+        })?;
     if buf.len() > MAX_FRAME_BYTES {
         return Err(LocusError::msg(format!(
-            "mcp line exceeds the {MAX_FRAME_BYTES}-byte limit"
+            "mcp line exceeds the {MAX_FRAME_BYTES}-byte limit; {PROTOCOL_FIX}"
         )));
     }
     Ok(n)
@@ -265,7 +278,11 @@ impl McpStdioClient {
                 continue;
             }
             if let Some(err) = msg.get("error") {
-                return Err(LocusError::msg(format!("upstream mcp error: {err}")));
+                return Err(LocusError::msg(format!(
+                    "upstream mcp error: {err} — the provider refused this call; check the tool \
+                     arguments and that its credential env var is exported in the shell that \
+                     pinned (`locus doctor` lists missing ones)"
+                )));
             }
             return msg.get("result").cloned().ok_or_else(|| {
                 LocusError::msg(
@@ -654,6 +671,31 @@ while True:
             .request("ping", json!({}), Some(super::HANDSHAKE_TIMEOUT))
             .unwrap();
         assert_eq!(result, json!({"ok": true}));
+    }
+
+    #[test]
+    fn framing_failures_say_what_the_child_did_and_how_to_check_it() {
+        use std::io::Cursor;
+        for (wire, what) in [
+            (
+                "Content-Length: abc\r\n\r\n",
+                "bad Content-Length from upstream",
+            ),
+            (
+                "Content-Length: 5\r\n",
+                "closed stdout in the middle of a message header",
+            ),
+            ("Content-Length: 5\r\n\r\nab", "body was cut short"),
+        ] {
+            let Err(super::ReadError::Fatal(e)) = super::read_message(&mut Cursor::new(wire))
+            else {
+                panic!("{wire:?} must be a fatal framing error");
+            };
+            let err = e.to_string();
+            assert!(err.contains(what), "{err}");
+            assert!(err.contains("not speaking MCP over stdio"), "{err}");
+            assert!(err.contains("`locus binding show <alias>`"), "{err}");
+        }
     }
 
     #[test]
