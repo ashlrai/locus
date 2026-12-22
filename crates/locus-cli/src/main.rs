@@ -1405,21 +1405,140 @@ fn apply_isolated_child_env<K: AsRef<std::ffi::OsStr>, V: AsRef<std::ffi::OsStr>
     }
 }
 
-/// A stdio-inheriting command for an isolated child ([`apply_isolated_child_env`]).
-fn isolated_child_command(
+/// Run an isolated child ([`apply_isolated_child_env`], stdio inherited) to
+/// completion, like [`run_child`].
+///
+/// On Unix a bare program name (`gh`, not `/usr/bin/gh`) is first looked up
+/// on the child's own `PATH` ([`resolve_on_child_path`]) and spawned by that
+/// absolute path, with `argv[0]` still the name as typed. Given a bare name
+/// and a `PATH` that differs from the parent's, std cannot use
+/// `posix_spawn`: it forks this multi-threaded process and runs `execvp` in
+/// the child. On an Apple-silicon Mac that cost about 20 ms per `locus exec`;
+/// spawning the absolute path takes about 3 ms. If spawning the resolved
+/// path fails, nothing has run yet, and the bare name is spawned exactly as
+/// before. `execvp` then decides: it runs a script without a `#!` line
+/// through `/bin/sh`, moves past a match it cannot execute, and fails with
+/// the same 127/126 errors as before.
+fn run_isolated_child(
     program: &str,
     rest: &[String],
     iso: &IsolatedEnv,
     executor_capability: Option<&str>,
-) -> Command {
-    let mut child = Command::new(program);
-    child
-        .args(rest)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    apply_isolated_child_env(&mut child, iso.vars.iter(), executor_capability);
-    child
+) -> Result<std::process::ExitStatus> {
+    let command = |program: &std::ffi::OsStr| {
+        let mut child = Command::new(program);
+        child
+            .args(rest)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        apply_isolated_child_env(&mut child, iso.vars.iter(), executor_capability);
+        child
+    };
+    #[cfg(unix)]
+    if let Some(resolved) = resolve_on_child_path(program, iso.vars.get("PATH").map(String::as_str))
+    {
+        use std::os::unix::process::CommandExt;
+        let mut child = command(resolved.as_os_str());
+        child.arg0(program);
+        if let Ok(mut running) = child.spawn() {
+            return running.wait().map_err(|source| {
+                anyhow::Error::new(ChildSpawnError {
+                    program: program.to_string(),
+                    source,
+                })
+            });
+        }
+    }
+    run_child(&mut command(program.as_ref()), program)
+}
+
+/// The file `execvp` would run for a bare `program` on the child's `path`:
+/// the first entry holding a regular file this process may execute. `None`
+/// whenever the answer is not certain, so the caller falls back to `execvp`
+/// itself: `program` contains `/` (no lookup happens), `path` is unset
+/// (`execvp` then uses a default search path), or an empty or relative
+/// entry comes before the match (it names the child's working directory).
+#[cfg(unix)]
+fn resolve_on_child_path(program: &str, path: Option<&str>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    if program.is_empty() || program.contains('/') || program.contains('\0') {
+        return None;
+    }
+    for dir in path?.split(':') {
+        let dir = Path::new(dir);
+        if !dir.is_absolute() {
+            return None;
+        }
+        let candidate = dir.join(program);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Ok(c_path) = std::ffi::CString::new(candidate.as_os_str().as_bytes()) else {
+            return None;
+        };
+        // SAFETY: `c_path` is a valid NUL-terminated string for the call.
+        if unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0 {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(all(test, unix))]
+mod child_path_tests {
+    use super::resolve_on_child_path;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn tool(dir: &Path, name: &str, mode: u32) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn first_executable_entry_wins_like_execvp() {
+        let (a, b, c) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        tool(a.path(), "t", 0o644); // not executable: skipped
+        std::fs::create_dir(b.path().join("t")).unwrap(); // a directory: skipped
+        let want = tool(c.path(), "t", 0o755);
+        let path = format!(
+            "{}:{}:{}",
+            a.path().display(),
+            b.path().display(),
+            c.path().display()
+        );
+        assert_eq!(resolve_on_child_path("t", Some(&path)), Some(want));
+        assert_eq!(resolve_on_child_path("absent", Some(&path)), None);
+    }
+
+    #[test]
+    fn defers_to_execvp_when_the_lookup_is_not_certain() {
+        let dir = tempfile::tempdir().unwrap();
+        tool(dir.path(), "t", 0o755);
+        let abs = dir.path().display().to_string();
+        // A path is never looked up; an unset PATH means execvp's default.
+        assert_eq!(resolve_on_child_path("./t", Some(&abs)), None);
+        assert_eq!(resolve_on_child_path("", Some(&abs)), None);
+        assert_eq!(resolve_on_child_path("t", None), None);
+        // An empty or relative entry before the match names the child's cwd.
+        assert_eq!(resolve_on_child_path("t", Some(&format!(":{abs}"))), None);
+        assert_eq!(
+            resolve_on_child_path("t", Some(&format!("bin:{abs}"))),
+            None
+        );
+        // After the match it is never reached.
+        assert_eq!(
+            resolve_on_child_path("t", Some(&format!("{abs}:bin"))),
+            Some(dir.path().join("t"))
+        );
+    }
 }
 
 /// One stderr line per unresolved credential (never a value or locator).
@@ -4836,15 +4955,6 @@ fn cmd_exec(
     trace.mark("executor_grant");
 
     let program = &args[0];
-    // Verify operator launch authority above, but do not let a single-provider
-    // CLI use that authority to start workers for sibling providers.
-    let mut child = isolated_child_command(
-        program,
-        &args[1..],
-        &iso,
-        route.is_none().then_some(executor_capability.as_str()),
-    );
-
     eprintln!(
         "{} exec as {} ({}) — scrubbed {} ambient · resolved {} secret(s)",
         "->".dimmed(),
@@ -4855,7 +4965,14 @@ fn cmd_exec(
     );
     warn_unresolved_credentials(&cred_lines);
 
-    let spawned = run_child(&mut child, program);
+    // Verify operator launch authority above, but do not let a single-provider
+    // CLI use that authority to start workers for sibling providers.
+    let spawned = run_isolated_child(
+        program,
+        &args[1..],
+        &iso,
+        route.is_none().then_some(executor_capability.as_str()),
+    );
     trace.mark("spawn_wait");
     let (exit, spawn_error) = child_audit_fields(&spawned);
     s.audit_via_broker(
@@ -5077,8 +5194,6 @@ fn cmd_ci_run(
     let executor_capability = s.grant_executor_capability(&session)?;
 
     let program = &args[0];
-    let mut child = isolated_child_command(program, &args[1..], &iso, Some(&executor_capability));
-
     eprintln!(
         "{} ci run as {} ({}) — ttl_until={} · scrubbed {} · resolved {} secret(s)",
         "->".dimmed(),
@@ -5090,7 +5205,7 @@ fn cmd_ci_run(
     );
     warn_unresolved_credentials(&cred_lines);
 
-    let spawned = run_child(&mut child, program);
+    let spawned = run_isolated_child(program, &args[1..], &iso, Some(&executor_capability));
     let (exit, spawn_error) = child_audit_fields(&spawned);
     s.audit_via_broker(
         "ci.run",
@@ -5221,8 +5336,6 @@ fn cmd_run(
     }
 
     let program = &args[0];
-    let mut child = isolated_child_command(program, &args[1..], &iso, Some(&executor_capability));
-
     eprintln!(
         "{} run as {} ({}) — temporary={} · scrubbed {} · resolved {} secret(s)",
         "->".dimmed(),
@@ -5238,7 +5351,7 @@ fn cmd_run(
     );
     warn_unresolved_credentials(&cred_lines);
 
-    let spawned = run_child(&mut child, program);
+    let spawned = run_isolated_child(program, &args[1..], &iso, Some(&executor_capability));
     let (exit, spawn_error) = child_audit_fields(&spawned);
     s.audit_via_broker(
         "session.run",
@@ -5303,9 +5416,7 @@ fn run_exact_session_child(
     })?;
 
     let program = &args[0];
-    let mut child = isolated_child_command(program, &args[1..], &iso, Some(&executor_capability));
-
-    let spawned = run_child(&mut child, program);
+    let spawned = run_isolated_child(program, &args[1..], &iso, Some(&executor_capability));
     let (exit, spawn_error) = child_audit_fields(&spawned);
     s.audit_via_broker(
         audit_op,
