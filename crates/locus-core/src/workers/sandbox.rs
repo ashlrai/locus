@@ -835,6 +835,45 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    #[test]
+    fn env_switch_enables_only_on_a_recognized_truthy_value() {
+        for raw in ["1", "true", "YES", " on "] {
+            assert!(sandbox_env_value(Some(raw)), "{raw:?}");
+        }
+        for raw in ["0", "false", "no", "off", "", "maybe", "2", "enabled"] {
+            assert!(!sandbox_env_value(Some(raw)), "{raw:?}");
+        }
+        assert!(!sandbox_env_value(None));
+    }
+
+    #[test]
+    fn sandbox_and_network_deny_only_tighten_never_loosen() {
+        for (config, env) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(sandbox_enabled_with_env(config, env), config || env);
+            assert_eq!(
+                sandbox_no_network_enabled_with_env(config, env),
+                config || env
+            );
+        }
+        // An env opt-out cannot switch off a per-upstream request.
+        assert!(sandbox_enabled_with_env(true, sandbox_env_value(Some("0"))));
+        assert!(sandbox_no_network_enabled_with_env(
+            true,
+            sandbox_env_value(Some("false"))
+        ));
+    }
+
+    #[test]
+    fn restricted_path_is_absolute_system_directories_only() {
+        let path = restricted_worker_path();
+        let dirs: Vec<&str> = path.split(':').collect();
+        assert!(dirs.contains(&"/usr/bin") && dirs.contains(&"/bin"));
+        for d in dirs {
+            assert!(d.starts_with('/'), "relative PATH entry {d:?}");
+            assert!(!d.starts_with("/tmp") && !d.contains(".."), "{d:?}");
+        }
+    }
+
     fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
         let dir = tempdir().unwrap();
         let locus_home = dir.path().join("custom-locus-home");

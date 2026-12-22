@@ -42,10 +42,11 @@ pub fn hmac_sha256_verify(key: &[u8], material: impl AsRef<[u8]>, tag: &[u8]) ->
     mac.verify_slice(tag).is_ok()
 }
 
-/// `value` is all ASCII hex digits, any case — the shared shape check for
-/// ids, nonces, digests and secrets minted through [`random_hex`].
+/// `value` is one or more ASCII hex digits, any case — the shared shape check
+/// for ids, nonces, digests and secrets minted through [`random_hex`]. The
+/// empty string is not hex: an absent id must never pass as a valid one.
 pub fn is_hex(value: &str) -> bool {
-    value.bytes().all(|b| b.is_ascii_hexdigit())
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// [`is_hex`] plus an exact length — most minted values are fixed-width.
