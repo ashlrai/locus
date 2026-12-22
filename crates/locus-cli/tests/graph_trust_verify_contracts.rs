@@ -565,4 +565,26 @@ fn verify_claim_flags_unverifiable_facts_and_grounds_identity_claims_in_the_pin(
     let v = claim(&env, "acting as personal on 300 accounts");
     assert_eq!(v["confidence"], "low", "{v}");
     assert_eq!(v["grounding"]["binding_alias"], "personal");
+
+    // Every claim is audited once: unpinned ones by a direct append (no
+    // broker), pinned ones through the live broker. Same operator record.
+    let audit = std::fs::read_to_string(env.home().join("audit").join("events.jsonl")).unwrap();
+    let claims: Vec<Value> = audit
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| r["op"] == "verify.claim")
+        .collect();
+    let bindings: Vec<&str> = claims
+        .iter()
+        .map(|r| r["binding"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        bindings,
+        ["-", "-", "-", "-", "-", "-", "personal", "personal"],
+        "{claims:?}"
+    );
+    for r in &claims {
+        assert!(r.get("source").is_none(), "operator record: {r}");
+        assert!(r["detail"]["confidence"].is_string(), "{r}");
+    }
 }
