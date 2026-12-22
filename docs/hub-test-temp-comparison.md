@@ -39,7 +39,7 @@ Locus commands create additional state inside each home; removing the home
 removes remaining state. On Unix, the authority broker also uses a socket
 under `/tmp/locus-authority-<uid>/`, outside these homes. Its retirement is
 asynchronous and best effort; the scripts do not remove the shared directory.
-See the [smoke resource map](hub-smoke-resource-map.md) for broker and grant
+See the [smoke cleanup review](hub-smoke-cleanup-review.md) for broker and grant
 lifecycles. The integration script invokes separate Node test suites before
 its own allocations; their fixtures are managed by those tests, not by its
 exit trap ([source](../scripts/hub-integration-test.sh#L29-L30)). Cargo may

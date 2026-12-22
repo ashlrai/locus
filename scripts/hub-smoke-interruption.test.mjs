@@ -9,16 +9,22 @@ import { test } from 'node:test';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = readFileSync(join(root, 'scripts/hub-smoke.sh'), 'utf8');
-const doc = readFileSync(join(root, 'docs/hub-smoke-interruption.md'), 'utf8');
+const doc = readFileSync(join(root, 'docs/hub-smoke-cleanup-review.md'), 'utf8');
 
-test('interruption guide identifies the installed trap and its resources', () => {
+test('cleanup review identifies the installed trap and its resources', () => {
   const traps = [...source.matchAll(/^\s*trap\s+(.+)$/gm)].map((match) => match[1]);
   assert.deepEqual(traps, ['cleanup EXIT'], 'review the guide if trap handling changes');
   assert.match(source, /cleanup\(\) \{ rm -rf -- "\$SMOKE_HOME" "\$SMOKE_PROJ" "\$SMOKE_ERR"; \}/);
   for (const name of ['SMOKE_HOME', 'SMOKE_PROJ', 'SMOKE_ERR']) {
-    assert.ok(doc.includes(`| \`${name}\` |`), `missing resource ${name}`);
+    assert.ok(doc.includes(`\n| \`${name}\` (`), `missing resource ${name}`);
   }
-  for (const detail of ['../scripts/hub-smoke.sh#L23-L40', '`EXIT`', '`INT`', '`TERM`',
+  // The linked range runs from the first empty path variable to the end of the
+  // last allocation, so the anchor cannot go stale when the script moves.
+  const lines = source.split('\n');
+  const first = lines.indexOf('SMOKE_HOME=""') + 1;
+  const last = lines.findIndex((line) => line.startsWith('if ! SMOKE_ERR=')) + 4;
+  assert.ok(first > 0 && lines[last - 1] === 'fi');
+  for (const detail of [`../scripts/hub-smoke.sh#L${first}-L${last}`, '`EXIT`', '`INT`', '`TERM`',
     '`SIGKILL`', 'between `mktemp`', 'asynchronous', '`target/`']) {
     assert.ok(doc.includes(detail), `missing interruption detail ${detail}`);
   }

@@ -9,7 +9,8 @@ import { test } from 'node:test';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(root, 'scripts/hub-smoke.sh');
-const doc = readFileSync(join(root, 'docs/hub-smoke-temp-failures.md'), 'utf8');
+// The allocation-failure rows live in the Exits table of the cleanup review.
+const doc = readFileSync(join(root, 'docs/hub-smoke-cleanup-review.md'), 'utf8');
 const source = readFileSync(script, 'utf8');
 const allocations = [...source.matchAll(/if ! (SMOKE_\w+)="\$\(mktemp( -d)? "\$\{TMPDIR:-\/tmp\}\/([^"]+)"\)"; then\n  echo "([^"]+)" >&2\n  exit 1\nfi/g)];
 // Keep the failure cases independent of source parsing: removing an allocation
@@ -21,7 +22,7 @@ const failureCases = [
 ];
 
 test('failure guide tracks allocation order, diagnostics and cleanup', () => {
-  const rows = doc.split('\n').filter((line) => /^\| `SMOKE_/.test(line));
+  const rows = doc.split('\n').filter((line) => /^\| `SMOKE_\w+` allocation \|/.test(line));
   assert.equal(allocations.length, 3, 'review the guide when allocation handling changes');
   assert.equal(rows.length, allocations.length);
   const trap = source.indexOf('trap cleanup EXIT');
