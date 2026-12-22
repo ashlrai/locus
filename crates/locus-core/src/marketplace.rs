@@ -373,16 +373,23 @@ pub fn fetch_url(raw: &str) -> Result<String> {
         .timeout(Duration::from_secs(20))
         .user_agent(&format!("locus-marketplace/{}", crate::VERSION))
         .build();
-    let response = agent
-        .get(parsed.as_str())
-        .call()
-        .map_err(|_| LocusError::msg(
-            "marketplace fetch failed: the URL did not answer over HTTPS in 20s; check the address and your network, then retry (see configured sources with `locus adapter registry index list`)",
-        ))?;
-    if !(200..300).contains(&response.status()) {
-        return Err(LocusError::msg(
+    let non_success = || {
+        LocusError::msg(
             "marketplace redirects or non-success responses are refused: the URL must answer 2xx directly; use the final https address (see `locus adapter registry index list`)",
-        ));
+        )
+    };
+    // ureq reports a 4xx/5xx answer as `Error::Status`, not as a response:
+    // that server did answer, so it must not read as a network timeout.
+    let response = match agent.get(parsed.as_str()).call() {
+        Ok(response) => response,
+        Err(ureq::Error::Status(..)) => return Err(non_success()),
+        Err(ureq::Error::Transport(_)) => return Err(LocusError::msg(
+            "marketplace fetch failed: the URL did not answer over HTTPS in 20s; check the address and your network, then retry (see configured sources with `locus adapter registry index list`)",
+        )),
+    };
+    // 3xx arrives here because redirects are disabled.
+    if !(200..300).contains(&response.status()) {
+        return Err(non_success());
     }
     let mut bytes = Vec::new();
     response

@@ -338,6 +338,48 @@ mod tests {
         assert_eq!(entries(dir.path()), vec!["occupied".to_string()]);
     }
 
+    /// The journal/backup installs in credential migration rely on this:
+    /// an occupied target (file, dangling symlink or directory) is never
+    /// replaced, and a refused rename leaves both paths exactly as they were.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn rename_noreplace_moves_into_free_paths_and_never_clobbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("staged");
+        let target = dir.path().join("binding.toml");
+        fs::write(&source, b"new").unwrap();
+        rename_noreplace(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!source.exists());
+
+        fs::write(&source, b"newer").unwrap();
+        let err = rename_noreplace(&source, &target).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&source).unwrap(), b"newer");
+
+        // A dangling symlink still occupies the name: it is not followed or replaced.
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+        let err = rename_noreplace(&source, &link).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!dir.path().join("missing").exists());
+
+        let occupied = dir.path().join("dir");
+        fs::create_dir(&occupied).unwrap();
+        assert!(rename_noreplace(&source, &occupied).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"newer");
+
+        // A missing source is an error, not a silent success.
+        let err = rename_noreplace(&dir.path().join("gone"), &dir.path().join("free")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(!dir.path().join("free").exists());
+    }
+
     #[test]
     fn write_private_new_refuses_overwrite() {
         let dir = tempfile::tempdir().unwrap();
