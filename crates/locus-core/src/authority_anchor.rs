@@ -1106,8 +1106,42 @@ fn retry_current_endpoint(
         }
         thread::sleep(Duration::from_millis(25));
     }
+    // A broker that still answers its socket but never accepts our ping is
+    // alive and refusing this capability (it was started by a shell holding a
+    // different one). "No broker owns this home; run `locus enter`" would be
+    // false and circular, since `locus enter` is what just failed.
+    if read_endpoint(home).is_ok_and(|endpoint| platform::connect(&endpoint, IO_TIMEOUT).is_ok()) {
+        return Err(live_broker_refused_capability(home, auth));
+    }
     Err(LocusError::AuthorityAnchorUnavailable(
         "no supervised broker owns this Locus home".into(),
+    ))
+}
+
+/// A live broker refused this shell's control capability. When a persisted
+/// capability exists and differs, reloading it is the fix; otherwise only the
+/// shell that started the broker holds the matching value.
+fn live_broker_refused_capability(home: &Path, auth: &RequestAuth) -> LocusError {
+    let persisted_differs = auth.credential == RequestCredential::Control
+        && read_persisted_control_capability(home)
+            .ok()
+            .flatten()
+            .and_then(|value| decode_capability(&value, "persisted control").ok())
+            .is_some_and(|key| !crate::seal::constant_time_eq(&auth.key, &key));
+    let fix = if persisted_differs {
+        format!(
+            "this shell's {CONTROL_CAPABILITY_ENV} does not match the persisted one at {} — run `{}` to reload it, then re-run (`locus capability status` compares the two)",
+            control_capability_file(home).display(),
+            crate::recovery::user_hook_eval_command()
+        )
+    } else {
+        format!(
+            "it was started by a shell holding a different {CONTROL_CAPABILITY_ENV} — re-run from that shell, \
+             or close it (the broker exits with it) and re-run here; `locus capability status` shows this shell's capability"
+        )
+    };
+    LocusError::ExecutorAuthorityUnavailable(format!(
+        "the authority broker for this Locus home is running but refused this shell's control capability; {fix}"
     ))
 }
 

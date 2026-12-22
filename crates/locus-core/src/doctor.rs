@@ -516,9 +516,9 @@ pub(crate) fn build_doctor_report_with_bindings(
     // client settings would vanish without a signal.
     let (cfg_opt, config_error) = match LocusConfig::load(&config_path) {
         Ok(cfg) => (cfg, None),
-        // Collapse to one line: TOML parse errors render as multi-line source
-        // snippets, and a finding must stay one line in the human pane.
-        Err(err) => (None, Some(one_line(&err.to_string()))),
+        // `LocusError::TomlDe` renders as one line (no source excerpt), so the
+        // finding stays one line in the human pane.
+        Err(err) => (None, Some(err.to_string())),
     };
     let autopin = AutopinStatus::from_config(&config_path, cfg_opt.as_ref());
 
@@ -976,14 +976,6 @@ pub(crate) fn build_doctor_report_with_bindings(
 }
 
 /// Collapse a message to a single line (parser errors carry source snippets).
-fn one_line(s: &str) -> String {
-    s.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// "4m59s" / "45s" — short remaining-time label for findings.
 fn human_remaining(secs: i64) -> String {
     let secs = secs.max(0);

@@ -818,7 +818,7 @@ pub fn validate_name_component(field: &str, value: &str) -> crate::Result<()> {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(crate::LocusError::msg(format!(
-            "invalid {field} '{value}': use letters, digits, '-', '_' — {NAME_FIX}"
+            "invalid {field} '{value}': spaces and punctuation are not allowed — {NAME_FIX}"
         )));
     }
     if value.len() > 128 {
@@ -1413,6 +1413,15 @@ credential_ref = "phm:X"
         assert!(validate_name_component("alias", "../x").is_err());
         assert!(validate_name_component("alias", "a/b").is_err());
         assert!(validate_name_component("principal", "").is_err());
+        // The charset rule is stated once, with an example name to use.
+        let err = validate_name_component("alias", "bad alias!")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "invalid alias 'bad alias!': spaces and punctuation are not allowed — \
+             pick a plain name like `acme-prod` (letters, digits, '-', '_')"
+        );
     }
 
     #[test]

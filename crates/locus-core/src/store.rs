@@ -88,6 +88,17 @@ fn seal_key_corrupt(path: &Path) -> LocusError {
     ))
 }
 
+/// The seal key exists but cannot be read (usually ownership or mode). Names
+/// the file and the mode it needs; the key itself is never quoted.
+fn seal_key_unreadable(path: &Path, io: &std::io::Error) -> LocusError {
+    let p = path.display();
+    let reason = crate::error::io_reason(io);
+    LocusError::msg(format!(
+        "seal key {p} could not be read: {reason}; Locus cannot verify or seal pins without it — \
+         it must be a file you own with mode 0600: check it with `ls -l {p}`, then restore it with `chmod 600 {p}`"
+    ))
+}
+
 /// An I/O failure creating or opening the Locus home: name the path, the OS
 /// reason, and how to point Locus at a usable directory.
 fn home_unusable_error(home: &Path, io: &std::io::Error) -> LocusError {
@@ -423,7 +434,7 @@ impl Store {
         }
         let path = self.seal_key_path();
         let key = if path.exists() {
-            let hex = fs::read_to_string(&path)?;
+            let hex = fs::read_to_string(&path).map_err(|e| seal_key_unreadable(&path, &e))?;
             SealKey::from_hex(hex.trim()).map_err(|_| seal_key_corrupt(&path))?
         } else {
             let key = SealKey::generate();
@@ -5136,6 +5147,49 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_seal_key_names_the_file_and_the_chmod_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let key = Store::open(dir.path()).unwrap().seal_key_path();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = Store::open(dir.path());
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        // Root reads a 0000 file; the assertion only applies when access fails.
+        if let Err(err) = result {
+            let err = err.to_string();
+            let p = key.display();
+            assert!(
+                err.contains(&format!("seal key {p} could not be read")),
+                "{err}"
+            );
+            assert!(err.contains(&format!("`chmod 600 {p}`")), "{err}");
+            assert!(!err.contains("os error"), "{err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_bindings_dir_error_names_the_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let bindings = s.bindings_dir();
+        fs::set_permissions(&bindings, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = s.list_bindings();
+        fs::set_permissions(&bindings, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root reads anything; the assertion only applies when access fails.
+        if let Err(err) = result {
+            assert!(
+                matches!(&err, LocusError::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied)
+            );
+            let err = err.to_string();
+            assert!(err.contains(&bindings.display().to_string()), "{err}");
+            assert!(!err.contains("os error"), "{err}");
+        }
     }
 
     #[test]

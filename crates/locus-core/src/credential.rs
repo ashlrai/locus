@@ -94,15 +94,32 @@ impl CredentialRef {
     /// of production acceptance and cannot be enabled by environment.
     pub fn validate(raw: &str) -> Result<Self> {
         if raw != raw.trim() {
-            return Err(invalid_ref());
+            return Err(invalid_ref_because(
+                "it has leading or trailing whitespace (often a copy-paste artifact); remove it",
+            ));
         }
         let parsed = Self::parse(raw);
+        // Each refusal names the scheme rule that failed; none echoes `raw`,
+        // which may be a token pasted where a pointer belongs.
         match &parsed {
             Self::Phantom { name } if valid_phantom_name(name) => Ok(parsed),
+            Self::Phantom { .. } => Err(invalid_ref_because(
+                "`phm:` must be followed by an UPPER_SNAKE_CASE Phantom name (e.g. `phm:GITHUB_TOKEN`); \
+                 Locus cannot resolve `phm:` refs yet, so use `env:VAR` to run with the credential",
+            )),
             Self::Env { var } if is_env_var_name(var) => Ok(parsed),
+            Self::Env { .. } => Err(invalid_ref_because(
+                "`env:` must be followed by an environment variable name (letters, digits, '_'; not starting with a digit)",
+            )),
             Self::Test { value } if value.is_empty() => Err(invalid_ref()),
             Self::Test { .. } if cfg!(test) => Ok(parsed),
-            _ => Err(invalid_ref()),
+            Self::Test { .. } => Err(invalid_ref_because(
+                "`test:` refs exist only for Locus's own unit tests and release binaries reject them; use `env:VAR`",
+            )),
+            Self::Unknown { raw } if raw.is_empty() => {
+                Err(invalid_ref_because("it is empty; pass a pointer"))
+            }
+            Self::Unknown { .. } => Err(invalid_ref()),
         }
     }
 
@@ -220,6 +237,13 @@ fn invalid_ref() -> LocusError {
         "invalid credential_ref: bindings store credential pointers, never raw tokens — \
          use explicit `env:VAR` (supported for resolution) or `phm:NAME` (e.g. `--credential-ref env:GH_TOKEN`)",
     )
+}
+
+/// A ref with a known scheme (or none at all) that breaks one specific rule.
+fn invalid_ref_because(why: &str) -> LocusError {
+    LocusError::msg(format!(
+        "invalid credential_ref: {why} — e.g. `--credential-ref env:GH_TOKEN`"
+    ))
 }
 
 /// Convert only a conservative legacy bare Phantom name. Unsafe input is never returned.
@@ -651,6 +675,28 @@ mod tests {
         }
         for raw in ["phm:", "env:NOT-A-VAR", " env:GOOD"] {
             assert!(CredentialRef::validate(raw).is_err());
+        }
+    }
+
+    #[test]
+    fn validation_names_the_rule_each_bad_ref_breaks() {
+        for (raw, rule) in [
+            (" env:GOOD", "leading or trailing whitespace"),
+            (
+                "env:9-canary-x",
+                "`env:` must be followed by an environment variable name",
+            ),
+            ("phm:lower-canary", "UPPER_SNAKE_CASE Phantom name"),
+            ("", "it is empty"),
+            ("sk_live_canary_secret", "never raw tokens"),
+        ] {
+            let err = CredentialRef::validate(raw).unwrap_err().to_string();
+            assert!(err.starts_with("invalid credential_ref: "), "{err}");
+            assert!(err.contains(rule), "{raw:?}: {err}");
+            assert!(err.contains("--credential-ref env:GH_TOKEN"), "{err}");
+            for leaked in ["9-canary-x", "lower-canary", "canary_secret"] {
+                assert!(!err.contains(leaked), "echoed the candidate ref: {err}");
+            }
         }
     }
 

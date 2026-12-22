@@ -17,7 +17,18 @@ pub fn list_files(dir: &Path, ext: &str) -> io::Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
+        // Name the directory (the OS error alone says only "Permission
+        // denied"); the kind is kept so callers still match on it.
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "cannot list {}: {}",
+                    dir.display(),
+                    crate::error::io_reason(&e)
+                ),
+            ));
+        }
     };
     let mut paths: Vec<_> = entries
         .filter_map(|entry| entry.ok())
@@ -48,6 +59,25 @@ mod tests {
         let gone = dir.path().join("gone");
         assert!(list_files(&gone, "json").unwrap().is_empty());
         assert!(list_files_text(&gone, "json").unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_dir_error_names_the_directory_and_keeps_its_kind() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("bindings");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = list_files(&locked, "toml");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        // Root reads anything; the assertion only applies when access fails.
+        if let Err(e) = result {
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+            let text = e.to_string();
+            assert!(text.contains(&locked.display().to_string()), "{text}");
+            assert!(!text.contains("os error"), "{text}");
+        }
     }
 
     #[test]
