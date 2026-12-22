@@ -9921,10 +9921,17 @@ if [[ -n "${{ZSH_VERSION:-}}" ]]; then
   autoload -Uz add-zsh-hook 2>/dev/null
   add-zsh-hook chpwd _locus_auto_enter 2>/dev/null || true
 elif [[ -n "${{BASH_VERSION:-}}" ]]; then
-  # bash: run on PROMPT_COMMAND (best-effort). Colors via ANSI for bash PS1 use.
+  # bash has no chpwd hook and PROMPT_COMMAND runs before every prompt, so
+  # call auto-enter only when $PWD differs from the last prompt's (the first
+  # prompt counts as a change), not once per prompt.
+  _locus_auto_enter_on_cd() {{
+    [[ "${{_LOCUS_LAST_PWD-}}" == "$PWD" ]] && return 0
+    _LOCUS_LAST_PWD="$PWD"
+    _locus_auto_enter
+  }}
   if [[ -z "${{_LOCUS_PROMPT_CMD:-}}" ]]; then
     _LOCUS_PROMPT_CMD=1
-    PROMPT_COMMAND="_locus_auto_enter${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}"
+    PROMPT_COMMAND="_locus_auto_enter_on_cd${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}"
   fi
 fi
 {prompt_hint}
@@ -13156,6 +13163,62 @@ mod hook_and_help_tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    /// bash has no chpwd hook: PROMPT_COMMAND runs before every prompt, and
+    /// it used to spawn `locus enter` each time under LOCUS_AUTO_ENTER=1.
+    /// Auto-enter now runs on the first prompt and after a directory change
+    /// only, the zsh (`chpwd`) and fish (`--on-variable PWD`) behaviour.
+    #[cfg(unix)]
+    #[test]
+    fn bash_hook_auto_enters_only_when_the_directory_changes() {
+        let bash = hook_script("bash").unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("repo")).unwrap();
+        let calls = home.path().join("calls");
+        let prompt = r#"eval "$PROMPT_COMMAND""#;
+        let script = format!(
+            "locus() {{ [[ \"$1\" == enter ]] && echo \"enter $PWD\" >> \"$CALLS\"; return 0; }}\n\
+             {bash}\n\
+             ( {prompt} )\n\
+             export LOCUS_AUTO_ENTER=1\n\
+             {prompt}\n{prompt}\n{prompt}\n\
+             cd repo\n{prompt}\n{prompt}\n\
+             cd ..\n{prompt}\n"
+        );
+        let output = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-eu", "-c", &script])
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env("CALLS", &calls)
+            .env_remove("LOCUS_HOME")
+            .env_remove("LOCUS_CONTROL_CAPABILITY")
+            .env_remove("LOCUS_AUTO_ENTER")
+            .env_remove("PROMPT_COMMAND")
+            .env_remove("_LOCUS_PROMPT_CMD")
+            .env_remove("_LOCUS_LAST_PWD")
+            .output()
+            .expect("bash is available for hook regression test");
+        assert!(
+            output.status.success(),
+            "{:?}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let calls = std::fs::read_to_string(&calls).unwrap_or_default();
+        let dirs: Vec<&str> = calls
+            .lines()
+            .map(|l| l.rsplit('/').next().unwrap_or(l))
+            .collect();
+        let base = home.path().file_name().unwrap().to_str().unwrap();
+        // Opted out (the subshell prompt): nothing. Opted in: once per
+        // directory visit, not once per prompt (six prompts, three visits).
+        assert_eq!(dirs, [base, "repo", base], "{calls}");
     }
 
     #[test]

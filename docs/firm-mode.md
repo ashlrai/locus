@@ -175,6 +175,8 @@ eval "$(locus hook zsh)"
 export LOCUS_AUTO_ENTER=1
 # On cd into a repo with .locus.toml (or matching git remote autopin),
 # the hook runs `locus enter` best-effort. Never forces allowlist.
+# bash has no cd hook: its PROMPT_COMMAND entry runs `locus enter` on the
+# first prompt and after a directory change only, not before every prompt.
 ```
 
 ### Git remote autopin (opt-in)

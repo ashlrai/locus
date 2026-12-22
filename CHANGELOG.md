@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The bash hook (`eval "$(locus hook bash)"`) with `LOCUS_AUTO_ENTER=1` ran
+  `locus enter` from `PROMPT_COMMAND` before every prompt, so each prompt
+  minted a new pin (a fresh session id, a `session.pin` audit record and an
+  fsync) and waited about 60 to 90 ms on an Apple-silicon Mac. It now runs
+  on the first prompt and after a directory change only, as the zsh
+  (`chpwd`) and fish (`--on-variable PWD`) hooks and the hook's own comment
+  already said. `PROMPT_COMMAND` now names `_locus_auto_enter_on_cd`.
 - `locus fleet-feed` (and `fleet-feed --dry-run`) no longer creates a missing
   `LOCUS_HOME` or mints its seal key: like the other fleet observations it
   only reads. A home that was never initialized still reports `unpinned`; a

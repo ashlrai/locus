@@ -164,7 +164,7 @@ fn bash_hook_registers_auto_enter_once_and_keeps_existing_prompt_command() {
                   echo \"pc=$PROMPT_COMMAND\"\n";
     let o = shell("bash", home.path(), Some(&lh), script);
     assert_ok(&o);
-    assert_eq!(lines(&o), ["pc=_locus_auto_enter;user_cmd"]);
+    assert_eq!(lines(&o), ["pc=_locus_auto_enter_on_cd;user_cmd"]);
 }
 
 #[test]
