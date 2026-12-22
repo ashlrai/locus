@@ -166,7 +166,10 @@ pub fn redact_siem_value(value: &Value) -> Value {
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| {
-                    if sensitive_key(k) {
+                    // A marker from an earlier pass stays as is, so redaction
+                    // is idempotent (no `token_redacted_redacted`).
+                    let already = k.ends_with("_redacted") && v.as_str() == Some(REDACTED);
+                    if sensitive_key(k) && !already {
                         (format!("{k}_redacted"), Value::String(REDACTED.into()))
                     } else {
                         (k.clone(), redact_siem_value(v))
