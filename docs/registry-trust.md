@@ -10,8 +10,8 @@ For a concise status of today's asset, CI's signing status and the signing
 roadmap, see the [current-state summary](./registry-manifest-current-state.md).
 For a pre-flight review list, see the
 [consumer checklist](./registry-manifest-consumer-checklist.md).
-For guidance on deciding what an unsigned comparison establishes, see
-[unsigned consumer guidance](./registry-unsigned-consumer-guidance.md).
+For what an unsigned comparison does and does not establish, see the
+[consumer guide](./registry-manifest-consumer.md).
 For quick answers about the current unsigned release, common trust questions
 and future signing, see the [registry trust FAQ](./registry-trust-faq.md).
 For the release workflow's responsibilities and limits, see

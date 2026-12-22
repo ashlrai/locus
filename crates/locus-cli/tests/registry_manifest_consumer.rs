@@ -94,4 +94,20 @@ fn guide_example_verifies_unsigned_export_and_rejects_without_flag() {
         .filter(|a| *a != "--allow-unsigned")
         .collect();
     assert!(!run(&strict).status.success());
+
+    // `--allow-unsigned` relaxes only an absent signature: a nonempty invalid
+    // signature, catalog drift and unparseable JSON must still fail closed.
+    let allow: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let path = dir.path().join("release.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["signature"] = "invalid".into();
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(!run(&allow).status.success(), "invalid signature accepted");
+    manifest.as_object_mut().unwrap().remove("signature");
+    manifest["adapters"][0]["name"] = "Drifted".into();
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(!run(&allow).status.success(), "drift accepted");
+    std::fs::write(&path, b"invalid JSON").unwrap();
+    assert!(!run(&allow).status.success(), "bad JSON accepted");
 }
