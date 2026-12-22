@@ -192,6 +192,22 @@ within-run medians and variation across runs, without treating a small differenc
 as meaningful if it falls within that variation. These instructions make no
 claim about results on a machine where they have not been measured.
 
+## Bare program names
+
+Both procedures above time `/usr/bin/true`, an absolute path. Most real
+commands are bare names (`gh`, `npm`, `true`), and the child's isolated
+`PATH` differs from the parent's. For that case, Rust's standard library
+cannot use `posix_spawn`: it forks the multi-threaded `locus` process and
+runs `execvp` in the child. Locus now looks the name up on the child's
+`PATH` first, using `execvp`'s rules, and spawns the absolute path it finds,
+with `argv[0]` still the name as typed. If that spawn fails, it falls back
+to the old path, so a script without `#!`, a match it cannot execute, and
+the 127/126 exits behave as before. To see the difference, time
+`locus exec --no-resolve -- true` next to `-- /usr/bin/true`: the two
+should now be close. Measured on 2026-12-21 on a loaded Apple-silicon Mac
+(100 interleaved runs each), the bare-name median dropped from about 23 ms
+to about 10 ms, the same as the absolute path.
+
 ## Historical measurement
 
 Measured on 2026-10-25 ET (2026-10-26 UTC) on one x86_64 Linux machine (kernel 6.12.94+, rustc

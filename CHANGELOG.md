@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   probe's exit path. Without a live broker the record is appended and
   fsynced directly, as before. On an Apple-silicon Mac the probe drops from
   about 24 ms to about 15 ms.
+- `locus exec`, `locus run` and `locus ci run` (including their
+  agent-selected session path) start a bare command name (`gh`, `npm`,
+  `true`) about 2x faster. Given a bare
+  name and a child `PATH` that differs from the parent's, Rust's standard
+  library forked the multi-threaded `locus` process and ran `execvp` in the
+  child, instead of using `posix_spawn`. Locus now resolves the name on the
+  child's own `PATH` with `execvp`'s rules and spawns that absolute path,
+  with `argv[0]` still the name as typed. If that spawn fails, it falls back
+  to the previous spawn, so scripts without `#!`, skipped non-executable
+  matches and the 127/126 exit codes are unchanged. On a loaded
+  Apple-silicon Mac, `locus exec --no-resolve -- true` dropped from a median
+  of about 23 ms to about 10 ms (spawn and wait: 14 ms to 3 ms), the same as
+  `-- /usr/bin/true`. See [docs/exec-latency.md](docs/exec-latency.md).
 
 ### Fixed
 

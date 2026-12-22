@@ -87,6 +87,74 @@ fn non_executable_file_exits_126() {
     assert!(err.contains("permission denied"), "{err}");
 }
 
+/// A bare name is found on the child's PATH with execvp's rules whether or
+/// not the posix_spawn fast path takes it: argv[0] stays the typed name, a
+/// non-executable earlier match is skipped, a script without `#!` still runs
+/// through /bin/sh, and a name found only non-executable still exits 126.
+#[test]
+fn bare_names_resolve_on_the_child_path_like_execvp() {
+    let f = fixture();
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let write = |dir: &std::path::Path, name: &str, body: &str, mode: u32| {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write(first.path(), "locus-t-tool", "#!/bin/sh\nexit 3\n", 0o644);
+    write(second.path(), "locus-t-tool", "#!/bin/sh\nexit 9\n", 0o755);
+    write(second.path(), "locus-t-noshebang", "exit 7\n", 0o755);
+    write(first.path(), "locus-t-noexec", "#!/bin/sh\nexit 0\n", 0o644);
+    let path = format!(
+        "{}:{}:/usr/bin:/bin",
+        first.path().display(),
+        second.path().display()
+    );
+    let run = |args: &[&str], stdin: &str| {
+        use std::io::Write as _;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_locus"))
+            .arg("exec")
+            .arg("--")
+            .args(args)
+            .env("PATH", &path)
+            .env("LOCUS_HOME", f.home.path())
+            .env("LOCUS_CONTROL_CAPABILITY", &f.cap)
+            .env("NO_COLOR", "1")
+            .current_dir(f.cwd.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("locus binary runs");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let out = run(&["locus-t-tool"], "");
+    assert_eq!(out.status.code(), Some(9), "{}", stderr(&out));
+    let out = run(&["locus-t-noshebang"], "");
+    assert_eq!(out.status.code(), Some(7), "{}", stderr(&out));
+    let out = run(&["locus-t-noexec"], "");
+    assert_eq!(out.status.code(), Some(126), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("permission denied"),
+        "{}",
+        stderr(&out)
+    );
+    // A shell reading commands from stdin sets $0 to its own argv[0].
+    let out = run(&["sh", "-s"], "echo \"$0\"\n");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "sh",
+        "argv[0] must be the name as typed, not the resolved path"
+    );
+}
+
 #[test]
 fn signal_killed_child_exits_128_plus_signal() {
     let f = fixture();
