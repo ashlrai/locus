@@ -107,7 +107,7 @@ The overview is [below](#previewing-changes-with---dry-run). Details: [dry-run m
 
 For people changing the dogfood, E2E, and Hub smoke scripts.
 
-- Dogfood: [temporary resources](dogfood-temporary-resources.md), [temp prefixes](dogfood-temp-prefix-reference.md), [temp failures](dogfood-temp-failures.md), [probe cleanup](dogfood-probe-cleanup.md), [probe isolation](dogfood-probe-isolation.md), [probe roles](dogfood-probe-roles.md)
+- Dogfood: [temporary resources and allocation failures](dogfood-temporary-resources.md), [probe isolation and cleanup](dogfood-probe-isolation.md)
 - E2E: [test map](e2e-test-map.md), [temp resource types](e2e-temp-resource-types.md), [graph isolation](e2e-graph-isolation.md), [graph lifecycle](e2e-graph-lifecycle.md), [security directories](e2e-security-directories.md)
 - Hub integration test: [isolation](hub-integration-isolation.md), [temp lifecycle](hub-integration-temp-lifecycle.md), [temp paths](hub-integration-tmpdir.md), [temp parent and prefixes](temp-parent-reference.md), [Hub test comparison](hub-test-temp-comparison.md)
 - Hub smoke: [prerequisites](hub-smoke-prerequisites.md), [output](hub-smoke-output.md), [interruption](hub-smoke-interruption.md), [cleanup review](hub-smoke-cleanup-review.md), [temp resources](hub-smoke-temp-resources.md), [resource map](hub-smoke-resource-map.md), [temp lifecycle](hub-smoke-temp-lifecycle.md), [temp failures](hub-smoke-temp-failures.md)

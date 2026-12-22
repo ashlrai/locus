@@ -222,34 +222,21 @@ listed verbatim so an agent can jump straight to the right document.
   - Troubleshooting
   - Operator checklist
 
-## docs/dogfood-probe-cleanup.md
-
-- [Dogfood probe cleanup](https://github.com/ashlrai/locus/blob/main/docs/dogfood-probe-cleanup.md)
-
 ## docs/dogfood-probe-isolation.md
 
-- [Dogfood probe root isolation](https://github.com/ashlrai/locus/blob/main/docs/dogfood-probe-isolation.md)
+- [Dogfood probe isolation and cleanup](https://github.com/ashlrai/locus/blob/main/docs/dogfood-probe-isolation.md)
+  - Roots
   - Creation
   - Use
   - Cleanup
   - Readiness effect
-  - Related
-
-## docs/dogfood-probe-roles.md
-
-- [Dogfood probe directory roles](https://github.com/ashlrai/locus/blob/main/docs/dogfood-probe-roles.md)
-
-## docs/dogfood-temp-failures.md
-
-- [Dogfood temporary-directory creation failures](https://github.com/ashlrai/locus/blob/main/docs/dogfood-temp-failures.md)
-
-## docs/dogfood-temp-prefix-reference.md
-
-- [Dogfood temporary-directory prefixes](https://github.com/ashlrai/locus/blob/main/docs/dogfood-temp-prefix-reference.md)
+  - Tests
 
 ## docs/dogfood-temporary-resources.md
 
 - [Dogfood temporary resources](https://github.com/ashlrai/locus/blob/main/docs/dogfood-temporary-resources.md)
+  - Allocation failures
+  - Tests
 
 ## docs/dry-run-acceptance.md
 

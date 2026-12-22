@@ -27,9 +27,9 @@ test('temporary resource guide covers each dogfood and Hub mktemp template', () 
   }
 });
 
-test('temporary directory reference covers every dogfood script template', () => {
+test('temporary resource guide documents every dogfood script template exactly', () => {
   const source = readFileSync(script, 'utf8');
-  const reference = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-temp-prefix-reference.md'), 'utf8');
+  const reference = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-temporary-resources.md'), 'utf8');
   const templates = [...source.matchAll(/mktemp -d "\$\{TMPDIR:-\/tmp\}\/([^"/]+)"/g)]
     .map((match) => match[1]).sort();
   const documented = [...reference.matchAll(/\| `(locus-[\w.-]+\.XXXXXX)` \|/g)]
@@ -42,9 +42,9 @@ test('temporary directory reference covers every dogfood script template', () =>
   assert.deepEqual(documented, templates);
 });
 
-test('probe role guide tracks each allocation and its readiness contract', () => {
+test('probe guide tracks each allocation and its readiness contract', () => {
   const source = readFileSync(script, 'utf8');
-  const guide = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-probe-roles.md'), 'utf8');
+  const guide = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-probe-isolation.md'), 'utf8');
   const templates = [...source.matchAll(/mktemp -d "\$\{TMPDIR:-\/tmp\}\/([^"/]+)"/g)]
     .map((match) => match[1]).sort();
   const rows = [...guide.matchAll(/^\| `(locus-[\w.-]+\.XXXXXX)` \| [^|\n]+ \| [^|\n]+ \|$/gm)]
@@ -64,9 +64,9 @@ test('probe role guide tracks each allocation and its readiness contract', () =>
   }
 });
 
-test('probe cleanup guide covers both traps and the grant lifecycle', () => {
+test('probe guide covers both traps and the grant lifecycle', () => {
   const source = readFileSync(script, 'utf8');
-  const guide = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-probe-cleanup.md'), 'utf8');
+  const guide = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-probe-isolation.md'), 'utf8');
   const sandbox = source.slice(source.indexOf('sandbox_attestation() {'), source.indexOf('mt_grant_probe() {'));
   const multiTenant = source.slice(source.indexOf('mt_grant_probe() {'), source.indexOf('# Allow the probe functions'));
   assert.match(sandbox, /sandbox_cleanup_root="\$probe_root"[\s\S]*trap 'rm -rf "\$sandbox_cleanup_root"' EXIT/);
@@ -1277,12 +1277,14 @@ exit 0
   assert.equal(existsSync(missing), false);
 });
 
-test('temporary failure guide covers all allocation templates', () => {
+test('allocation failure table covers all allocation templates', () => {
   const source = readFileSync(script, 'utf8');
-  const guide = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-temp-failures.md'), 'utf8');
+  const guide = readFileSync(join(dirname(script), '..', 'docs', 'dogfood-temporary-resources.md'), 'utf8');
+  const failures = guide.slice(guide.indexOf('## Allocation failures'), guide.indexOf('## Tests'));
+  assert.match(failures, /^\| Template \| When creation fails \|$/m);
   const templates = [...source.matchAll(/mktemp -d "\$\{TMPDIR:-\/tmp\}\/([^"/]+)"/g)]
     .map((match) => match[1]).sort();
-  const rows = [...guide.matchAll(/^\| `(locus-[\w.-]+\.XXXXXX)` \|/gm)]
+  const rows = [...failures.matchAll(/^\| `(locus-[\w.-]+\.XXXXXX)` \|/gm)]
     .map((match) => match[1]).sort();
   assert.deepEqual(rows, templates);
 });
