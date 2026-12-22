@@ -501,7 +501,18 @@ fn run_capture_stdout_with_deadline(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| LocusError::msg(format!("cannot run {label}: {e}")))?;
+        .map_err(|e| {
+            let fix = if e.kind() == std::io::ErrorKind::NotFound {
+                " — the program is not installed or not on PATH; install it, or use an explicit \
+                 `env:VAR` credential reference, which needs no helper"
+            } else {
+                ""
+            };
+            LocusError::msg(format!(
+                "cannot run {label}: {}{fix}",
+                crate::error::io_reason(&e)
+            ))
+        })?;
     let stdout_pipe = child.stdout.take();
     let reader = match std::thread::Builder::new()
         .name(format!("locus-cred-reader ({label})"))
@@ -534,7 +545,7 @@ fn run_capture_stdout_with_deadline(
                 kill_child_tree(&mut child);
                 reap_reader_bounded(reader);
                 return Err(LocusError::msg(format!(
-                    "{label} timed out after {timeout:?} — child killed"
+                    "{label} timed out after {timeout:?} — child killed; run it by hand to see why it hangs, then retry"
                 )));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
@@ -901,6 +912,7 @@ mod tests {
             err.to_string().contains("phantom list timed out"),
             "timeout error must name the operation: {err}"
         );
+        assert!(err.to_string().contains("run it by hand"), "{err}");
         assert!(
             start.elapsed() < Duration::from_secs(3),
             "deadline runner must not wait for the child's natural exit"
@@ -961,6 +973,11 @@ mod tests {
         assert!(
             msg.contains("No such file") || msg.contains("not found") || msg.contains("os error"),
             "spawn error must keep the OS reason, not just the label: {msg}"
+        );
+        assert!(!msg.contains("os error"), "{msg}");
+        assert!(
+            msg.contains("not on PATH") && msg.contains("`env:VAR`"),
+            "{msg}"
         );
     }
 

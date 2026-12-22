@@ -452,10 +452,10 @@ fn parse_signature(sig: &str) -> Result<ParsedSignature> {
     let s = sig.trim();
     if let Some(hex_part) = s.strip_prefix(&format!("{SIG_SCHEME_HMAC_SHA256}:")) {
         let bytes = hex::decode(hex_part.trim())
-            .map_err(|e| LocusError::msg(format!("hmac-sha256 signature hex decode: {e}")))?;
+            .map_err(|e| LocusError::msg(format!("hmac-sha256 signature is not valid hex ({e}); the manifest signature must read `hmac-sha256:<64 hex chars>`, re-sign it or fetch a fresh copy")))?;
         if bytes.len() != 32 {
             return Err(LocusError::msg(format!(
-                "hmac-sha256 signature must be 32 bytes, got {}",
+                "hmac-sha256 signature must be 32 bytes, got {}; the manifest signature was cut off or edited, re-sign it or fetch a fresh copy",
                 bytes.len()
             )));
         }
@@ -466,10 +466,10 @@ fn parse_signature(sig: &str) -> Result<ParsedSignature> {
     if let Some(b64_part) = s.strip_prefix(&format!("{SIG_SCHEME_ED25519}:")) {
         let bytes = B64
             .decode(b64_part.trim())
-            .map_err(|e| LocusError::msg(format!("ed25519 signature base64 decode: {e}")))?;
+            .map_err(|e| LocusError::msg(format!("ed25519 signature is not valid base64 ({e}); the manifest signature must read `ed25519:<base64>`, re-sign it or fetch a fresh copy")))?;
         if bytes.len() != Signature::BYTE_SIZE {
             return Err(LocusError::msg(format!(
-                "ed25519 signature must be {} bytes, got {}",
+                "ed25519 signature must be {} bytes, got {}; the manifest signature was cut off or edited, re-sign it or fetch a fresh copy",
                 Signature::BYTE_SIZE,
                 bytes.len()
             )));
@@ -1134,6 +1134,26 @@ pub fn verify_release_manifest_against(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_signatures_say_what_shape_is_expected() {
+        for (sig, needle) in [
+            ("hmac-sha256:zz", "must read `hmac-sha256:<64 hex chars>`"),
+            ("hmac-sha256:abcd", "was cut off or edited"),
+            ("ed25519:!!!", "must read `ed25519:<base64>`"),
+            ("ed25519:AAAA", "was cut off or edited"),
+        ] {
+            let Err(err) = parse_signature(sig) else {
+                panic!("{sig} must not parse");
+            };
+            let err = err.to_string();
+            assert!(err.contains(needle), "{sig}: {err}");
+            assert!(
+                err.contains("re-sign it or fetch a fresh copy"),
+                "{sig}: {err}"
+            );
+        }
+    }
+
     use super::*;
     use rand::rngs::OsRng;
 

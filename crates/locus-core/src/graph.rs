@@ -242,7 +242,7 @@ pub fn encrypt_graph(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
         .encrypt(nonce, plaintext)
-        .map_err(|_| LocusError::msg("graph encryption failed"))?;
+        .map_err(|_| LocusError::msg("graph encryption failed: nothing was written; retry `locus graph export --out <file>`, and report it if it repeats (`locus doctor` shows the install state)"))?;
 
     let mut packed = Vec::with_capacity(SALT_LEN + NONCE_LEN + ciphertext.len());
     packed.extend_from_slice(&salt);
