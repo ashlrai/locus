@@ -10,27 +10,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(root, 'scripts/hub-integration-test.sh');
 const doc = readFileSync(join(root, 'docs/hub-integration-tmpdir.md'), 'utf8');
 
-// Stop at init after recording the real mktemp directories; the EXIT trap
-// still runs. Capture script output because it includes the temporary home.
-const harness = `
-node() { :; }
-jq() { :; }
-cargo() { :; }
-mktemp() {
-  local path
-  path="$(command mktemp "$@")" || return
-  printf '%s\\n' "$path" >> "$RECORD"
-  printf '%s\\n' "$path"
-}
-locus() {
-  if [[ "$1" == init ]]; then
-    return 73
-  fi
-}
-export -f node jq cargo locus mktemp
-exec bash "$1"
-`;
-
 for (const setting of ['unset', 'empty']) {
   test(`${setting} TMPDIR falls back to /tmp for both directories`, (t) => {
     const scratch = mkdtempSync('/tmp/locus-tmpdir-test-');

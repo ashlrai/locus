@@ -53,10 +53,10 @@ A suggestion or workspace default is a hint, not proof of tenant ownership.
   and [`autopin_hardening.rs`](../crates/locus-cli/tests/autopin_hardening.rs).
 - [x] **MCP authority:** the MCP probe is advisory, runs at most once per
   process, respects the kill switch, and cannot mint a pin. When it reaches the
-  delegated pin attempt it records a denial and stays unpinned; an existing
+  refusal it records a denial and stays unpinned; an existing
   session, disabled probe, or invalid workspace can stop it earlier. See
   [`maybe_mcp_auto_pin`](../crates/locus-mcp/src/lib.rs),
-  [`Store::pin_auto_delegated`](../crates/locus-core/src/store.rs), and
+  [`Store::auto_pin_refusal`](../crates/locus-core/src/store.rs), and
   [`mcp_protocol.rs`](../crates/locus-mcp/tests/mcp_protocol.rs).
 
 ## Review and hardening checks
