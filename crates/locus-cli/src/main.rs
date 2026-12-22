@@ -11732,11 +11732,11 @@ mod setup_merge_tests {
 }
 
 #[cfg(test)]
-mod capability_posture_tests {
-    use super::{bootstrap_control_capability_plan, capability_posture};
-    use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope, Store};
+mod test_fixtures {
+    use locus_core::{Binding, BindingBody, Policy, ProviderBinding, Scope};
 
-    fn sample_binding(alias: &str) -> Binding {
+    /// One-provider GitHub binding (`phm:X`) keyed by alias, shared by unit tests.
+    pub(super) fn sample_binding(alias: &str) -> Binding {
         Binding::from_body(BindingBody {
             id: format!("bnd_{alias}"),
             alias: alias.into(),
@@ -11753,6 +11753,13 @@ mod capability_posture_tests {
             }],
         })
     }
+}
+
+#[cfg(test)]
+mod capability_posture_tests {
+    use super::test_fixtures::sample_binding;
+    use super::{bootstrap_control_capability_plan, capability_posture};
+    use locus_core::Store;
 
     #[test]
     fn no_persist_flag_mints_env_only_and_pin_still_works() {
@@ -12011,36 +12018,19 @@ mod switch_flow_tests {
 
 #[cfg(test)]
 mod alias_ux_tests {
+    use super::test_fixtures::sample_binding;
     use super::{
         missing_workspace_aliases, repin_hint, stdio_server_entry_toml, with_alias_suggestions,
         with_auto_alias_suggestions, write_workspace_file,
     };
-    use locus_core::{Binding, BindingBody, LocusError, Policy, ProviderBinding, Scope, Store};
-
-    fn binding(alias: &str) -> Binding {
-        Binding::from_body(BindingBody {
-            id: format!("bnd_{alias}"),
-            alias: alias.into(),
-            tenant: "t".into(),
-            principal: None,
-            description: None,
-            policy: Policy::default(),
-            providers: vec![ProviderBinding {
-                provider: "github".into(),
-                account: "a".into(),
-                credential_ref: "phm:X".into(),
-                scope: Scope::default(),
-                upstream: None,
-            }],
-        })
-    }
+    use locus_core::{LocusError, Store};
 
     #[test]
     fn binding_not_found_lists_aliases_and_suggests() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path()).unwrap();
-        s.save_binding(&binding("personal")).unwrap();
-        s.save_binding(&binding("ashlrai")).unwrap();
+        s.save_binding(&sample_binding("personal")).unwrap();
+        s.save_binding(&sample_binding("ashlrai")).unwrap();
 
         let err = with_alias_suggestions(&s, LocusError::BindingNotFound("personol".into()));
         let msg = format!("{err:#}");
@@ -12067,7 +12057,7 @@ mod alias_ux_tests {
     fn bare_enter_names_workspace_default_that_is_missing() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(dir.path().join("home")).unwrap();
-        s.save_binding(&binding("personal")).unwrap();
+        s.save_binding(&sample_binding("personal")).unwrap();
         let project = dir.path().join("proj");
         std::fs::create_dir_all(project.join("sub")).unwrap();
         std::fs::write(

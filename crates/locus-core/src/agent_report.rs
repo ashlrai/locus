@@ -1067,27 +1067,9 @@ fn enter_command_for_cwd(cwd: &Path) -> crate::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binding::{Binding, BindingBody, Policy, ProviderBinding, Scope};
     use crate::doctor::build_doctor_report;
+    use crate::test_support::{dual_control_binding, github_binding};
     use tempfile::tempdir;
-
-    fn sample_binding(alias: &str, tenant: &str) -> Binding {
-        Binding::from_body(BindingBody {
-            id: format!("bnd_{alias}"),
-            alias: alias.into(),
-            tenant: tenant.into(),
-            principal: None,
-            description: None,
-            policy: Policy::default(),
-            providers: vec![ProviderBinding {
-                provider: "github".into(),
-                account: alias.into(),
-                credential_ref: "env:GH_TOKEN".into(),
-                scope: Scope::default(),
-                upstream: None,
-            }],
-        })
-    }
 
     fn doctor_for(store: &Store, cwd: &Path) -> DoctorReport {
         build_doctor_report(
@@ -1105,7 +1087,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         let doctor = doctor_for(&store, dir.path());
         let report = agent_report_from_doctor(
@@ -1197,7 +1179,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let doctor = doctor_for(&store, dir.path());
@@ -1234,7 +1216,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let healthy = doctor_for(&store, dir.path());
@@ -1304,7 +1286,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let healthy = doctor_for(&store, dir.path());
@@ -1380,7 +1362,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let path = store.active_session_path();
@@ -1762,7 +1744,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         let pack = verify_session(
             &store,
@@ -1816,14 +1798,14 @@ mod tests {
 
         check("init"); // no bindings
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         check("enter");
         store.pin("acme", dir.path(), None, false).unwrap();
         check("ready");
 
         // An unsupported `phm:` reference in any binding blocks readiness.
-        let mut phm = sample_binding("beta", "beta-corp");
+        let mut phm = github_binding("beta", "beta-corp");
         phm.providers[0].credential_ref = "phm:SAFE_NEXT_SHARED_CANARY".into();
         store.save_binding(&phm).unwrap();
         check("doctor_fix");
@@ -1847,7 +1829,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         fs::write(
             dir.path().join(".locus.toml"),
@@ -1870,7 +1852,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let next = compute_safe_next(&store, dir.path()).unwrap();
@@ -1900,7 +1882,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         // Authentic but expired: `locus pin`/`enter` refuse it (SessionExpired)
@@ -1930,7 +1912,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         // Tampered seal: `locus pin`/`enter` refuse it until `leave --force`.
@@ -1950,7 +1932,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         // Frozen keeps a valid seal, so `locus enter` replaces the pin
@@ -1972,7 +1954,7 @@ require_pin = true
     fn safe_next_refuses_unsupported_credentials_without_disclosing_reference() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let mut binding = sample_binding("acme", "acme-corp");
+        let mut binding = github_binding("acme", "acme-corp");
         binding.providers[0].credential_ref = "phm:PRIVATE_REFERENCE_CANARY".into();
         store.save_binding(&binding).unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
@@ -2007,34 +1989,12 @@ require_pin = true
         assert!(next.command.as_deref().unwrap_or("").contains("locus init"));
     }
 
-    fn dual_binding(alias: &str, tenant: &str) -> Binding {
-        Binding::from_body(BindingBody {
-            id: format!("bnd_{alias}"),
-            alias: alias.into(),
-            tenant: tenant.into(),
-            principal: None,
-            description: None,
-            policy: Policy {
-                dual_control: vec!["*.delete*".into()],
-                require_approval: vec!["*.delete*".into()],
-                ..Policy::default()
-            },
-            providers: vec![ProviderBinding {
-                provider: "github".into(),
-                account: alias.into(),
-                credential_ref: "env:GH_TOKEN".into(),
-                scope: Scope::default(),
-                upstream: None,
-            }],
-        })
-    }
-
     #[test]
     fn safe_next_approve_dual_zero_grants() {
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&dual_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let rec = store
@@ -2072,7 +2032,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&dual_binding("acme", "acme-corp"))
+            .save_binding(&dual_control_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let rec = store
@@ -2106,7 +2066,7 @@ require_pin = true
         let store = Store::open(dir.path()).unwrap();
         // Default policy: no dual_control globs
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let _rec = store
@@ -2134,10 +2094,10 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store
-            .save_binding(&sample_binding("personal", "personal"))
+            .save_binding(&github_binding("personal", "personal"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         store
@@ -2164,7 +2124,7 @@ require_pin = true
         let dir = tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         store.pin("acme", dir.path(), None, false).unwrap();
         let rec = store
@@ -2202,7 +2162,7 @@ require_pin = true
         .unwrap();
         let store = Store::open(dir.path().join("home")).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         let doctor = doctor_for(&store, dir.path());
         let report = agent_report_from_doctor(
@@ -2224,7 +2184,7 @@ require_pin = true
         fs::write(dir.path().join(".locus.toml"), "allowed_bindings = [").unwrap();
         let store = Store::open(dir.path().join("home")).unwrap();
         store
-            .save_binding(&sample_binding("acme", "acme-corp"))
+            .save_binding(&github_binding("acme", "acme-corp"))
             .unwrap();
         let doctor = doctor_for(&store, dir.path());
         let opts = probe_agent_options(dir.path(), None);
