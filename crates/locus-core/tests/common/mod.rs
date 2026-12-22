@@ -2,8 +2,13 @@
 #![allow(dead_code)] // each test binary uses only a subset
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+
+/// The workspace root (two levels above this crate's manifest).
+pub fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
 
 /// Serializes process-env mutation inside this test binary (libtest runs the
 /// tests of one binary on parallel threads). Every test that reads or writes

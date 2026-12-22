@@ -9,11 +9,11 @@
 
 use locus_core::Binding;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+#[allow(clippy::duplicate_mod)] // shared by every test binary
+mod common;
+use common::repo_root;
 
 fn example_binding_files() -> Vec<PathBuf> {
     let root = repo_root();
