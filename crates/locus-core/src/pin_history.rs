@@ -146,6 +146,19 @@ pub fn entry_for(
     expected: Option<&str>,
     dir: Option<&Path>,
 ) -> HistoryEntry {
+    let remote_urls = dir.map(git_remote_urls).unwrap_or_default();
+    entry_with_remotes(key, event, alias, expected, dir, &remote_urls)
+}
+
+/// [`entry_for`] with `dir`'s `git remote -v` URLs already looked up.
+fn entry_with_remotes(
+    key: &[u8],
+    event: &str,
+    alias: Option<&str>,
+    expected: Option<&str>,
+    dir: Option<&Path>,
+    remote_urls: &[String],
+) -> HistoryEntry {
     let (workspace_hash, remote_hashes) = match dir {
         Some(cwd) => {
             let ws_root = crate::workspace::find_workspace(cwd)
@@ -153,7 +166,7 @@ pub fn entry_for(
                 .flatten()
                 .map(|(p, _)| p)
                 .unwrap_or_else(|| cwd.to_path_buf());
-            let mut r: Vec<String> = git_remote_urls(cwd)
+            let mut r: Vec<String> = remote_urls
                 .iter()
                 .map(|u| keyed_hash(key, &normalize_remote_url(u)))
                 .collect();
@@ -170,6 +183,58 @@ pub fn entry_for(
         expected: expected.map(str::to_string),
         workspace_hash,
         remote_hashes,
+    }
+}
+
+/// A `pin` entry whose `git remote -v` lookup is already running.
+///
+/// Spawning git is the slowest step of a pin's history entry (about 10 ms,
+/// as much as the session write itself). [`begin_pin`] starts it on a helper
+/// thread before the pin's durable writes and [`PendingPin::record`] joins it
+/// after them, so the two overlap. Dropping it (a failed pin) records nothing.
+pub struct PendingPin {
+    cwd: PathBuf,
+    remotes: Option<std::thread::JoinHandle<Vec<String>>>,
+}
+
+/// Start recording a pin from `cwd`. `None` when history is off, so a
+/// disabled history never starts git.
+pub fn begin_pin(home: &Path, cwd: &Path) -> Option<PendingPin> {
+    if !enabled(home) {
+        return None;
+    }
+    let lookup_dir = cwd.to_path_buf();
+    // If no thread can be started, `record` looks the remotes up inline.
+    let remotes = std::thread::Builder::new()
+        .name("locus-pin-remotes".into())
+        .spawn(move || git_remote_urls(&lookup_dir))
+        .ok();
+    Some(PendingPin {
+        cwd: cwd.to_path_buf(),
+        remotes,
+    })
+}
+
+impl PendingPin {
+    /// Best-effort, like [`record`]: never fails the pin.
+    pub fn record(self, home: &Path, alias: &str) {
+        let remote_urls = match self.remotes {
+            Some(lookup) => lookup.join().unwrap_or_default(),
+            None => git_remote_urls(&self.cwd),
+        };
+        let _ = (|| -> std::io::Result<()> {
+            let key = history_key(home)?;
+            let max = load_config(home).history.max_entries;
+            let entry = entry_with_remotes(
+                &key,
+                "pin",
+                Some(alias),
+                None,
+                Some(&self.cwd),
+                &remote_urls,
+            );
+            append(home, &entry, max)
+        })();
     }
 }
 
@@ -604,6 +669,59 @@ mod tests {
         let on = tempfile::tempdir().unwrap();
         assert!(enabled_with(on.path(), None), "default on");
         assert!(!enabled_with(on.path(), Some("off")));
+    }
+
+    #[test]
+    fn pending_pin_records_the_same_hashes_as_an_inline_lookup() {
+        let home = tempfile::tempdir().unwrap();
+        let url = "git@github.com:acme-corp/app.git";
+        let repo = git_repo_with_remote(url);
+        let pending = begin_pin(home.path(), repo.path()).expect("history on by default");
+        pending.record(home.path(), "acme");
+        let key = history_key(home.path()).unwrap();
+        let inline = entry_for(&key, "pin", Some("acme"), None, Some(repo.path()));
+        let got = read(home.path());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].event, "pin");
+        assert_eq!(got[0].alias.as_deref(), Some("acme"));
+        assert_eq!(got[0].workspace_hash, inline.workspace_hash);
+        assert_eq!(
+            got[0].remote_hashes,
+            vec![keyed_hash(&key, &normalize_remote_url(url))]
+        );
+        assert_eq!(got[0].remote_hashes, inline.remote_hashes);
+    }
+
+    #[test]
+    fn pending_pin_outside_a_repo_records_no_remotes() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        begin_pin(home.path(), dir.path())
+            .unwrap()
+            .record(home.path(), "acme");
+        let got = read(home.path());
+        assert_eq!(got.len(), 1);
+        assert!(got[0].remote_hashes.is_empty());
+        assert!(got[0].workspace_hash.is_some());
+    }
+
+    #[test]
+    fn pending_pin_is_skipped_when_history_is_off_and_dropping_records_nothing() {
+        let off = tempfile::tempdir().unwrap();
+        fs::write(
+            off.path().join("config.toml"),
+            "[history]\nenabled = false\n",
+        )
+        .unwrap();
+        assert!(begin_pin(off.path(), off.path()).is_none());
+        assert!(!path(off.path()).exists());
+        assert!(!off.path().join(KEY_FILE).exists());
+
+        // A pin that fails after `begin_pin` drops the handle: no entry.
+        let home = tempfile::tempdir().unwrap();
+        drop(begin_pin(home.path(), home.path()).unwrap());
+        assert!(!path(home.path()).exists());
+        assert!(!home.path().join(KEY_FILE).exists());
     }
 
     #[test]

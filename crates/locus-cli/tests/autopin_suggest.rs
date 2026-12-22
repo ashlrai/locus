@@ -278,6 +278,37 @@ fn disabled_history_suggests_nothing() {
     assert!(v["report"]["suggestion"].is_null());
 }
 
+/// A real `locus enter` from a repo records the repo's keyed remote hash
+/// (looked up on a helper thread alongside the pin's writes), so later
+/// suggestions match it; the raw URL is still never written.
+#[test]
+fn real_pin_from_a_repo_records_its_keyed_remote_hash() {
+    let (home, repo, cap) = setup(&[]);
+    let o = locus(
+        home.path(),
+        repo.path(),
+        Some(&cap),
+        &[],
+        &["enter", "acme", "--json"],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let key = pin_history::existing_history_key(home.path())
+        .unwrap()
+        .expect("pin created the history key");
+    let pins: Vec<_> = pin_history::read(home.path())
+        .into_iter()
+        .filter(|e| e.event == "pin")
+        .collect();
+    assert_eq!(pins.len(), 1, "{pins:?}");
+    assert_eq!(pins[0].alias.as_deref(), Some("acme"));
+    assert_eq!(
+        pins[0].remote_hashes,
+        vec![pin_history::keyed_hash(&key, &normalize_remote_url(URL))]
+    );
+    let raw = std::fs::read_to_string(pin_history::path(home.path())).unwrap();
+    assert_no_raw_url(&raw);
+}
+
 #[test]
 fn apply_is_refused_without_capability() {
     let (home, repo, _) = setup(&[("acme", 5)]);

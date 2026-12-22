@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `locus enter` and `locus pin` start the pin history's `git remote -v`
+  lookup alongside the session and audit writes instead of after them, so
+  the roughly 10 ms git process no longer adds to the pin. It starts only
+  after the control gate passes, never when pin history is off, and the
+  recorded entry is unchanged. On a loaded Apple-silicon Mac a re-`enter`
+  dropped from about 41 ms to about 32 ms in-process (fastest of 60).
 - `locus doctor` reads and parses each binding file once instead of twice:
   the unresolved `phm:` inventory comes from the same pass that counts
   bindings. The `locus serve` dashboard and a forensics pack built without
