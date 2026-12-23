@@ -1,5 +1,7 @@
 # @ashlrai/locus-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ashlrai-locus-bac04bdd/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ashlrai-locus-bac04bdd)
+
 <!-- fresh:begin package-install -->
 ```bash
 npm install -g locus-cli @ashlrai/locus-mcp

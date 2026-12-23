@@ -28,6 +28,8 @@ Agents are first-class users. Start with [Get started](#get-started). Machine in
 [![npm downloads](https://img.shields.io/npm/dm/locus-cli?style=for-the-badge&labelColor=0b0b14&logo=npm&label=npm%20downloads)](https://www.npmjs.com/package/locus-cli)
 [![Discord: Ashlr Engineering Lab](https://img.shields.io/badge/discord-Ashlr%20Engineering%20Lab-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=0b0b14)](https://discord.gg/rtBcPuDJxG)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ashlrai-locus-bac04bdd/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ashlrai-locus-bac04bdd)
+
 <!-- fresh:begin release -->
 Latest release: [v0.7.2](https://github.com/ashlrai/locus/releases/tag/v0.7.2) (2026-12-14).
 
