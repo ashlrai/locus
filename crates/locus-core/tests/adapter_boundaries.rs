@@ -146,6 +146,60 @@ fn routed_aws_requires_both_keys_before_applying_pinned_defaults() {
     assert_eq!(env.vars["AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"], "true");
 }
 
+/// Every routed CLI starts only with a complete credential: a failed
+/// resolution, or any required variable empty/missing/multi-line, must stop it
+/// before the CLI can fall back to its own login, and must not touch the env.
+#[test]
+fn routed_clis_refuse_incomplete_credentials_and_never_echo_values() {
+    for (cli, provider, keys) in [
+        (
+            "gh",
+            "github",
+            &["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"][..],
+        ),
+        ("vercel", "vercel", &["VERCEL_TOKEN"][..]),
+        ("supabase", "supabase", &["SUPABASE_ACCESS_TOKEN"][..]),
+    ] {
+        let route = CliRoute::resolve(&binding(&[provider]), cli, cli).unwrap();
+        let complete = || {
+            let mut env = isolated();
+            for key in keys {
+                env.vars
+                    .insert((*key).into(), "fixture-secret-value".into());
+            }
+            env
+        };
+        for key in keys {
+            for invalid in [None, Some(""), Some("  "), Some("a\nb")] {
+                let mut env = complete();
+                env.vars.remove(*key);
+                if let Some(v) = invalid {
+                    env.vars.insert((*key).into(), v.into());
+                }
+                let before = env.vars.clone();
+                let err = route.prepare_env(&mut env).unwrap_err().to_string();
+                assert!(err.contains("credential resolve failed"), "{cli}: {err}");
+                assert!(err.contains("locus binding show boundary"), "{err}");
+                assert!(!err.contains("fixture-secret-value"), "{err}");
+                assert_eq!(env.vars, before, "{cli}: env mutated on refusal");
+            }
+        }
+        let mut env = complete();
+        env.secrets_failed.push(CredentialResolutionIssue {
+            provider: provider.into(),
+            source: "env".into(),
+            code: "missing".into(),
+        });
+        assert!(route.prepare_env(&mut env).is_err(), "{cli}");
+
+        let mut env = complete();
+        route.prepare_env(&mut env).unwrap();
+        for key in keys {
+            assert_eq!(env.vars[*key], "fixture-secret-value");
+        }
+    }
+}
+
 #[test]
 fn resend_domain_sources_preserve_allowlist_precedence_and_wildcards() {
     let b = binding(&["resend"]);

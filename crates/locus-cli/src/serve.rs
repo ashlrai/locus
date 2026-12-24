@@ -1332,4 +1332,88 @@ mod tests {
             "{denied}"
         );
     }
+
+    #[tokio::test]
+    async fn status_blocks_manual_exec_once_the_pin_has_drifted() {
+        let (dir, s, state) = temp_store();
+        s.save_binding(&sample_binding("acme", "acme-corp"))
+            .unwrap();
+        s.pin("acme", dir.path(), None, false).unwrap();
+        let app = build_router(state);
+        let (_, v) = api_json(&app, "/api/status").await;
+        assert_eq!(v["frozen"], false, "{v}");
+
+        // The binding changes under the pin: the next status poll freezes it
+        // and must stop advertising `locus exec` as available.
+        let mut drifted = sample_binding("acme", "acme-corp");
+        drifted.providers[0].account = "someone-else".into();
+        s.save_binding(&drifted).unwrap();
+        let (status, v) = api_json(&app, "/api/status").await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["pinned"], true);
+        assert_eq!(v["frozen"], true, "{v}");
+        assert!(v["frozen_reason"].is_string(), "{v}");
+        assert_eq!(
+            v["capabilities"]["manual_cli_command_execution"]["surface_states"]["locus exec"],
+            "blocked_unhealthy_session"
+        );
+        assert_eq!(
+            v["capabilities"]["provider_credential_injection"]["surface_states"]["locus exec"],
+            "blocked_unhealthy_session"
+        );
+    }
+
+    #[tokio::test]
+    async fn grant_conflicts_are_409_and_never_change_the_record() {
+        let (_dir, s, state) = temp_store();
+        s.save_binding(&sample_binding("acme", "acme-corp"))
+            .unwrap();
+        let open = |id: &str| s.load_approval(id).unwrap();
+        let mk = |sess: &str| {
+            s.create_pending_approval(
+                "github.delete_repo",
+                "acme",
+                &json!({"repo": sess}),
+                sess,
+                "agent",
+            )
+            .unwrap()
+        };
+        let dup = mk("sess_a");
+        let denied = mk("sess_b");
+        s.deny_approval(&denied.id).unwrap();
+        let app = build_router(state);
+
+        let post = |id: String, body: &'static str| {
+            let app = app.clone();
+            async move {
+                let res = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(format!("/api/approve/{id}/grant"))
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(body))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = res.status();
+                let bytes = axum::body::to_bytes(res.into_body(), 1 << 16)
+                    .await
+                    .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+
+        let (status, _) = post(dup.id.clone(), r#"{"principal":"mason"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, v) = post(dup.id.clone(), r#"{"principal":"mason"}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert_eq!(open(&dup.id).grants.len(), 1);
+
+        let (status, v) = post(denied.id.clone(), r#"{"principal":"mason"}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert!(open(&denied.id).grants.is_empty());
+    }
 }
